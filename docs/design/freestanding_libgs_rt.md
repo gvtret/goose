@@ -1,4 +1,4 @@
-# Freestanding libc для goose: дизайн
+# libgs_rt: freestanding-библиотека для goose (дизайн)
 
 Дата: 2026-11-23.
 Статус: черновик на ревью.
@@ -23,13 +23,13 @@ Goose позиционируется как самостоятельный яз�
 
 1. Профиль сборки `--freestanding` для Linux x86-64: статический
    non-PIE бинарник без libc, CRT, динамического загрузчика и libm.
-2. Своя библиотека `libcmini`: заголовки, символы POSIX, C-ABI,
+2. Своя библиотека `libgs_rt`: заголовки, символы POSIX, C-ABI,
    собственные `errno`, TLS, stdio, файлы, каталоги, время, сигналы,
    потоки и синхронизация, память, математика.
-3. Runtime goose собирается против заголовков `libcmini` и вызывает
+3. Runtime goose собирается против заголовков `libgs_rt` и вызывает
    её символы; поведение hosted-сборок не меняется.
 4. Тестовые приложения без единой системной библиотеки: C-приложение
-   на `libcmini` (максимальное покрытие POSIX) и goose-приложение
+   на `libgs_rt` (максимальное покрытие POSIX) и goose-приложение
    (память, ввод-вывод, потоки через язык).
 5. Герметичная приёмка: `readelf/nm/ldd` плюс запуск в окружении, где
    libc физически нет.
@@ -77,28 +77,31 @@ Goose позиционируется как самостоятельный яз�
 ### 5.1 Размещение и два слоя
 
 ```
-src/libc/
+src/libgs_rt/
   include/            публичные заголовки (stddef.h, stdint.h, stdarg.h,
                       setjmp.h, string.h, stdio.h, stdlib.h, math.h,
                       unistd.h, fcntl.h, signal.h, pthread.h, time.h,
                       sys/*, dirent.h, dlfcn.h, ...)
-  src/core/           память, строки, форматирование, qsort, errno
-  src/os/linux/       syscalls, файлы, каталоги, время, сигналы, потоки
-  src/arch/x86_64/    crt0.S, syscall.h, tls.S, sigreturn.S, setjmp.S
+  arch/x86_64/        crt0.S, start.c, syscall.S, sigreturn.S, setjmp.S
+  src/core/           память, строки, qsort, errno
+  src/stdio/          FILE, файловые потоки, форматтер
+  src/os/linux/       syscalls, файлы, каталоги, время, окружение, сигналы
+  src/thread/         TLS/TCB, pthread, синхронизация, отложенное освобождение
   src/math/           ядро математики и port fdlibm-производных
 ```
 
-`libcmini` делится на два слоя: core (не знает про ОС) и OS-слой
+`libgs_rt` делится на два слоя: core (не знает про ОС и зовёт
+OS-хуки `gs_os_alloc/gs_os_free` для памяти) и OS-слой
 (единственное место с syscall-инструкциями). Это задел для
 bare-metal: позже core переиспользуется с другим OS-слоем. Публичные
 заголовки - единые; POSIX-имена живут в OS-слое. К S1 должны
 существовать заголовки, которые включает runtime: `string.h`,
 `stdio.h`, `stdlib.h`, `math.h`, `setjmp.h`, `errno.h`, `fcntl.h`,
 `unistd.h`, `sys/mman.h`, `signal.h`, `pthread.h`, `time.h`,
-`sys/stat.h`, `sys/syscall.h`, `sys/random.h`, `dirent.h`, `dlfcn.h`;
+`sys/stat.h`, `sys/syscall.h`, `dirent.h`, `dlfcn.h`;
 иначе runtime не компилируется.
 
-Библиотека собирается CMake-целью в `libcmini.a` и `crt0.o`
+Библиотека собирается CMake-целью в `libgs_rt.a` и `crt0.o`
 рядом со сборкой компилятора; путь к ним знает компилятор так же,
 как путь к stdlib (переменная CMake и поиск рядом с бинарником).
 
@@ -116,7 +119,7 @@ bare-metal: позже core переиспользуется с другим OS-
   (`exit_group` без сброса), как сейчас.
 - `atexit` в v1 нет; деструкторы и финализаторы не нужны.
 - CRT и `-nostartfiles`: свои; `Scrt1.o`/`crt1.o` не используются.
-- Линковка: `crt0.o`, объект программы, runtime-объект, `libcmini.a`,
+- Линковка: `crt0.o`, объект программы, runtime-объект, `libgs_rt.a`,
   при необходимости хелперы; порядок и `--start-group` фиксирует
   сборщик.
 
@@ -165,9 +168,10 @@ bare-metal: позже core переиспользуется с другим OS-
 
 ### 5.5 Память
 
-- Свой heap: арены через `mmap`, free-list по размерам, крупные
-  блоки отдельными участками; `malloc/calloc/realloc/free`,
-  выравнивание 16, проверка переполнения в `calloc`.
+- Свой heap: арены через `gs_os_alloc` (OS-хук), free-list по
+  размерам, крупные блоки отдельными участками;
+  `malloc/calloc/realloc/free`, выравнивание 16, проверка
+  переполнения в `calloc`.
 - Потокобезопасность: глобальный мьютекс v1; позже - per-thread
   арены. Runtime аллоцирует из worker-потоков, это обязательное
   требование.
@@ -181,7 +185,7 @@ bare-metal: позже core переиспользуется с другим OS-
 
 ### 5.6 stdio и форматирование
 
-- `FILE` - непрозрачная структура `libcmini`: fd, флаги, буфер,
+- `FILE` - непрозрачная структура `libgs_rt`: fd, флаги, буфер,
   блокировка; `stdin/stdout/stderr`.
 - Набор: `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/
 fprintf/printf/snprintf/vsnprintf/vfprintf/setvbuf/flockfile/
@@ -195,7 +199,7 @@ funlockfile/getc_unlocked`, режимы `r/w/a/+`, `_IONBF`.
   `snprintf(NULL,0,...)` обязан работать: его использует runtime
   (`src/runtime/runtime_impl.h:75`).
 - Собственный runtime-форматтер (`gs_fmt_*`) остаётся для `print`;
-  libcmini-форматтер нужен для диагностики и stdio.
+  форматтер libgs_rt нужен для диагностики и stdio.
 - Дробные `%f` в v1 - базовая точность; расширенная - этап S3.
 
 ### 5.7 Файлы, каталоги, время, окружение
@@ -225,7 +229,7 @@ unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
 - Полный набор, который нужен `runtime_ext.h` (`sin/cos/tan/asin/
 acos/atan/atan2/exp/log/log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/
 sinh/cosh/tanh` и f32-варианты), - порт permissive-реализации
-  (fdlibm-производная) в `src/libc/src/math`, с лицензией в
+  (fdlibm-производная) в `src/libgs_rt/src/math`, с лицензией в
   `licenses/`. Это исходники, которые мы поставляем как часть своей
   библиотеки, а не системная зависимость.
 - Компиляция `-ffp-contract=off` для воспроизводимости.
@@ -234,14 +238,14 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 
 - Runtime-объект собирается теми же freestanding-флагами и с нашими
   заголовками (`-nostdinc`, `-isystem <gcc-internal-include>`,
-  `-isystem src/libc/include`); новых макросов в runtime не вводим.
+  `-isystem src/libgs_rt/include`); новых макросов в runtime не вводим.
 - `GS_NEED_THREADS` остаётся 1: TLS и pthread реализуются сразу,
   чтобы поведение runtime не расходилось с hosted.
 - Dynamic externs и `--shared` запрещаются на уровне драйвера
   (`src/build.h`/`src/main.cpp`), а не в runtime;
-  `dlopen/dlsym/dlerror` в libcmini - заглушки с ошибкой.
+  `dlopen/dlsym/dlerror` в libgs_rt - заглушки с ошибкой.
   GNU-расширения pthread (`getattr_np`, `condattr_setclock`)
-  реализуются в libcmini, правки runtime в v1 не нужны.
+  реализуются в libgs_rt, правки runtime в v1 не нужны.
 - Единый TU runtime и мёртвый код: включаем
   `-ffunction-sections -Wl,--gc-sections`; это же снимает
   необходимость реализовывать неиспользуемые `dlopen/qsort/opendir`
@@ -254,7 +258,7 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 
 - Новый флаг `--freestanding` в `BuildOptions` (`src/build.h:15-22`)
   и CLI; допустим только с native C на Linux x86-64.
-- Компиляция программы, runtime и libcmini:
+- Компиляция программы, runtime и libgs_rt:
   `-ffreestanding -fno-builtin -fno-stack-protector
 -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables
 -fno-unwind-tables -fcf-protection=none -fno-ident
@@ -262,15 +266,15 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 - Заголовки: `-nostdinc`; gcc внутренние заголовки (stddef, stdarg,
   intrinsic-заголовки) остаются через
   `-isystem "$(cc -print-file-name=include)"`; POSIX-заголовки -
-  только из `src/libc/include`. Для clang допустим
+  только из `src/libgs_rt/include`. Для clang допустим
   `-nostdlibinc`.
 - Линковка: `-nostdlib -nostartfiles -static -no-pie
 -Wl,-e,_start -Wl,--build-id=none`.
 - libgcc на x86-64 не нужен; если линкер запросит хелпер,
-  реализуем его в libcmini, а не тянем системную библиотеку.
-- Доставка: `libcmini.a`, `crt0.o` и `src/libc/include` кладутся рядом
+  реализуем его в libgs_rt, а не тянем системную библиотеку.
+- Доставка: `libgs_rt.a`, `crt0.o` и `src/libgs_rt/include` кладутся рядом
   с компилятором в дереве сборки; компилятор ищет их как stdlib, плюс
-  `GOOSE_LIBCMINI_PATH`. В релизный архив они попадают через
+  `GOOSE_LIBGS_RT_PATH`. В релизный архив они попадают через
   `scripts/package_release.py`; отдельного `install()` в CMake пока
   нет, его добавление - часть задачи.
 - `--shared`, JIT, dynamic externs и native-пакеты, собранные
@@ -306,18 +310,20 @@ locale, полную реализацию `dlopen` (в v1 только загл�
 
 ### 7.1 Приложения
 
-- `test/freestanding/posix_selftest.c` - C-приложение на `libcmini`,
+- `test/freestanding/posix_selftest.c` - C-приложение на `libgs_rt`,
   максимум вызовов из таблицы 6. Секции: память и строки;
   форматирование; файлы; каталоги; время; сигналы; потоки, TLS и
   синхронизация; процесс и окружение; математика; qsort и random.
   Каждая проверка печатает `ok <имя>` или `FAIL <имя>`; код выхода
   1 при любом провале.
-- `test/freestanding/app.goose` - goose-приложение: память, строки,
-  файловый ввод-вывод, потоки языка, обмен данными. Собирается
-  `goose build --freestanding test/freestanding/app.goose` и проверяет
-  связку компилятор + runtime + libcmini.
-- `test/freestanding/check.py` - сборка обоих, проверки артефактов,
-  запуск в изоляции, сверка вывода.
+- `test/freestanding/t_app_io.goose` - goose-приложение: память,
+  строки, файловый ввод-вывод. Собирается
+  `goose build --freestanding test/freestanding/t_app_io.goose`.
+- `test/freestanding/t_app_threads.goose` - goose-приложение: потоки
+  языка, очереди, обмен данными. Проверяет связку компилятор +
+  runtime + libgs_rt и TLS worker-потоков.
+- `test/freestanding/check.py` - сборка всех приложений и C-фикстур,
+  проверки артефактов, запуск в изоляции, сверка вывода.
 
 ### 7.2 Проверки артефакта
 
@@ -329,8 +335,9 @@ ldd prog                          # not a dynamic executable
 nm -D prog                        # пусто
 nm -u prog                        # пусто
 readelf -SW prog | grep -E '.plt|.rela.plt'  # пусто
-nm --defined-only prog | awk '{print $3}' | sort -u > got.txt
-diff got.txt libcmini.sym            # манифест из libcmini.a при сборке
+nm -g --defined-only prog | awk '{print $3}' | sort -u > got.txt
+# got.txt минус libgs_rt.sym, символы gs_*, _start, main, *_g
+# и линкерные __bss_start/_edata/_end: остаток пуст
 nm prog | grep -E '__libc_start_main|_dl_|__tls_get_addr|GLIBC_'  # пусто
 readelf -h prog | grep 'Type:'       # EXEC, не DYN
 goose build --freestanding --dry-run x.goose | grep -c -- '-nostdlib'  # 1
@@ -339,29 +346,33 @@ goose build --freestanding --dry-run x.goose | grep -c -- '-nostdlib'  # 1
 `ldd` на статическом бинарнике пишет "not a dynamic executable" в
 stderr и возвращает 1; `nm -D` пишет "no symbols" и возвращает 0.
 `check.py` обязан учитывать это, иначе даст ложный FAIL.
-`libcmini.sym` - манифест символов архива, генерируемый при его
-сборке.
+`libgs_rt.sym` - нормализованный манифест архива:
+`nm -g --defined-only libgs_rt.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u`,
+генерируемый при его сборке. Проверка - разность множеств, а не
+`diff`: в бинарнике есть `_start`, `main`, `gs_*` и локальные статики.
 
 ### 7.3 Герметичный запуск
 
 - `unshare -r -m -p -f` + tmpfs + chroot, в корне только бинарник;
   fallback - `chroot` через sudo на CI.
-- `strace -f -e trace=openat,execve` не должен показывать открытие
-  `/lib` и `/usr/lib`.
-- Отказ резервирования проверяется детерминированно: сборка
-  `goose build --freestanding --stack-reserve 64K` и запуск с
-  фиксированным `ulimit -v 256M` дают точный вывод и код 0;
-  `--stack-reserve 300T` отвергается CLI (предел 2^48, 256 TB), а
-  `GS_STACK_RESERVE > 2^48` даёт `#error` в
-  `src/runtime/runtime.h:138-140`. Дизъюнкции "либо успех, либо
-  паника" нет.
+- `strace -f -e trace=openat,execve` разбирается по PID: после
+  `execve("/prog")` ни один успешный `openat` этого PID с путём
+  `^/(lib|usr/lib)` недопустим. Открытия самого `chroot` до `execve`
+  не считаются.
+- Отказ резервирования проверяется на фикстуре с локальным массивом
+  80 KB: `--stack-reserve 64K` даёт код 1 и строку
+  `"data stack overflow ... past the 64 KB reserved for it"`;
+  default 2G под `ulimit -v 256M` даёт код 0 (резерв дробится,
+  паники нет). `--stack-reserve 300T` отвергается CLI (предел 2^48,
+  256 TB), а `GS_STACK_RESERVE > 2^48` даёт `#error` в
+  `src/runtime/runtime.h:138-140`.
 - В корне chroot нет `/proc` и `/dev`; `check.py` либо bind-mount-ит
   `/proc` (ro) и `/dev/urandom`, либо тесты явно не используют
   `resource_dir` и random, иначе будет тихая деградация.
 
 ### 7.4 CI
 
-- Новая Linux-only job `freestanding`: сборка libcmini, обоих
+- Новая Linux-only job `freestanding`: сборка libgs_rt, обоих
   приложений, проверки 7.2/7.3; падение job - блокер.
 - В `test/run_tests.py:1528` в tuple исключений добавить
   `"freestanding"`: сейчас там только `errors`, `errors_tc`,
@@ -377,7 +388,7 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 
 | Этап | Содержание | Приёмка |
 |---|---|---|
-| S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libcmini | C-smoke без libc, ELF-проверки, запуск в chroot |
+| S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_rt | C-smoke без libc, ELF-проверки, запуск в chroot |
 | S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot |
 | S3 | Полный `posix_selftest`, порт математики, `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, CI-job, документация | Обе программы проходят 7.2/7.3 в CI |
 | S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну |
@@ -395,7 +406,7 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 | stdio/формат: расхождения в тексте диагностики | Сверка `snprintf`/`fprintf` с hosted байт-в-байт для целых, строк и символов; для `%f/%e/%g` - допуск, точность объявлена базовой |
 | Математика: точность | Порт fdlibm; сверка с hosted в допуске ULP на наборе значений |
 | Runtime - один TU, неразрешённые символы | `-ffunction-sections -Wl,--gc-sections`; `nm -u` как тест |
-| Runtime использует GNU-расширения (`pthread_getattr_np`) | Реализовать их в libcmini, не менять runtime без нужды |
+| Runtime использует GNU-расширения (`pthread_getattr_np`) | Реализовать их в libgs_rt, не менять runtime без нужды |
 | Герметичный запуск в CI | `unshare` с fallback на sudo `chroot`; job только Linux |
 | Расползание объёма | Перечень v1 из раздела 6; всё остальное - явно later |
 | Соблазн совместимости с glibc | Анти-цель из раздела 3; layout типов - только наш |
