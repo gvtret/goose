@@ -1,0 +1,428 @@
+# Freestanding libc для goose: дизайн
+
+Дата: 2026-11-23.
+Статус: черновик на ревью.
+
+## 1. Зачем
+
+Goose позиционируется как самостоятельный язык для системного
+программирования, но сгенерированные программы сегодня живут на
+системной C-библиотеке. Runtime встраивается в программу
+(`src/runtime/*.h`), однако его системный слой - это POSIX и libc:
+`malloc/free`, `memcpy`, `stdio`, `mmap`, `sigaction`, `pthread`,
+`dlopen`, `libm`. Сборка идёт одним вызовом драйвера
+(`src/build.h:155-184`), который подставляет CRT, libc, `-lm -pthread`
+и, на Linux, `-ldl` (`src/build.h:62-76`).
+
+Цель - убрать эту зависимость: у goose должна быть своя системная
+библиотека с POSIX-именами и C-ABI, на которой работают и runtime, и
+сгенерированные программы. Это первый шаг к языку, которым можно
+писать не только прикладные программы, но и саму ОС.
+
+## 2. Цели
+
+1. Профиль сборки `--freestanding` для Linux x86-64: статический
+   non-PIE бинарник без libc, CRT, динамического загрузчика и libm.
+2. Своя библиотека `libcmini`: заголовки, символы POSIX, C-ABI,
+   собственные `errno`, TLS, stdio, файлы, каталоги, время, сигналы,
+   потоки и синхронизация, память, математика.
+3. Runtime goose собирается против заголовков `libcmini` и вызывает
+   её символы; поведение hosted-сборок не меняется.
+4. Тестовые приложения без единой системной библиотеки: C-приложение
+   на `libcmini` (максимальное покрытие POSIX) и goose-приложение
+   (память, ввод-вывод, потоки через язык).
+5. Герметичная приёмка: `readelf/nm/ldd` плюс запуск в окружении, где
+   libc физически нет.
+6. Hosted-режим, JIT, `--shared` и существующие тесты остаются
+   рабочими; новый профиль opt-in.
+
+## 3. Не цели и анти-цели
+
+Не цели v1:
+
+- macOS и Windows freestanding; их системный слой - отдельные этапы.
+- ARM/aarch64; архитектурный слой проектируется, но реализуется
+  позже.
+- bare-metal и ядро; дизайн оставляет для этого задел (см. 5.1).
+- Сокеты, `select/poll/epoll`, `fork/exec/wait`, терминал, locale,
+  `dlopen`, `sem_*`, aio, rwlocks и барьеры. Перечень v1 фиксирован
+  в разделе 6.
+- Своя libm с полной точностью transcendental-функций в первом
+  рубеже; ядро математики нужно сразу, полный набор - этап S3.
+- Свой ассемблер, линкер и бэкенд: остаются gcc/clang.
+- Динамическая линковка и `--shared` в freestanding.
+
+Анти-цели (не обсуждаются):
+
+- Двоичная совместимость с glibc: layout `FILE`, `pthread_t`,
+  `struct stat`, адрес `errno`, версии символов. Чужие объекты,
+  собранные против glibc, в v1 не поддерживаются.
+- Замена одной зависимости на другую: статическая musl/glibc вместо
+  своей библиотеки не считается выполнением задачи.
+- Изменение стиля и поведения hosted-сборок ради профиля.
+
+## 4. Зафиксированные решения
+
+- Linux x86-64 первым, ARM/aarch64 отдельным этапом.
+- Бэкенд и линкер - gcc/clang, флаги `-nostdlib`, `-static`, `-no-pie`,
+  свой `_start`.
+- POSIX-совместимость на уровне ABI и имён, свои заголовки.
+- Runtime остаётся hosted у компилятора; freestanding только у
+  сгенерированных программ.
+- Приёмка B: проверка ELF и символов плюс герметичный запуск;
+  сборочный запрет C - позже.
+
+## 5. Архитектура
+
+### 5.1 Размещение и два слоя
+
+```
+src/libc/
+  include/            публичные заголовки (stddef.h, stdint.h, stdarg.h,
+                      setjmp.h, string.h, stdio.h, stdlib.h, math.h,
+                      unistd.h, fcntl.h, signal.h, pthread.h, time.h,
+                      sys/*, dirent.h, dlfcn.h, ...)
+  src/core/           память, строки, форматирование, qsort, errno
+  src/os/linux/       syscalls, файлы, каталоги, время, сигналы, потоки
+  src/arch/x86_64/    crt0.S, syscall.h, tls.S, sigreturn.S, setjmp.S
+  src/math/           ядро математики и port fdlibm-производных
+```
+
+`libcmini` делится на два слоя: core (не знает про ОС) и OS-слой
+(единственное место с syscall-инструкциями). Это задел для
+bare-metal: позже core переиспользуется с другим OS-слоем. Публичные
+заголовки - единые; POSIX-имена живут в OS-слое. К S1 должны
+существовать заголовки, которые включает runtime: `string.h`,
+`stdio.h`, `stdlib.h`, `math.h`, `setjmp.h`, `errno.h`, `fcntl.h`,
+`unistd.h`, `sys/mman.h`, `signal.h`, `pthread.h`, `time.h`,
+`sys/stat.h`, `sys/syscall.h`, `sys/random.h`, `dirent.h`, `dlfcn.h`;
+иначе runtime не компилируется.
+
+Библиотека собирается CMake-целью в `libcmini.a` и `crt0.o`
+рядом со сборкой компилятора; путь к ним знает компилятор так же,
+как путь к stdlib (переменная CMake и поиск рядом с бинарником).
+
+### 5.2 crt0 и запуск
+
+- `_start` на ассемблере: разбирает начальный стек
+  (`argc`, `argv`, `envp`, auxv), выравнивает стек, инициализирует
+  TLS главного потока, заполняет `environ`, вызывает `main`.
+- Генерируемый `main` сохраняется как есть
+  (`src/codegen_emit.h:1142-1145`); язык не меняется.
+- Нормальный выход: `main` возвращает 0, crt0 вызывает `exit`, который
+  сбрасывает все потоки (`fflush(NULL)`) и завершает через
+  `exit_group`. Так сохраняется буферизованный вывод C-приложений.
+- `gs_end` (пути abort и `gs_exit`) вызывает `fflush(NULL)` и `_Exit`
+  (`exit_group` без сброса), как сейчас.
+- `atexit` в v1 нет; деструкторы и финализаторы не нужны.
+- CRT и `-nostartfiles`: свои; `Scrt1.o`/`crt1.o` не используются.
+- Линковка: `crt0.o`, объект программы, runtime-объект, `libcmini.a`,
+  при необходимости хелперы; порядок и `--start-group` фиксирует
+  сборщик.
+
+### 5.3 TLS и потоки
+
+- Модель TLS - local-exec: компилятор выдаёт `R_X86_64_TPOFF32`,
+  `__tls_get_addr` не нужен. Это уже так в runtime-объекте
+  (43 релокации TPOFF32).
+- crt0 находит `PT_TLS` через `__ehdr_start`, копирует `.tdata`,
+  зануляет `.tbss`, размещает TCB и вызывает
+  `arch_prctl(ARCH_SET_FS)`.
+- TCB: `self` по `fs:0`, границы стека, указатель на TLS-блок,
+  futex-слово для join. `pthread_self` читает `fs:0`.
+- Границы нативного стека главного потока для `pthread_getattr_np`:
+  crt0 запоминает начальный `rsp` как верх, низ -
+  `rsp - min(RLIMIT_STACK, 8 MiB)`; `getrlimit` входит в v1,
+  `/proc/self/maps` не требуется. Принятый компромисс: падение в
+  mmap-регионе ниже стека в этом окне может быть названо
+  переполнением нативного стека.
+- `pthread_create`: `clone` с
+  `CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_CHILD_CLEARTID`,
+  стек 8 MiB плюс guard-страница, копия исходного образа `.tdata`
+  (а не живого блока родителя), TCB с `self`; завершение через
+  `CLONE_CHILD_CLEARTID` и futex.
+- Отсоединённые потоки: runtime всегда просит
+  `PTHREAD_CREATE_DETACHED` (`runtime_threads.h:269`) и `pthread_join`
+  не вызывает, поэтому стек и TLS-блок освобождаются списком
+  отложенного освобождения, который разбирается при следующем
+  `pthread_create`/`pthread_exit`, либо самоосвобождением перед
+  `exit`. `pthread_join`/`pthread_detach` реализуются для API, но
+  runtime их не использует.
+- Синхронизация: мьютексы и условные переменные на futex,
+  `pthread_join/detach`, атрибуты, `pthread_once`, ключи TLS,
+  `pthread_getattr_np` и `pthread_condattr_setclock` как расширения,
+  которые использует runtime.
+- `errno` - TLS-переменная, `__errno_location` экспортируется.
+
+### 5.4 Сигналы
+
+- `sigaction` ставит `SA_RESTORER` и свой трамплин
+  (`mov $15,%rax; syscall`), сохраняет `SA_SIGINFO|SA_ONSTACK`.
+- `sigaltstack`, `raise`, `kill`, маски; `SIGSEGV`/`SIGBUS`
+  обслуживают runtime-обработчик из `src/runtime/runtime_impl.h:469-513`.
+- `setjmp/_setjmp/_longjmp`: сохранение callee-saved регистров,
+  `rsp`, `rip`; маска сигналов не сохраняется, как и ожидает runtime.
+
+### 5.5 Память
+
+- Свой heap: арены через `mmap`, free-list по размерам, крупные
+  блоки отдельными участками; `malloc/calloc/realloc/free`,
+  выравнивание 16, проверка переполнения в `calloc`.
+- Потокобезопасность: глобальный мьютекс v1; позже - per-thread
+  арены. Runtime аллоцирует из worker-потоков, это обязательное
+  требование.
+- `mmap/munmap/mprotect/madvise` - syscall-обёртки; регионы data stack
+  остаются как сейчас (2 GiB + 1 MiB gap, `MAP_NORESERVE`);
+  `--stack-reserve` переопределяет usable, а gap и budget задаются
+  через `-D`/`--include` в TU программы.
+- `memcpy/memset/memmove/memcmp/memchr` и строковые функции - свои;
+  компилятор не должен превращать их в рекурсивные вызовы
+  (`-ffreestanding -fno-builtin`).
+
+### 5.6 stdio и форматирование
+
+- `FILE` - непрозрачная структура `libcmini`: fd, флаги, буфер,
+  блокировка; `stdin/stdout/stderr`.
+- Набор: `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/
+fprintf/printf/snprintf/vsnprintf/vfprintf/setvbuf/flockfile/
+funlockfile/getc_unlocked`, режимы `r/w/a/+`, `_IONBF`.
+- Движок `printf` поддерживает `%d %i %u %x %X %o %c %s %p %f %e %g`
+  с флагами, шириной и точностью; `%n` не поддерживается.
+  Модификаторы длины `l`, `ll`, `z` и `*` для ширины и точности
+  входят в v1: их использует runtime (`%lld/%llu` в
+  `src/runtime/runtime_impl.h:124,137,142,154,161`, `%ld` в
+  `runtime_threads.h:70`, `%.*s` в `runtime_os.h:608`).
+  `snprintf(NULL,0,...)` обязан работать: его использует runtime
+  (`src/runtime/runtime_impl.h:75`).
+- Собственный runtime-форматтер (`gs_fmt_*`) остаётся для `print`;
+  libcmini-форматтер нужен для диагностики и stdio.
+- Дробные `%f` в v1 - базовая точность; расширенная - этап S3.
+
+### 5.7 Файлы, каталоги, время, окружение
+
+- Файлы: `open/openat/close/read/write/lseek/fstat/stat/lstat/mkdir/
+unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
+  `struct stat` в ядровом layout x86-64.
+- Каталоги: `opendir/readdir/closedir` через `getdents64`,
+  `struct dirent` в ядровом layout; `qsort` свой.
+- Время: `clock_gettime` (`CLOCK_REALTIME/MONOTONIC`), `nanosleep`,
+  `time`; vDSO не обязателен, v1 - syscall.
+- Окружение и процесс: `environ`, `getenv`, `getpid/getppid`,
+  `sysconf(_SC_PAGESIZE,_SC_NPROCESSORS_ONLN)` через auxv/syscall,
+  `sched_yield`, `getentropy` через `getrandom`,
+  `getrlimit(RLIMIT_STACK)`, `rand/srand`.
+- `dlfcn.h`: заглушки `dlopen/dlsym/dlerror`, возвращающие ошибку;
+  dynamic externs в freestanding не поддерживаются и тесты
+  пропускаются.
+
+### 5.8 Математика
+
+- Ядро сразу: `fabs/fabsf`, `copysign`, `floor/ceil/trunc/round`,
+  `fmod/fmodf`, `sqrt/sqrtf`, `fma/fmaf`, `frexp/ldexp`,
+  `isinf/isnan`. `sqrt/sqrtf` и `fma/fmaf` берутся из builtins
+  компилятора (`sqrtsd`, `vfmadd`); fdlibm-порт нужен только для
+  transcendental на S3.
+- Полный набор, который нужен `runtime_ext.h` (`sin/cos/tan/asin/
+acos/atan/atan2/exp/log/log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/
+sinh/cosh/tanh` и f32-варианты), - порт permissive-реализации
+  (fdlibm-производная) в `src/libc/src/math`, с лицензией в
+  `licenses/`. Это исходники, которые мы поставляем как часть своей
+  библиотеки, а не системная зависимость.
+- Компиляция `-ffp-contract=off` для воспроизводимости.
+
+### 5.9 Совместимость с runtime goose
+
+- Runtime-объект собирается теми же freestanding-флагами и с нашими
+  заголовками (`-nostdinc`, `-isystem <gcc-internal-include>`,
+  `-isystem src/libc/include`); новых макросов в runtime не вводим.
+- `GS_NEED_THREADS` остаётся 1: TLS и pthread реализуются сразу,
+  чтобы поведение runtime не расходилось с hosted.
+- Dynamic externs и `--shared` запрещаются на уровне драйвера
+  (`src/build.h`/`src/main.cpp`), а не в runtime;
+  `dlopen/dlsym/dlerror` в libcmini - заглушки с ошибкой.
+  GNU-расширения pthread (`getattr_np`, `condattr_setclock`)
+  реализуются в libcmini, правки runtime в v1 не нужны.
+- Единый TU runtime и мёртвый код: включаем
+  `-ffunction-sections -Wl,--gc-sections`; это же снимает
+  необходимость реализовывать неиспользуемые `dlopen/qsort/opendir`
+  в первых этапах.
+- Кэш runtime-объекта получает профиль в ключ
+  (`src/build.h:191-221`), чтобы hosted и freestanding объекты
+  не смешивались.
+
+### 5.10 Профиль сборки
+
+- Новый флаг `--freestanding` в `BuildOptions` (`src/build.h:15-22`)
+  и CLI; допустим только с native C на Linux x86-64.
+- Компиляция программы, runtime и libcmini:
+  `-ffreestanding -fno-builtin -fno-stack-protector
+-U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables
+-fno-unwind-tables -fcf-protection=none -fno-ident
+-ftls-model=local-exec`.
+- Заголовки: `-nostdinc`; gcc внутренние заголовки (stddef, stdarg,
+  intrinsic-заголовки) остаются через
+  `-isystem "$(cc -print-file-name=include)"`; POSIX-заголовки -
+  только из `src/libc/include`. Для clang допустим
+  `-nostdlibinc`.
+- Линковка: `-nostdlib -nostartfiles -static -no-pie
+-Wl,-e,_start -Wl,--build-id=none`.
+- libgcc на x86-64 не нужен; если линкер запросит хелпер,
+  реализуем его в libcmini, а не тянем системную библиотеку.
+- Доставка: `libcmini.a`, `crt0.o` и `src/libc/include` кладутся рядом
+  с компилятором в дереве сборки; компилятор ищет их как stdlib, плюс
+  `GOOSE_LIBCMINI_PATH`. В релизный архив они попадают через
+  `scripts/package_release.py`; отдельного `install()` в CMake пока
+  нет, его добавление - часть задачи.
+- `--shared`, JIT, dynamic externs и native-пакеты, собранные
+  против чужой libc, в профиле запрещены с понятной диагностикой.
+
+## 6. POSIX-поверхность v1
+
+Покрываем в v1:
+
+| Группа | Символы |
+|---|---|
+| Память | `malloc calloc realloc free`, `memcpy memmove memset memcmp memchr` |
+| Строки | `strlen strcmp strncmp strcpy strncpy strcat strchr strrchr strstr strdup strerror` |
+| stdio | `fopen fdopen fclose fread fwrite fflush ferror fputc fputs fprintf printf snprintf vsnprintf setvbuf flockfile funlockfile getc_unlocked` |
+| Файлы | `open openat close read write lseek fstat stat lstat mkdir unlink rename rmdir fsync fchmod fcntl readlink` |
+| Каталоги | `opendir readdir closedir qsort` |
+| Системные вызовы | `syscall`, `sys/syscall.h`, номера `SYS_*` x86-64, как минимум `SYS_sched_getaffinity`, `pause` |
+| Время | `clock_gettime nanosleep time` |
+| Сигналы | `sigaction sigaltstack raise kill` |
+| Потоки | `pthread_create join detach self equal exit attr_* getattr_np mutex_* cond_* condattr_setclock once key_*` |
+| Выход | `exit _Exit _exit` |
+| Процесс и окружение | `getpid getppid getenv environ sysconf sched_yield getentropy getrlimit rand srand` |
+| Ошибки | `errno`, `__errno_location`, `E*` |
+| Математика | ядро из 5.8; transcendental - этап S3 |
+
+Откладываем: сокеты, `select/poll`, `fork/exec/wait`, терминал,
+locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
+семафоры, rwlocks/barriers, aio, `atexit`, полную буферизацию сверх
+нужного, `%n`. `getc_unlocked` реализуется своим макросом или
+функцией; glibc-макрос и `__uflow` не копируются.
+
+## 7. Тестовые приложения и приёмка
+
+### 7.1 Приложения
+
+- `test/freestanding/posix_selftest.c` - C-приложение на `libcmini`,
+  максимум вызовов из таблицы 6. Секции: память и строки;
+  форматирование; файлы; каталоги; время; сигналы; потоки, TLS и
+  синхронизация; процесс и окружение; математика; qsort и random.
+  Каждая проверка печатает `ok <имя>` или `FAIL <имя>`; код выхода
+  1 при любом провале.
+- `test/freestanding/app.goose` - goose-приложение: память, строки,
+  файловый ввод-вывод, потоки языка, обмен данными. Собирается
+  `goose build --freestanding test/freestanding/app.goose` и проверяет
+  связку компилятор + runtime + libcmini.
+- `test/freestanding/check.py` - сборка обоих, проверки артефактов,
+  запуск в изоляции, сверка вывода.
+
+### 7.2 Проверки артефакта
+
+```
+file prog                         # ELF 64-bit, statically linked
+readelf -l prog | grep INTERP     # пусто
+readelf -d prog | grep NEEDED     # пусто
+ldd prog                          # not a dynamic executable
+nm -D prog                        # пусто
+nm -u prog                        # пусто
+readelf -SW prog | grep -E '.plt|.rela.plt'  # пусто
+nm --defined-only prog | awk '{print $3}' | sort -u > got.txt
+diff got.txt libcmini.sym            # манифест из libcmini.a при сборке
+nm prog | grep -E '__libc_start_main|_dl_|__tls_get_addr|GLIBC_'  # пусто
+readelf -h prog | grep 'Type:'       # EXEC, не DYN
+goose build --freestanding --dry-run x.goose | grep -c -- '-nostdlib'  # 1
+```
+
+`ldd` на статическом бинарнике пишет "not a dynamic executable" в
+stderr и возвращает 1; `nm -D` пишет "no symbols" и возвращает 0.
+`check.py` обязан учитывать это, иначе даст ложный FAIL.
+`libcmini.sym` - манифест символов архива, генерируемый при его
+сборке.
+
+### 7.3 Герметичный запуск
+
+- `unshare -r -m -p -f` + tmpfs + chroot, в корне только бинарник;
+  fallback - `chroot` через sudo на CI.
+- `strace -f -e trace=openat,execve` не должен показывать открытие
+  `/lib` и `/usr/lib`.
+- Отказ резервирования проверяется детерминированно: сборка
+  `goose build --freestanding --stack-reserve 64K` и запуск с
+  фиксированным `ulimit -v 256M` дают точный вывод и код 0;
+  `--stack-reserve 300T` отвергается CLI (предел 2^48, 256 TB), а
+  `GS_STACK_RESERVE > 2^48` даёт `#error` в
+  `src/runtime/runtime.h:138-140`. Дизъюнкции "либо успех, либо
+  паника" нет.
+- В корне chroot нет `/proc` и `/dev`; `check.py` либо bind-mount-ит
+  `/proc` (ro) и `/dev/urandom`, либо тесты явно не используют
+  `resource_dir` и random, иначе будет тихая деградация.
+
+### 7.4 CI
+
+- Новая Linux-only job `freestanding`: сборка libcmini, обоих
+  приложений, проверки 7.2/7.3; падение job - блокер.
+- В `test/run_tests.py:1528` в tuple исключений добавить
+  `"freestanding"`: сейчас там только `errors`, `errors_tc`,
+  `goose_in_goose`, `lsp`, и `app.goose` иначе попадёт в
+  hosted-прогон и упадёт на отсутствии `test/expected/app.out`.
+  `app.goose` проверяется только этим job'ом и печатает
+  детерминированный результат без гонок вывода потоков.
+- Hosted-матрица (ubuntu/macos/windows, ASan/UBSan) не меняется.
+- JIT, dylib и resource-path тесты в freestanding-профиле
+  пропускаются явно, а не падают.
+
+## 8. Этапы
+
+| Этап | Содержание | Приёмка |
+|---|---|---|
+| S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libcmini | C-smoke без libc, ELF-проверки, запуск в chroot |
+| S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot |
+| S3 | Полный `posix_selftest`, порт математики, `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, CI-job, документация | Обе программы проходят 7.2/7.3 в CI |
+| S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну |
+
+Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
+и потоками без системных библиотек) достигается в S2; полная
+проверка POSIX - в S3.
+
+## 9. Риски и меры
+
+| Риск | Мера |
+|---|---|
+| TLS/local-exec: без FS и копии PT_TLS первое обращение падает | Ранний пробный crt0 на C до всей библиотеки; проверка `arch_prctl` и TLS-переменной |
+| Сигналы: без `SA_RESTORER` возврат из обработчика ломается | Отдельный тест `raise` + возврат; сверка с hosted |
+| stdio/формат: расхождения в тексте диагностики | Сверка `snprintf`/`fprintf` с hosted байт-в-байт для целых, строк и символов; для `%f/%e/%g` - допуск, точность объявлена базовой |
+| Математика: точность | Порт fdlibm; сверка с hosted в допуске ULP на наборе значений |
+| Runtime - один TU, неразрешённые символы | `-ffunction-sections -Wl,--gc-sections`; `nm -u` как тест |
+| Runtime использует GNU-расширения (`pthread_getattr_np`) | Реализовать их в libcmini, не менять runtime без нужды |
+| Герметичный запуск в CI | `unshare` с fallback на sudo `chroot`; job только Linux |
+| Расползание объёма | Перечень v1 из раздела 6; всё остальное - явно later |
+| Соблазн совместимости с glibc | Анти-цель из раздела 3; layout типов - только наш |
+| Производительность malloc/stdio | v1 корректность; замеры и оптимизация отдельным этапом |
+
+## 10. Что остаётся исполнителю
+
+- Точная схема аллокатора и размеры арен.
+- Политика буферизации `FILE` и потокобезопасность stdio.
+- Способ поиска `PT_TLS` (через `__ehdr_start` или минимальный
+  linker script) и layout TCB.
+- Конкретный набор fdlibm-функций и порядок порта.
+- Форма `--freestanding` в CLI и именование ключа кэша runtime.
+- Устройство `check.py` и способ изоляции в CI.
+- Обновление `docs/command_line.md`, `docs/implementation.md`,
+  `docs/testing.md`.
+
+## 11. Источники фактов
+
+- Runtime: `src/runtime/runtime.h`, `runtime_impl.h`, `runtime_os.h`,
+  `runtime_threads.h`, `runtime_ext.h`; объект содержит около 90
+  внешних символов, TLS 56+8 байт и 41-44 релокации TPOFF32.
+- Сборка: `src/build.h:15-22,62-76,155-184,191-221`;
+  `src/main.cpp:607-618,1775-1808`; `src/codegen_emit.h:1142-1145`.
+- В коде сборки программ `-nostdlib` сегодня есть только у JIT
+  (`src/jit.h:55`); ещё он используется при сборке самого TinyCC
+  (`cmake/libtcc.cmake:157`). Контракт юнита программы -
+  `src/runtime/jit_c.h`.
+- Тесты и CI: `test/run_tests.py`, `scripts/toolchain.py`,
+  `samples/run_samples.py`, `.github/workflows/ci.yml`.
