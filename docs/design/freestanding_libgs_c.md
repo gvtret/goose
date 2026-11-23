@@ -78,11 +78,12 @@ Goose позиционируется как самостоятельный яз�
 
 ```
 src/libgs_c/
-  include/            публичные заголовки (stddef.h, stdint.h, stdarg.h,
-                      setjmp.h, string.h, stdio.h, stdlib.h, math.h,
+  include/            публичные заголовки (setjmp.h, string.h, stdio.h,
+                      stdlib.h, math.h, errno.h,
                       unistd.h, fcntl.h, signal.h, pthread.h, time.h,
                       sys/*, dirent.h, dlfcn.h, ...)
-  arch/x86_64/        crt0.S, start.c, syscall.S, sigreturn.S, setjmp.S
+  arch/x86_64/        crt0.S, start.c, syscall.S, sigreturn.S, setjmp.S,
+                      thread_start.S
   core/                память, строки, qsort, errno
   stdio/               FILE, файловые потоки, форматтер
   os/linux/            syscalls, файлы, каталоги, время, окружение, сигналы
@@ -99,7 +100,12 @@ bare-metal: позже core переиспользуется с другим OS-
 `stdio.h`, `stdlib.h`, `math.h`, `setjmp.h`, `errno.h`, `fcntl.h`,
 `unistd.h`, `sys/mman.h`, `signal.h`, `pthread.h`, `time.h`,
 `sys/stat.h`, `sys/syscall.h`, `dirent.h`, `dlfcn.h`;
-иначе runtime не компилируется.
+иначе runtime не компилируется. `stddef.h`, `stdint.h`, `stdarg.h`,
+`stdbool.h` и `limits.h` берутся у компилятора: свой каталог не
+создаётся, а внутренний include выбранного `cc` определяется один
+раз через `-print-file-name=include` (CMake - `execute_process`,
+драйвер - `RunProcess`); наша копия этих заголовков только
+расходилась бы с типизацией бэкенда.
 
 Библиотека собирается CMake-целью в `libgs_c.a` и `crt0.o`
 рядом со сборкой компилятора; путь к ним знает компилятор так же,
@@ -139,17 +145,28 @@ bare-metal: позже core переиспользуется с другим OS-
   `/proc/self/maps` не требуется. Принятый компромисс: падение в
   mmap-регионе ниже стека в этом окне может быть названо
   переполнением нативного стека.
+- `clone` вызывается из asm-обёртки `__gs_thread_start` (`thread_start.S`): сырой syscall
+  возвращается и в родителе, и в ребёнке в одной точке, поэтому
+  C-функцию потока из `pthread_create` напрямую не вызвать. Обёртка
+  вызывает `fn(arg)` в ребёнке и завершает поток syscall 60 (`exit`),
+  а не 231 (`exit_group`).
 - `pthread_create`: `clone` с
   `CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_CHILD_CLEARTID`,
   стек 8 MiB плюс guard-страница, копия исходного образа `.tdata`
-  (а не живого блока родителя), TCB с `self`; завершение через
-  `CLONE_CHILD_CLEARTID` и futex.
+  (а не живого блока родителя), TCB с `self`, `stack_lo/stack_hi`,
+  полем результата и `ctid`; `ctid` содержит tid всё время жизни
+  потока (`CLONE_CHILD_SETTID` при старте, `CLONE_CHILD_CLEARTID`
+  при выходе), `join` ждёт, пока `ctid != 0`, и берёт результат из
+  `TCB->result`.
 - Отсоединённые потоки: runtime всегда просит
   `PTHREAD_CREATE_DETACHED` (`runtime_threads.h:269`) и `pthread_join`
   не вызывает, поэтому стек и TLS-блок освобождаются списком
   отложенного освобождения, который разбирается при следующем
   `pthread_create`/`pthread_exit`, либо самоосвобождением перед
-  `exit`. `pthread_join`/`pthread_detach` реализуются для API, но
+  `exit`; `__gs_deferred_total` считает постановки, а
+  `__gs_deferred_count` - неразобранные записи, поэтому тест ждёт
+  кумулятивного значения и не флейкует.
+  `pthread_join`/`pthread_detach` реализуются для API, но
   runtime их не использует.
 - Синхронизация: мьютексы и условные переменные на futex,
   `pthread_join/detach`, атрибуты, `pthread_once`, ключи TLS,
@@ -159,12 +176,15 @@ bare-metal: позже core переиспользуется с другим OS-
 
 ### 5.4 Сигналы
 
-- `sigaction` ставит `SA_RESTORER` и свой трамплин
+- `sigaction` всегда ставит `SA_RESTORER` (`0x04000000`; glibc этого
+  макроса не объявляет) и свой трамплин
   (`mov $15,%rax; syscall`), сохраняет `SA_SIGINFO|SA_ONSTACK`.
 - `sigaltstack`, `raise`, `kill`, маски; `SIGSEGV`/`SIGBUS`
   обслуживают runtime-обработчик из `src/runtime/runtime_impl.h:469-513`.
 - `setjmp/_setjmp/_longjmp`: сохранение callee-saved регистров,
   `rsp`, `rip`; маска сигналов не сохраняется, как и ожидает runtime.
+  `setjmp`/`longjmp` - макросы над `_setjmp`/`_longjmp`, а не
+  C-обёртки: обёртка сохранила бы кадр самой себя.
 
 ### 5.5 Память
 
@@ -189,7 +209,11 @@ bare-metal: позже core переиспользуется с другим OS-
   блокировка; `stdin/stdout/stderr`.
 - Набор: `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/
 fprintf/printf/snprintf/vsnprintf/vfprintf/setvbuf/flockfile/
-funlockfile/getc_unlocked`, режимы `r/w/a/+`, `_IONBF`.
+funlockfile/getc_unlocked`, режимы `r/w/a/+` и необязательный `b`
+(`rb`, `wb`, `ab`; на Linux ничего не меняет, runtime открывает
+файлы именно так), `_IONBF`.
+- `flockfile` рекурсивен (владелец и счётчик захватов), иначе
+  `fwrite` под уже взятым замком того же потока зависнет.
 - Движок `printf` поддерживает `%d %i %u %x %X %o %c %s %p %f %e %g`
   с флагами, шириной и точностью; `%n` не поддерживается.
   Модификаторы длины `l`, `ll`, `z` и `*` для ширины и точности
@@ -215,6 +239,13 @@ unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
   `sysconf(_SC_PAGESIZE,_SC_NPROCESSORS_ONLN)` через auxv/syscall,
   `sched_yield`, `getentropy` через `getrandom`,
   `getrlimit(RLIMIT_STACK)`, `rand/srand`.
+- Контракт ошибок: обёртка при `r < 0` пишет `errno = -r` и
+  возвращает `-1` (`mmap` - `MAP_FAILED`); успех `errno` не трогает;
+  `readdir` не меняет `errno` в конце каталога. Runtime сравнивает
+  `p == MAP_FAILED` и проверяет `EEXIST`/`EINTR`, поэтому сырой
+  `-errno` из обёртки сломал бы деградацию резерва.
+  `struct stat` - ядровый layout x86-64: 144 байта, `st_size` на
+  смещении 48.
 - `dlfcn.h`: заглушки `dlopen/dlsym/dlerror`, возвращающие ошибку;
   dynamic externs в freestanding не поддерживаются и тесты
   пропускаются.
@@ -243,7 +274,9 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
   чтобы поведение runtime не расходилось с hosted.
 - Dynamic externs и `--shared` запрещаются на уровне драйвера
   (`src/build.h`/`src/main.cpp`), а не в runtime;
-  `dlopen/dlsym/dlerror` в libgs_c - заглушки с ошибкой.
+  `dlopen/dlsym/dlerror` в libgs_c - заглушки с ошибкой; драйвер
+  после кодогенерации проверяет `CodeGen::DlLibs()` и отказывает
+  профилю, если список непуст.
   GNU-расширения pthread (`getattr_np`, `condattr_setclock`)
   реализуются в libgs_c, правки runtime в v1 не нужны.
 - Единый TU runtime и мёртвый код: включаем
@@ -251,8 +284,10 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
   необходимость реализовывать неиспользуемые `dlopen/qsort/opendir`
   в первых этапах.
 - Кэш runtime-объекта получает профиль в ключ
-  (`src/build.h:191-221`), чтобы hosted и freestanding объекты
-  не смешивались.
+  (`src/build.h:191-221`): `RuntimeVersion`, toolchain id, `debug`
+  или `release`, признак профиля и хеш `libgs_c.a` вместе со всеми
+  заголовками `src/libgs_c/include`, чтобы правка заголовка
+  не переиспользовала устаревший объект.
 
 ### 5.10 Профиль сборки
 
@@ -262,16 +297,21 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
   `-ffreestanding -fno-builtin -fno-stack-protector
 -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables
 -fno-unwind-tables -fcf-protection=none -fno-ident
--ftls-model=local-exec`.
-- Заголовки: `-nostdinc`; gcc внутренние заголовки (stddef, stdarg,
-  intrinsic-заголовки) остаются через
-  `-isystem "$(cc -print-file-name=include)"`; POSIX-заголовки -
-  только из `src/libgs_c/include`. Для clang допустим
-  `-nostdlibinc`.
+-ftls-model=local-exec -ffunction-sections -fdata-sections
+-ffp-contract=off`.
+- Заголовки: `-nostdinc`; внутренний include каталог выбранного
+  `cc` (`-print-file-name=include`) остаётся первым, POSIX-заголовки
+  идут только из `src/libgs_c/include`. Один запечённый каталог не
+  годится: gcc с каталогом clang не собирает, clang с каталогом
+  gcc собирает, поэтому путь берётся у того компилятора, которым
+  собирают.
 - Линковка: `-nostdlib -nostartfiles -static -no-pie
--Wl,-e,_start -Wl,--build-id=none`.
-- libgcc на x86-64 не нужен; если линкер запросит хелпер,
-  реализуем его в libgs_c, а не тянем системную библиотеку.
+-Wl,-e,_start -Wl,--build-id=none -Wl,--gc-sections`.
+- libgcc не подключается. Хелперы, которые компилятор просит,
+  реализуются в libgs_c: при `-O0` gcc не встраивает
+  `__builtin_popcountll` и ссылается на `__popcountdi2`
+  (`__popcountsi2` для 32-битного), поэтому эти символы входят в
+  библиотеку и проверяются сборкой debug-профиля.
 - Доставка: `libgs_c.a`, `crt0.o` и `src/libgs_c/include` кладутся рядом
   с компилятором в дереве сборки; компилятор ищет их как stdlib, плюс
   `GOOSE_LIBC_PATH`. В релизный архив они попадают через
@@ -293,12 +333,12 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 | Каталоги | `opendir readdir closedir qsort` |
 | Системные вызовы | `syscall`, `sys/syscall.h`, номера `SYS_*` x86-64, как минимум `SYS_sched_getaffinity`, `pause` |
 | Время | `clock_gettime nanosleep time` |
-| Сигналы | `sigaction sigaltstack raise kill` |
-| Потоки | `pthread_create join detach self equal exit attr_* getattr_np mutex_* cond_* condattr_setclock once key_*` |
+| Сигналы | `sigaction sigaltstack raise kill sigemptyset sigaddset sigprocmask`, `sigset_t`, `SA_RESTORER` |
+| Потоки | `pthread_create join detach self equal exit attr_* getattr_np mutex_* cond_* condattr_setclock once key_*`, `__gs_deferred_total/count/drain` |
 | Выход | `exit _Exit _exit` |
 | Процесс и окружение | `getpid getppid getenv environ sysconf sched_yield getentropy getrlimit rand srand` |
 | Ошибки | `errno`, `__errno_location`, `E*` |
-| Математика | ядро из 5.8; transcendental - этап S3 |
+| Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - этап S3 |
 
 Откладываем: сокеты, `select/poll`, `fork/exec/wait`, терминал,
 locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
@@ -311,11 +351,11 @@ locale, полную реализацию `dlopen` (в v1 только загл�
 ### 7.1 Приложения
 
 - `test/freestanding/posix_selftest.c` - C-приложение на `libgs_c`,
-  максимум вызовов из таблицы 6. Секции: память и строки;
-  форматирование; файлы; каталоги; время; сигналы; потоки, TLS и
-  синхронизация; процесс и окружение; математика; qsort и random.
-  Каждая проверка печатает `ok <имя>` или `FAIL <имя>`; код выхода
-  1 при любом провале.
+  максимум вызовов из таблицы 6; собирается на этапе S3, а в
+  S1-S2 покрытие идёт по секциям фикстурами `t_*.c` (память, файлы,
+  stdio, printf, каталоги, время, сигналы, потоки, синхронизация,
+  атрибуты стека, математика). Каждая проверка печатает
+  `ok <имя>` или `FAIL <имя>`; код выхода 1 при любом провале.
 - `test/freestanding/t_app_io.goose` - goose-приложение: память,
   строки, файловый ввод-вывод. Собирается
   `goose build --freestanding test/freestanding/t_app_io.goose`.
@@ -346,7 +386,8 @@ goose build --freestanding --dry-run x.goose | grep -c -- '-nostdlib'  # 1
 `ldd` на статическом бинарнике пишет "not a dynamic executable" в
 stderr и возвращает 1; `nm -D` пишет "no symbols" и возвращает 0.
 `check.py` обязан учитывать это, иначе даст ложный FAIL.
-`libgs_c.sym` - нормализованный манифест архива:
+`libgs_c.sym` - нормализованный манифест архива; `start.c` входит
+в `libgs_c.a`, поэтому `__gs_start_c` и `environ` в манифесте есть:
 `nm -g --defined-only libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u`,
 генерируемый при его сборке. Проверка - разность множеств, а не
 `diff`: в бинарнике есть `_start`, `main`, `gs_*` и локальные статики.

@@ -14,10 +14,12 @@
 
 - Только Linux x86-64; ARM/aarch64, macOS и Windows - вне этого плана.
 - Компилятор и линкер - gcc/clang; `-nostdlib -nostartfiles -static -no-pie -Wl,-e,_start -Wl,--build-id=none -Wl,--gc-sections`; без CRT, libc и libgcc.
-- Флаги компиляции: `-ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -fcf-protection=none -fno-ident -ftls-model=local-exec -ffunction-sections -fdata-sections`.
-- Заголовки: `-nostdinc`, затем `-isystem "$(cc -print-file-name=include)"`, затем `-isystem src/libgs_c/include`.
+- Флаги компиляции: `-ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -fcf-protection=none -fno-ident -ftls-model=local-exec -ffunction-sections -fdata-sections -ffp-contract=off`.
+- Заголовки: `-nostdinc`, затем внутренний include каталог выбранного компилятора, затем `-isystem src/libgs_c/include`. Внутренний каталог драйвер получает один раз через `<cc> -print-file-name=include` и кэширует в `Toolchain`; CMake - через `execute_process(COMMAND ${CMAKE_C_COMPILER} -print-file-name=include OUTPUT_VARIABLE ...)`. Shell-подстановка в тексте команды не используется: её не раскрывает ни CMake, ни `RunProcess`.
 - Свои заголовки и POSIX-имена; layout `FILE`, `pthread_t`, `struct stat`, `errno` - только наш. Двоичная совместимость с glibc запрещена.
-- Runtime goose не патчится в v1; dynamic externs, `--shared`, `--standalone` и JIT в профиле запрещены.
+- Runtime goose не патчится в v1; dynamic externs, `--shared`, `--standalone`, JIT и native-части пакетов в профиле запрещены.
+- Контракт ошибок: каждая syscall-обёртка при `r < 0` пишет `errno = -r` и возвращает `-1` (`mmap` возвращает `MAP_FAILED`); успешный вызов `errno` не трогает; `readdir` не меняет `errno` в конце каталога. `EEXIST` 17, `EINTR` 4, `ENOENT` 2, `EBADF` 9, `ENOSYS` 38, `ETIMEDOUT` 110.
+- Закреплённые значения x86-64: `SA_RESTORER` `0x04000000` (glibc его не объявляет), `sizeof(struct stat)` 144 и `st_size` на смещении 48, `AT_PAGESZ` 6, `MINSIGSTKSZ` 2048 (нижняя граница для нашего `SIGSTKSZ`).
 - `GS_NEED_THREADS = 1`; TLS и pthread обязательны.
 - Hosted-сборки и существующие тесты остаются зелёными; новый профиль только опцией.
 - Все новые файлы и комментарии в коде - на английском; документация - на русском.
@@ -42,7 +44,7 @@
 - `src/libgs_c/os/linux/` - syscalls, файлы, каталоги, время, окружение, сигналы.
 - `src/libgs_c/thread/` - TLS/TCB, pthread, синхронизация, отложенное освобождение.
 - `src/libgs_c/math/` - ядро математики.
-- `src/libgs_c/arch/x86_64/` - `crt0.S`, `syscall.S`, `sigreturn.S`, `setjmp.S`.
+- `src/libgs_c/arch/x86_64/` - `crt0.S`, `start.c`, `syscall.S`, `sigreturn.S`, `setjmp.S`, `thread_start.S`.
 - `test/freestanding/` - `run.py`, `check.py`, C-фикстуры `t_*.c`, goose-приложения `t_app_*.goose`.
 - `src/build.h`, `src/main.cpp`, `CMakeLists.txt` - профиль и пути.
 - `test/run_tests.py`, `.github/workflows/ci.yml` - исключение и новая job.
@@ -54,6 +56,7 @@
 - Create: `src/libgs_c/include/unistd.h`
 - Create: `src/libgs_c/include/sys/types.h`
 - Create: `src/libgs_c/include/sys/syscall.h`
+- Create: `src/libgs_c/include/stdlib.h` (пока только `exit`, `_Exit`, `_exit`)
 - Create: `src/libgs_c/arch/x86_64/crt0.S`
 - Create: `src/libgs_c/arch/x86_64/syscall.S`
 - Create: `src/libgs_c/arch/x86_64/start.c`
@@ -80,11 +83,11 @@ int main(int argc, char **argv) {
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/run.py --fixture t_hello`
-Expected: FAIL, `libgs_c.a` или `crt0.o` не найдены.
+Expected: FAIL, `run.py --fixture t_hello` сообщает, что нет `build/libgs_c.a` или `build/crt0.o`. Каркас `run.py` с режимом `--fixture` (сборка через `cc` и запуск) создаётся на этом же шаге, до первого прогона.
 
 - [ ] **Step 3: Реализовать срез**
 
-`crt0.S`: из начального `%rsp` взять `argc`, `argv`, `envp`, `auxv` (сразу за `envp`), выровнять стек на 16, вызвать `__gs_start_c`, затем `ud2`. `start.c`: сохранить `environ = envp` и `__gs_auxv`, вызвать `main(argc, argv)`, затем `exit`. `syscall.S`: один вход `__gs_syscall6` с номером в `%rdi` и аргументами по SysV. `syscalls.c`: `write` - syscall 1, `_exit`/`_Exit` и `exit` - `exit_group` (231); `exit` пока без flush; `pause` - syscall 34; variadic `syscall(long n, ...)` собирает до шести аргументов через `stdarg.h` и зовёт `__gs_syscall6`. `sys/syscall.h` содержит номера x86-64, минимум `SYS_sched_getaffinity` 204. Заголовки содержат `ssize_t`/`size_t` и прототипы. `src/libgs_c/CMakeLists.txt` задаёт C11, `-nostdinc`, `-isystem "$(cc -print-file-name=include)"`, `-isystem include` и флаги из Global Constraints; собирает `libgs_c.a` и `crt0.o` в `build/`. Цель `libgs_c-sym` пишет нормализованный манифест: `nm -g --defined-only build/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > build/libgs_c.sym`. В `CMakeLists.txt` `add_subdirectory(src/libgs_c)` только при `CMAKE_SYSTEM_NAME=Linux` и x86_64; иначе цели не создаются.
+`crt0.S`: из начального `%rsp` взять `argc`, `argv`, `envp`, `auxv` (сразу за `envp`), выровнять стек на 16, вызвать `__gs_start_c`, затем `ud2`. `start.c`: сохранить `environ = envp` и `__gs_auxv`, вызвать `main(argc, argv)`, затем `exit`. `syscall.S`: один вход `__gs_syscall6` с номером в `%rdi` и аргументами по SysV. `syscalls.c`: `write` - syscall 1, `_exit`/`_Exit` и `exit` - `exit_group` (231); `exit` пока без flush; `pause` - syscall 34; variadic `syscall(long n, ...)` собирает до шести аргументов через `stdarg.h` и зовёт `__gs_syscall6`. `sys/syscall.h` содержит номера x86-64, минимум `SYS_sched_getaffinity` 204. Заголовки содержат `ssize_t`/`size_t` и прототипы. `start.c` объявляет `extern int main(int, char **);` и входит в архив `libgs_c.a`; `crt0.o` собирается только из `crt0.S`, поэтому `__gs_start_c` и `environ` попадают в манифест. `src/libgs_c/CMakeLists.txt` вызывает `enable_language(ASM)`, задаёт C11, `-nostdinc`, внутренний include каталог из `execute_process(COMMAND ... -print-file-name=include)`, `-isystem include` и флаги из Global Constraints; собирает `libgs_c.a` и `crt0.o` в `build/`. Цель `libgs_c-sym` объявлена `add_custom_target(... ALL)` и пишет манифест через `sh -c "nm -g --defined-only build/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > build/libgs_c.sym"` (конвейер без `sh -c` не выполнится). В `CMakeLists.txt` `add_subdirectory(src/libgs_c)` только при `CMAKE_SYSTEM_NAME=Linux` и x86_64; иначе цели не создаются.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -109,7 +112,7 @@ git commit -m "libc: add crt0, syscalls and a freestanding hello"
 
 **Interfaces:**
 - Consumes: `_start`, `libgs_c.a`, `crt0.o` из Task 1.
-- Produces: `bool BuildOptions::freestanding`; `bool FindGsLibc(string &archive, string &crt0, string &include)`; `SystemLibs()` пуст при профиле; `CFlags()` и `Link()` с freestanding-флагами, включая `-ffunction-sections -fdata-sections -Wl,--gc-sections`; профиль допустим только на Linux x86-64 с gcc/clang и только для команды `build`; при `freestanding` и непустом `nativersps` - диагностика и код 1; ключ кэша runtime включает `freestanding` и хеш `libgs_c.a` плюс всех заголовков `src/libgs_c/include/**/*.h`.
+- Produces: `bool BuildOptions::freestanding`; `bool FindGsLibc(string &archive, string &crt0, string &include)`; `SystemLibs()` пуст при профиле; `CFlags()` и `Link()` с freestanding-флагами, включая `-ffunction-sections -fdata-sections -Wl,--gc-sections`; профиль допустим только на Linux x86-64 с gcc/clang и только для команды `build`; при `freestanding` и непустом `nativersps` - код 1 и текст `freestanding cannot link a native package`; при непустом `CodeGen::DlLibs()` - код 1 и текст `freestanding cannot use dynamic externs`; ключ кэша runtime: `RuntimeVersion() + tc.id + "-" + (debug ? "debug" : "release") + "-fs" + hash(libgs_c.a + все src/libgs_c/include/**/*.h)`.
 
 - [ ] **Step 1: Написать падающий тест**
 
@@ -128,18 +131,23 @@ def profile_case(goose):
     require(code == 1 and "freestanding" in out, out)
     native = make_program("native_probe.goose",
                           'import native_pkg from "./native_pkg";\nfn main() {}\n')
-    code, out = run([goose, "build", "--freestanding", native])
-    require(code == 1 and "native" in out, out)
+    code, out = run([goose, "build", "--freestanding", "--dry-run", native])
+    require(code == 1 and "freestanding cannot link a native package" in out, out)
+    dyn = make_program("dyn_probe.goose", DYN_EXTERN_PROGRAM)
+    code, out = run([goose, "build", "--freestanding", "--dry-run", dyn])
+    require(code == 1 and "freestanding cannot use dynamic externs" in out, out)
 ```
+
+`--dry-run` важна: кодогенерация выполняется, но компиляция программы не запускается, поэтому проверка ловит именно запрет, а не ошибку сборки нативного пакета или отсутствие заголовков. `DYN_EXTERN_PROGRAM` - программа с пакетом, чей sidecar объявляет `dylibs`, и с используемым `extern fn` из него.
 
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/run.py --profile`
-Expected: FAIL, `--freestanding` неизвестен.
+Expected: FAIL: `goose` отвечает `unknown option: --freestanding` (режим `--profile` в `run.py` создаётся на этом же шаге).
 
 - [ ] **Step 3: Реализовать профиль**
 
-Добавить `bool freestanding = false;` в `BuildOptions` и в инициализацию `BuildOptions { ... }`. Разбор `--freestanding` до `BuildOptions`; принять флаг только для команды `build` и только на Linux x86-64 с C-бэкендом gcc/clang, иначе диагностика и код 1. В `SystemLibs()` вернуть пустой список. В `CFlags()` добавить флаги из Global Constraints, включая `-ffunction-sections -fdata-sections`. В `Link()` добавить `-nostdlib -nostartfiles -static -no-pie`, `-Wl,-e,_start`, `-Wl,--gc-sections`, `crt0.o`, `libgs_c.a`; путь к артефактам искать через `GOOSE_LIBC_PATH`/`GOOSE_LIBC_CRT0`/`GOOSE_LIBC_INCLUDE` и рядом с бинарником. `RuntimeObjectSource()` получает заголовки через `-isystem`. Если `nativersps` непуст при `freestanding`, вернуть ошибку "freestanding cannot link a native package". Ключ кэша runtime: `RuntimeVersion() + tc.id + "-fs" + hash(libgs_c.a + все src/libgs_c/include/**/*.h)`. Запреты: `--shared`, `--standalone`, `--jit` и dynamic externs при `freestanding` дают диагностику и код 1.
+Добавить `bool freestanding = false;` в `BuildOptions` и в инициализацию `BuildOptions { ... }`. Разбор `--freestanding` до `BuildOptions`; принять флаг только для команды `build` и только на Linux x86-64 с C-бэкендом gcc/clang, иначе диагностика и код 1. В `SystemLibs()` вернуть пустой список. В `CFlags()` добавить флаги из Global Constraints, включая `-ffunction-sections -fdata-sections`. В `Link()` добавить `-nostdlib -nostartfiles -static -no-pie`, `-Wl,-e,_start`, `-Wl,--gc-sections`, `crt0.o`, `libgs_c.a`; путь к артефактам искать через `GOOSE_LIBC_PATH`/`GOOSE_LIBC_CRT0`/`GOOSE_LIBC_INCLUDE` и рядом с бинарником. `RuntimeObjectSource()` получает заголовки через `-isystem`. Если `nativersps` непуст при `freestanding`, вернуть ошибку "freestanding cannot link a native package". Ключ кэша runtime: `RuntimeVersion() + tc.id + "-" + (debug ? "debug" : "release") + "-fs" + hash(libgs_c.a + все src/libgs_c/include/**/*.h)`; `debug` сохраняется, иначе `--debug` получит объект, собранный с `-O2`. После кодогенерации проверить `cg.DlLibs()`: непустой список при `freestanding` - ошибка. Запреты: `--shared`, `--standalone`, `--jit`, native-части пакетов и dynamic externs при `freestanding` дают диагностику и код 1.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -172,8 +180,8 @@ git commit -m "build: add the freestanding profile"
 ```c
 #include <errno.h>
 #include <unistd.h>
-__thread int a = 42;
-__thread int b;
+static __thread int a = 42;
+static __thread int b;
 extern void *__gs_tcb_self(void);
 int main(void) {
     if (a != 42 || b != 0) return 1;
@@ -193,7 +201,7 @@ Expected: FAIL, `__gs_tcb_self` не определён или падение н
 
 - [ ] **Step 3: Реализовать TLS**
 
-`__gs_tls_init` находит `__ehdr_start`, проходит `PT_TLS`, резервирует `p_memsz`, выровненный по `p_align`, плюс TCB, копирует `p_filesz`, зануляет остаток, кладёт TCB сразу после блока, пишет `self` и `stack_hi = stack_top`, вызывает `arch_prctl(ARCH_SET_FS, tcb)`; дескриптор `PT_TLS` сохраняет в `gs_tls_image` для worker-потоков. `__gs_tcb_self` читает `%fs:0`. `errno` - обычная `__thread` переменная; `__errno_location` возвращает её адрес. `_start` передаёт `stack_top` в `__gs_start_c`, тот первым делом зовёт `__gs_tls_init`.
+`__gs_tls_init` находит `__ehdr_start`, проходит `PT_TLS`, резервирует `p_memsz`, выровненный по `p_align`, плюс TCB, копирует `p_filesz`, зануляет остаток, кладёт TCB сразу после блока, пишет `self` и `stack_hi = stack_top`, вызывает `arch_prctl(ARCH_SET_FS, tcb)`; дескриптор `PT_TLS` сохраняет в `gs_tls_image` для worker-потоков. Если `PT_TLS` нет или `p_memsz == 0`, TLS не инициализируется и `arch_prctl` не вызывается: `t_hello` (без TLS) обязан работать и в этом случае. `__gs_tcb_self` читает `%fs:0`. `errno` - обычная `__thread` переменная; `__errno_location` возвращает её адрес. `_start` передаёт `stack_top` в `__gs_start_c`, тот первым делом зовёт `__gs_tls_init`.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -283,14 +291,17 @@ git commit -m "libc: add the allocator and string functions"
 
 **Interfaces:**
 - Consumes: `__gs_syscall6`.
-- Produces: `open/openat/close/read/write/lseek/fstat/stat/lstat/mkdir/unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `struct stat` в ядровом layout x86-64, `O_*`, `S_IS*`, `SEEK_SET/SEEK_CUR/SEEK_END`; `rename` объявляется и в `unistd.h` для теста Task 5, позже совместимо дублируется в `stdio.h`.
+- Produces: `open/openat/close/read/write/lseek/fstat/stat/lstat/mkdir/unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `struct stat` в ядровом layout x86-64, `O_*`, `S_IS*`, `SEEK_SET/SEEK_CUR/SEEK_END`; `rename` объявляется в `unistd.h` для этого теста; POSIX объявляет его и в `stdio.h`, и Task 6 добавляет туда то же объявление.
 
 - [ ] **Step 1: Написать падающий тест**
 
 ```c
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+static void errno_set(int v) { errno = v; }
+static int errno_get(void) { return errno; }
 int main(void) {
     int fd = open("t_file.tmp", O_CREAT | O_TRUNC | O_WRONLY, 0644);
     if (fd < 0) return 1;
@@ -304,6 +315,10 @@ int main(void) {
     struct stat st;
     if (stat("t_file.tmp", &st) || st.st_size != 4) return 5;
     if (rename("t_file.tmp", "t_file.ren") || unlink("t_file.ren")) return 6;
+    errno_set(0);
+    if (open("t_file.missing", O_RDONLY) != -1 || errno_get() != 2) return 7;
+    int bad = 99;
+    if (write(bad, "x", 1) != -1 || errno_get() != 9) return 8;
     write(1, "ok file\n", 8);
     return 0;
 }
@@ -316,7 +331,7 @@ Expected: FAIL, `open` не определён.
 
 - [ ] **Step 3: Реализовать файловый слой**
 
-Обёртки syscall: `openat` (257), `close` (3), `read` (0), `write` (1), `lseek` (8), `newfstatat` (262), `mkdirat` (258), `unlinkat` (263), `renameat` (264), `fsync` (74), `fchmod` (91), `readlinkat` (267). `stat`/`lstat`/`fstat` используют ядровый `struct stat`. `open` переводит `O_*` в `openat(AT_FDCWD)`. `fcntl` - через syscall 72, поддержать `F_DUPFD` и `F_GETFL`.
+Обёртки syscall: `openat` (257), `close` (3), `read` (0), `write` (1), `lseek` (8), `newfstatat` (262), `mkdirat` (258), `unlinkat` (263), `renameat` (264), `fsync` (74), `fchmod` (91), `readlinkat` (267). `stat`/`lstat`/`fstat` используют ядровый `struct stat`. `open` переводит `O_*` в `openat(AT_FDCWD)`. `fcntl` - через syscall 72, поддержать `F_DUPFD` и `F_GETFL`. Каждая обёртка при `r < 0` пишет `errno = -r` и возвращает `-1` (контракт из Global Constraints); `stat`/`lstat`/`fstat` дают `EFAULT`/`ENOENT` как ядро, а не сырой код. В тесте `errno_set`/`errno_get` - тонкие хелперы теста над `errno`, чтобы не зависеть от макроса.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -340,7 +355,7 @@ git commit -m "libc: add file I/O"
 
 **Interfaces:**
 - Consumes: `open/read/write/close/lseek` (Task 5), `malloc/free` (Task 4).
-- Produces: `typedef struct gs_file FILE`; `extern FILE *stdin, *stdout, *stderr`; `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/setvbuf/flockfile/funlockfile/getc_unlocked`; `_IONBF`, `EOF`; `void exit(int)` со `fflush(NULL)`.
+- Produces: `typedef struct gs_file FILE`; `extern FILE *stdin, *stdout, *stderr`; `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/setvbuf/flockfile/funlockfile/getc_unlocked`; `_IONBF`, `EOF`; `void exit(int)` со `fflush(NULL)`; повторное объявление `int rename(const char *, const char *)` по POSIX.
 
 - [ ] **Step 1: Написать падающий тест**
 
@@ -363,6 +378,19 @@ int main(void) {
     if (fwrite("zz", 1, 2, o) != 2) { funlockfile(o); return 8; }
     funlockfile(o);
     fclose(o);
+    FILE *w = fopen("t_stdio.tmp3", "wb");
+    if (!w) return 9;
+    if (fwrite("bin", 1, 3, w) != 3) return 10;
+    fclose(w);
+    FILE *r = fopen("t_stdio.tmp3", "rb");
+    if (!r) return 11;
+    char bb[4] = {0};
+    if (fread(bb, 1, 3, r) != 3 || bb[0] != 'b') return 12;
+    fclose(r);
+    FILE *a = fopen("t_stdio.tmp3", "ab");
+    if (!a) return 13;
+    if (fwrite("!", 1, 1, a) != 1) return 14;
+    fclose(a);
     fputs("ok stdio\n", stdout);
     return 0;
 }
@@ -375,7 +403,7 @@ Expected: FAIL, `fopen` не определён.
 
 - [ ] **Step 3: Реализовать stdio**
 
-`FILE` хранит fd, флаги, буфер, длину, позицию и спинлок. `stdout`/`stderr` по умолчанию небуферизованы, `stdin` буферизуется по требованию. `fread/fwrite` работают блоками, `fflush` сбрасывает буфер, `setvbuf(_IONBF)` отключает буфер. `exit` вызывает `fflush(NULL)` и затем `exit_group`. `flockfile`/`funlockfile` берут спинлок потока, `getc_unlocked` читает из буфера без блокировки.
+`FILE` хранит fd, флаги, буфер, длину, позицию и спинлок. `stdout`/`stderr` по умолчанию небуферизованы, `stdin` буферизуется по требованию. `fread/fwrite` работают блоками, `fflush` сбрасывает буфер, `setvbuf(_IONBF)` отключает буфер. `exit` вызывает `fflush(NULL)` и затем `exit_group`. `flockfile`/`funlockfile` берут замок потока рекурсивно: `FILE` хранит владельца и счётчик захватов, `fread`/`fwrite` блокируют только когда владелец не этот поток, иначе тест с `flockfile` вокруг `fwrite` зависнет на собственном замке. `fopen` принимает режимы `r/w/a`, `+` и необязательный `b` (`rb`, `wb`, `ab`), который на Linux ничего не меняет; runtime открывает файлы именно так. `getc_unlocked` читает из буфера без блокировки.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -452,6 +480,7 @@ git commit -m "libc: add the printf formatter"
 
 **Files:**
 - Create: `src/libgs_c/include/dirent.h`
+- Modify: `src/libgs_c/include/stdlib.h` (`qsort`)
 - Create: `src/libgs_c/os/linux/dir.c`
 - Create: `src/libgs_c/core/qsort.c`
 - Create: `test/freestanding/t_dir.c`
@@ -517,7 +546,7 @@ git commit -m "libc: add directory iteration and qsort"
 
 **Files:**
 - Create: `src/libgs_c/include/time.h`, `src/libgs_c/include/sys/resource.h`, `src/libgs_c/include/sys/random.h`, `src/libgs_c/include/sched.h`
-- Modify: `src/libgs_c/include/stdlib.h`, `src/libgs_c/os/linux/syscalls.c`
+- Modify: `src/libgs_c/include/stdlib.h`, `src/libgs_c/include/unistd.h` (`getpid`, `getppid`, `sysconf`, `environ`), `src/libgs_c/os/linux/syscalls.c`
 - Create: `src/libgs_c/os/linux/time.c`, `env.c`, `process.c`
 - Create: `test/freestanding/t_time.c`
 
@@ -595,17 +624,25 @@ git commit -m "libc: add time, environment and process calls"
 #include <signal.h>
 #include <unistd.h>
 static volatile int hit;
-static void on_usr1(int sig) { (void)sig; hit = 1; }
+static char alt[8192];
+static void on_usr1(int sig) {
+    (void)sig;
+    char local = 0;
+    hit = &local >= alt && &local < alt + sizeof alt ? 1 : 2;
+}
 int main(void) {
+    stack_t old;
+    if (sigaltstack(0, &old) || !(old.ss_flags & SS_DISABLE)) return 1;
+    stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0 };
+    if (sigaltstack(&ss, 0)) return 2;
     struct sigaction sa;
+    for (unsigned i = 0; i < sizeof sa; i++) ((char *)&sa)[i] = 0;
     sa.sa_handler = on_usr1;
     sa.sa_flags = SA_ONSTACK;
+    sa.sa_restorer = (void *)0xdead;
     sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGUSR1, &sa, 0)) return 1;
-    if (raise(SIGUSR1) || !hit) return 2;
-    static char alt[8192];
-    stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0 };
-    if (sigaltstack(&ss, 0)) return 3;
+    if (sigaction(SIGUSR1, &sa, 0)) return 3;
+    if (raise(SIGUSR1) || hit != 1) return 4;
     static jmp_buf jb;
     if (!_setjmp(jb)) _longjmp(jb, 1);
     write(1, "ok signal\n", 10);
@@ -620,7 +657,7 @@ Expected: FAIL, `sigaction` не определён.
 
 - [ ] **Step 3: Реализовать сигналы**
 
-`rt_sigaction` (13) с ядровым `struct sigaction`; при `SA_RESTORER` подставить `__gs_restore_rt` из `sigreturn.S` (`mov $15,%rax; syscall`), иначе добавить флаг и трамплин сами. `rt_sigprocmask` (14), `sigaltstack` (131), `kill` (62), `raise` через `tgkill`/`kill`. `setjmp.S` сохраняет `rbx, rbp, r12-r15, rsp, rip`; `_longjmp` возвращает 1; `setjmp`/`longjmp` - обёртки без маски.
+`rt_sigaction` (13) с ядровым `struct sigaction`; `sigaction` всегда ставит `SA_RESTORER` `0x04000000` и свой `__gs_restore_rt` из `sigreturn.S` (`mov $15,%rax; syscall`), а `sa_restorer` входной структуры игнорирует. `rt_sigprocmask` (14), `sigaltstack` (131) с запросом текущего значения (`sigaltstack(0, &ss)`, `SS_DISABLE`), `kill` (62), `raise` через `tgkill`. `setjmp.S` сохраняет `rbx, rbp, r12-r15, rsp, rip`; `_setjmp`/`_longjmp` без маски сигналов. `setjmp` и `longjmp` не могут быть C-обёртками над `_setjmp`: `setjmp` сохранил бы кадр самой обёртки, и `longjmp` вернулся бы в мёртвый кадр. Они объявляются макросами `#define setjmp(env) _setjmp(env)` и `#define longjmp(env, v) _longjmp(env, v)` в `setjmp.h`.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -640,13 +677,14 @@ git commit -m "libc: add signals and setjmp"
 - Create: `src/libgs_c/include/pthread.h`
 - Create: `src/libgs_c/thread/pthread.c`
 - Create: `src/libgs_c/thread/deferred.c`
+- Create: `src/libgs_c/arch/x86_64/thread_start.S`
 - Modify: `src/libgs_c/thread/tcb.h`
 - Modify: `src/libgs_c/thread/tls.c`
 - Create: `test/freestanding/t_thread.c`
 
 **Interfaces:**
 - Consumes: TLS/TCB, mmap, malloc, syscalls.
-- Produces: `pthread_t` (указатель на TCB), `pthread_attr_t`, `pthread_create/join/detach/self/equal/exit`, `pthread_attr_init/destroy/setdetachstate/setstacksize/getstacksize`, `size_t __gs_deferred_count(void)`, `void __gs_deferred_drain(void)`; прототипы обоих `__gs_deferred_*` объявлены в `pthread.h`.
+- Produces: `pthread_t` (указатель на TCB), `pthread_attr_t`, `pthread_create/join/detach/self/equal/exit`, `pthread_attr_init/destroy/setdetachstate/setstacksize/getstacksize`, `size_t __gs_deferred_count(void)` (число записей, ожидающих освобождения), `size_t __gs_deferred_total(void)` (кумулятивное число постановок), `void __gs_deferred_drain(void)`; прототипы обоих `__gs_deferred_*` объявлены в `pthread.h`. В TCB добавляется поле `void *result`. `long __gs_thread_start(void *(*fn)(void *), void *arg, void *tcb, int flags)` - единственный вход в asm-обёртку потока.
 
 - [ ] **Step 1: Написать падающий тест**
 
@@ -678,9 +716,13 @@ int main(void) {
     pthread_attr_setdetachstate(&da, PTHREAD_CREATE_DETACHED);
     for (int i = 0; i < 32; i++)
         if (pthread_create(&t[i], &da, detached_work, 0)) return 3;
-    while (__atomic_load_n(&done, __ATOMIC_ACQUIRE) < 32) sched_yield();
+    /* done растёт в теле, а запись в список - уже в pthread_exit, поэтому
+       ждём кумулятивное число постановок, а не count: иначе последний
+       воркер может не успеть положить запись, и тест флейкует. */
+    for (int spins = 0; __gs_deferred_total() < 32 && spins < 200000; spins++) sched_yield();
+    if (__gs_deferred_total() < 32) return 4;
     __gs_deferred_drain();
-    if (__gs_deferred_count() != 0) return 4;
+    if (__gs_deferred_count() != 0) return 5;
     pthread_attr_destroy(&da);
     write(1, "ok thread\n", 10);
     return 0;
@@ -694,7 +736,9 @@ Expected: FAIL, `pthread_create` не определён.
 
 - [ ] **Step 3: Реализовать pthread**
 
-`pthread_create`: `mmap` стек 8 MiB плюс guard `PROT_NONE`, `mmap` TCB плюс TLS-блок, копия исходного `.tdata`, `clone` с флагами из дизайна, `CLONE_SETTLS` на TCB, `CLONE_CHILD_CLEARTID` на `ctid`. `pthread_exit` пишет `ctid=0` и `futex wake`. `join` ждёт `ctid`, возвращает результат. `detach` помечает поток detached; detached-поток перед `exit` кладёт стек и TCB в список отложенного освобождения; список разбирается в `pthread_create` и `pthread_exit`. `self` читает `fs:0`.
+`pthread_create`: `mmap` стек 8 MiB плюс guard `PROT_NONE`, `mmap` TCB плюс TLS-блок, копия исходного образа `.tdata` из `gs_tls_image`, затем вызов `__gs_thread_start` из `thread_start.S`. `clone` - сырой syscall: он возвращается и в родителе, и в ребёнке в одной точке после `syscall`, поэтому вызвать C-функцию потока прямо из `pthread_create` нельзя. `thread_start.S` сохраняет `fn` и `arg`, делает syscall 56 с флагами `CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID`; в ребёнке (`rax == 0`) выставляет `rsp` по SysV ABI, вызывает `fn(arg)`, результат кладёт в `TCB->result` и вызывает `pthread_exit`; в родителе возвращает tid. Поток завершается syscall 60 (`exit`), а не 231 (`exit_group`), иначе он убьёт весь процесс.
+
+`ctid` содержит tid всё время жизни потока: `CLONE_CHILD_SETTID` пишет его при старте, `CLONE_CHILD_CLEARTID` обнуляет при выходе. Если бы был только `CLEARTID`, слово оставалось бы нулём и `join` вернулся бы до старта потока; запись tid родителем после `clone` гонялась бы с очень быстрым выходом ребёнка. `join` ждёт futex, пока `ctid != 0`, затем забирает `TCB->result` и освобождает стек и TCB joinable-потока. `detach` помечает поток detached; detached-поток перед завершением кладёт стек и TCB в список отложенного освобождения, который разбирается в `pthread_create` и `pthread_exit`; `__gs_deferred_total` считает постановки, `__gs_deferred_count` - неразобранные записи. `self` читает `fs:0`. TCB worker-потока сразу заполняет `stack_lo/stack_hi` границами mmap-блока.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -747,14 +791,29 @@ int main(void) {
     pthread_mutex_unlock(&m);
     pthread_join(t, 0);
     if (counter != 1) return 2;
-    pthread_mutex_lock(&m);
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    /* Отдельная cond с явно заданными часами: иначе реализация с
+       REALTIME по умолчанию и монотонным дедлайном истекает сразу,
+       и тест проходит при неверной семантике. */
+    pthread_cond_t mc;
+    pthread_condattr_t ca;
+    if (pthread_condattr_init(&ca)) return 3;
+    if (pthread_condattr_setclock(&ca, CLOCK_MONOTONIC)) return 4;
+    if (pthread_cond_init(&mc, &ca)) return 5;
+    pthread_condattr_destroy(&ca);
+    struct timespec t0, ts;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    ts = t0;
     ts.tv_nsec += 10000000;
     if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
-    int rc = pthread_cond_timedwait(&c, &m, &ts);
+    pthread_mutex_lock(&m);
+    int rc = pthread_cond_timedwait(&mc, &m, &ts);
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
     pthread_mutex_unlock(&m);
-    if (rc != 110) return 3;
+    if (rc != 110) return 6;
+    long waited = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
+    if (waited < 5000000L || waited > 100000000L) return 7;
+    pthread_cond_destroy(&mc);
     write(1, "ok sync\n", 8);
     return 0;
 }
@@ -767,7 +826,7 @@ Expected: FAIL, `pthread_mutex_lock` не определён.
 
 - [ ] **Step 3: Реализовать синхронизацию**
 
-Мьютекс: 32-битное futex-слово, `lock` - CAS, `unlock` - обмен и `FUTEX_WAKE`. Cond: счётчик последовательности и число ожидающих; `signal` будит одного, `broadcast` всех, `wait` добавляет ожидающего и `FUTEX_WAIT` на счётчике; `timedwait` - `FUTEX_WAIT_BITSET` с абсолютным `CLOCK_MONOTONIC`, по таймауту вернуть `ETIMEDOUT` (110). `once` - атомарное состояние. Ключи TLS - массив указателей в TCB, `key_create` выдаёт индекс с деструктором.
+Мьютекс: 32-битное futex-слово, `lock` - CAS, `unlock` - обмен и `FUTEX_WAKE`. Cond: счётчик последовательности и число ожидающих; `signal` будит одного, `broadcast` всех, `wait` добавляет ожидающего и `FUTEX_WAIT` на счётчике; `timedwait` - `FUTEX_WAIT_BITSET` с абсолютным временем: по умолчанию часы `CLOCK_REALTIME` и флаг `FUTEX_CLOCK_REALTIME`, а `pthread_condattr_setclock` переключает на `CLOCK_MONOTONIC` без этого флага; по таймауту вернуть `ETIMEDOUT` (110). `once` - атомарное состояние. Ключи TLS - массив указателей в TCB, `key_create` выдаёт индекс с деструктором.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -787,6 +846,7 @@ git commit -m "libc: add mutexes, condvars and pthread keys"
 - Create: `src/libgs_c/thread/stackattr.c`
 - Modify: `src/libgs_c/include/pthread.h`
 - Modify: `src/libgs_c/arch/x86_64/start.c`
+- Modify: `src/libgs_c/thread/pthread.c` (границы стека worker-потока в TCB)
 - Create: `test/freestanding/t_stackattr.c`
 
 **Interfaces:**
@@ -799,6 +859,17 @@ git commit -m "libc: add mutexes, condvars and pthread keys"
 #include <pthread.h>
 #include <stddef.h>
 #include <unistd.h>
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t open = PTHREAD_COND_INITIALIZER;
+static int go;
+static void *waiter(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&gate);
+    go = 1;
+    pthread_cond_signal(&open);
+    pthread_mutex_unlock(&gate);
+    return 0;
+}
 int main(void) {
     pthread_attr_t a;
     void *lo = 0;
@@ -807,6 +878,19 @@ int main(void) {
     if (pthread_attr_getstack(&a, &lo, &size)) return 2;
     if (!lo || size < 4096) return 3;
     pthread_attr_destroy(&a);
+    /* Runtime зовёт pthread_getattr_np и в worker-потоках, поэтому
+       границы стека worker'а тоже обязаны быть заполнены. */
+    pthread_t w;
+    if (pthread_create(&w, 0, waiter, 0)) return 4;
+    pthread_mutex_lock(&gate);
+    while (!go) pthread_cond_wait(&open, &gate);
+    pthread_mutex_unlock(&gate);
+    if (pthread_getattr_np(w, &a)) return 5;
+    lo = 0; size = 0;
+    if (pthread_attr_getstack(&a, &lo, &size)) return 6;
+    if (!lo || size < 4096) return 7;
+    pthread_attr_destroy(&a);
+    if (pthread_join(w, 0)) return 8;
     write(1, "ok stackattr\n", 13);
     return 0;
 }
@@ -858,7 +942,7 @@ int main(void) {
     double m; int e;
     if (frexp(8.0, &e) != 0.5 || e != 4) return 7;
     if (ldexp(0.5, 4) != 8.0) return 8;
-    if (!isinf(1.0 / 0.0) || isnan(0.0 / 0.0)) return 9;
+    if (!isinf(1.0 / 0.0) || !isnan(0.0 / 0.0) || !isnan(NAN)) return 9;
     write(1, "ok math\n", 8);
     return 0;
 }
@@ -890,6 +974,7 @@ git commit -m "libc: add the math core"
 **Files:**
 - Modify: `test/freestanding/run.py` (режим `--compile-runtime`)
 - Modify: `src/libgs_c/include/*` по мере нехватки объявлений
+- Create: `src/libgs_c/include/dlfcn.h`
 - Create: `src/libgs_c/os/linux/dlfcn.c` (заглушки `dlopen/dlsym/dlerror` с `RTLD_*`)
 
 **Interfaces:**
@@ -907,18 +992,21 @@ def compile_runtime_case(goose, cc, include, workdir):
          "-isystem", gcc_include(cc), "-isystem", include,
          "-c", src, "-o", obj])
     syms = run(["nm", "-u", obj])[1]
-    for bad in ("__libc_start_main", "__tls_get_addr", "__uflow", "__stack_chk_fail"):
+    for bad in ("__libc_start_main", "__tls_get_addr", "__uflow", "__stack_chk_fail",
+                "__popcountdi2", "__popcountsi2", "__udivti3", "__umodti3"):
         require(bad not in syms, f"{bad} in runtime object")
 ```
+
+Тест прогоняется дважды: с `-O2` и с `-O0` (debug-профиль), потому что libgcc-хелперы появляются только при `-O0`.
 
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/run.py --compile-runtime`
-Expected: FAIL: нет `sys/mman.h`, `dlfcn.h`, `sys/syscall.h` или в объекте есть glibc-имена.
+Expected: FAIL: нет `dlfcn.h` (и, возможно, отдельных объявлений), либо в объекте есть glibc-имена или libgcc-хелперы (`__popcountdi2` при `-O0`).
 
 - [ ] **Step 3: Довести заголовки**
 
-Добавить `sys/mman.h`, `dlfcn.h` (заглушки `dlopen/dlsym/dlerror` с `RTLD_*`), `sys/syscall.h`; `math.h`, `dirent.h`, `setjmp.h`, `sys/random.h` уже созданы ранее. Никаких `__*_chk` и glibc-внутренних макросов. Если runtime использует GNU-расширение, реализовать его в libgs_c, а не патчить runtime.
+Добавить `dlfcn.h` (заглушки `dlopen/dlsym/dlerror` с `RTLD_*`); `sys/mman.h` (Task 4), `sys/syscall.h` (Task 1), `math.h` (Task 14), `dirent.h` (Task 8), `setjmp.h` (Task 10), `sys/random.h` (Task 9) уже существуют. Реализовать `__popcountdi2` и `__popcountsi2` в `libgs_c`: при `-O0` gcc не встраивает `__builtin_popcountll`, и без этих символов debug-сборка программы с `popcount` не слинкуется. Никаких `__*_chk` и glibc-внутренних макросов. Если runtime использует GNU-расширение, реализовать его в libgs_c, а не патчить runtime.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -962,7 +1050,7 @@ fn main() {
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/run.py --goose-apps`
-Expected: FAIL, линковка не находит символы libgs_c или runtime.
+Expected: FAIL, линковка не находит символы libgs_c или runtime. Это интеграционный шаг: если линковка уже сходится, тест проходит сразу, и это нормально - шаг проверяет связку, а не новую функцию.
 
 - [ ] **Step 3: Довести линковку**
 
@@ -1047,6 +1135,7 @@ git commit -m "libc: run goose threads freestanding"
 
 **Files:**
 - Create: `test/freestanding/check.py`
+- Create: `test/freestanding/t_stack_reserve.goose` (goose-фикстура с массивом 80 KB)
 - Modify: `test/run_tests.py:1528` (исключить `freestanding`)
 - Modify: `.github/workflows/ci.yml` (Linux-job `freestanding`)
 - Modify: `test/freestanding/run.py` (флаг `--chroot`, `--manifest`)
@@ -1065,8 +1154,8 @@ def hermetic_case(prog, manifest, expected):
     got = defined_symbols(prog)
     extra = got - set(load(manifest))
     extra = {s for s in extra
-             if s not in {"_start", "main", "__gs_start_c", "__bss_start", "_edata", "_end"}
-             and not s.startswith(("gs_", "__gs_"))
+             if s not in {"_start", "main", "__bss_start", "_edata", "_end", "environ"}
+             and not s.startswith("gs_")
              and not s.endswith("_g")}
     require(not extra, f"symbols not from libgs_c: {extra}")
     require(run_in_chroot(prog, only=prog).stdout == expected)
@@ -1075,11 +1164,34 @@ def hermetic_case(prog, manifest, expected):
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/check.py --exe build/goose`
-Expected: FAIL, `check.py` нет или остаток символов не пуст.
+Expected: FAIL: скелет `check.py` создан на этом же шаге и сообщает, что остаток символов не пуст или фикстура `t_stack_reserve` ещё не собрана.
 
 - [ ] **Step 3: Реализовать приёмку**
 
-`check.py`: `file`, `readelf -l/-d/-h`, `nm -D`, `nm -u`; `nm -g --defined-only` по программе, вычитание `libgs_c.sym`, символов `gs_*`/`gs_rt_start_*`, `_start`, `main`, `*_g` и линкерных `__bss_start/_edata/_end`; остаток обязан быть пустым. Поиск `__libc_start_main`, `_dl_`, `__tls_get_addr`, `GLIBC_`. Путь к `libgs_c.sym` - из каталога `--exe` или `GOOSE_LIBC_SYM`, не жёстко `build/`. Chroot через `unshare -r -m -p -f` с fallback на sudo `chroot`; `strace` разбирать по PID: после `execve("/prog")` ни один успешный `openat` этого PID с путём `^/(lib|usr/lib)` недопустим. Для `ulimit -v 256M` использовать фикстуру с локальным массивом 80 KB: `--stack-reserve 64K` даёт код 1 и строку `"data stack overflow ... past the 64 KB reserved for it"`, default 2G под тем же лимитом даёт код 0 (деградация резерва без паники). `check.py` вызывает `run.py` для всех `t_*.c` и обоих goose-приложений. В `test/run_tests.py:1528` добавить `"freestanding"` в tuple. В `ci.yml` добавить job `freestanding` на ubuntu: собрать `libgs_c`, `t_app_io`, `t_app_threads`, запустить `check.py`.
+`check.py` проверяет артефакты и запускает всё:
+
+- `file` (statically linked), `readelf -l` (нет `INTERP`), `readelf -d` (нет `NEEDED`), `readelf -h` (`Type: EXEC`, не `DYN`), `readelf -SW` (нет `.plt`/`.rela.plt`), `nm -D` (no symbols, rc 0), `ldd` (not a dynamic executable, rc 1, текст в stderr), `nm -u` (пусто).
+- Манифест: `nm -g --defined-only` по программе минус `libgs_c.sym` минус `_start`, `main`, `environ`, `*_g` программы, `gs_*` runtime и линкерные `__bss_start/_edata/_end`; остаток обязан быть пустым. `start.c` входит в `libgs_c.a`, поэтому `__gs_start_c` и `environ` уже в манифесте; исключение `environ` остаётся на случай иной раскладки.
+- Маркеры: `__libc_start_main`, `_dl_`, `__tls_get_addr`, `GLIBC_` - пусто.
+- `goose build --freestanding --dry-run` даёт ровно одно вхождение `-nostdlib` и оба `-ffunction-sections`/`-Wl,--gc-sections`.
+- Chroot через `unshare -r -m -p -f` с fallback на sudo `chroot`; внутри нет `/proc` и `/dev`, поэтому тесты не вызывают `resource_dir`, а random идёт через `getrandom`. `strace -f -e trace=openat,execve` разбирается по PID: после `execve("/prog")` у этого PID нет успешного `openat` с путём `^/(lib|usr/lib)`; открытия самого `chroot` до `execve` не считаются.
+- `t_stack_reserve.goose`:
+
+```goose
+import std;
+fn main() {
+    var big: u8[80000] = [0; 80000];
+    big[0] = 1;
+    big[79999] = 2;
+    var sum: i64 = 0;
+    for i in 0..big.len { sum += big[i]; }
+    print(sum);
+}
+```
+
+Массив 80 KB живёт на data stack, поэтому `--stack-reserve` влияет именно на него. Сборка `--stack-reserve 64K` под `ulimit -v 256M` даёт код 1 и строку `data stack overflow ... past the 64 KB reserved for it`; сборка без флага под тем же лимитом даёт код 0. `--stack-reserve 300T` отвергается CLI (rc 1), `-DGS_STACK_RESERVE=281474976710657` даёт `#error` на компиляции.
+- `check.py` вызывает `run.py` для всех `t_*.c` и обоих goose-приложений.
+- В `test/run_tests.py:1528` добавить `"freestanding"` в tuple; в `ci.yml` job `freestanding` на ubuntu ставит `strace`, собирает `libgs_c`, `t_app_io`, `t_app_threads` и запускает `check.py`.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -1101,6 +1213,7 @@ git commit -m "ci: add the freestanding acceptance job"
 - Modify: `docs/implementation.md` (профиль и libgs_c)
 - Modify: `docs/testing.md` (job и check.py)
 - Modify: `docs/design/freestanding_libgs_c.md` (статус и ссылки на реализацию)
+- Modify: `test/freestanding/run.py` (режим `--docs`)
 
 **Interfaces:**
 - Consumes: реализованный профиль.
@@ -1116,16 +1229,23 @@ def docs_case(package_dir):
     for name in ("libgs_c.a", "crt0.o"):
         require((Path(package_dir) / "libgs_c" / name).exists(), name)
     require((Path(package_dir) / "libgs_c" / "include" / "stdio.h").exists())
+    # Компилятор обязан найти артефакты без GOOSE_LIBC_*: рядом с бинарником.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GOOSE_LIBC_")}
+    code, out = run([str(Path(package_dir) / "goose"), "build", "--freestanding",
+                     "--dry-run", probe], env=env)
+    require(code == 0, out)
+    archive = extract_archive_path(out)
+    require(str(archive).startswith(str(package_dir)), f"{archive} not in package")
 ```
 
 - [ ] **Step 2: Убедиться, что тест падает**
 
 Run: `python3 test/freestanding/run.py --docs`
-Expected: FAIL, флага нет в документации и/или в релизном наборе нет `libgs_c/`.
+Expected: FAIL: режим `--docs` создан на этом же шаге; документация без `--freestanding`, а в релизном наборе нет `libgs_c/`.
 
 - [ ] **Step 3: Доставить артефакты и описать профиль**
 
-`scripts/package_release.py` копирует `libgs_c.a`, `crt0.o` и `src/libgs_c/include/` в `out/libgs_c/` рядом с `goose`; компилятор ищет их по `GOOSE_LIBC_PATH`/`GOOSE_LIBC_CRT0`/`GOOSE_LIBC_INCLUDE` и рядом с бинарником. В `command_line.md`: что делает флаг, какие платформы, какие ограничения (без `--shared`, JIT, dynamic externs, native-пакетов), как проверить независимость. В `implementation.md`: два слоя библиотеки, crt0/TLS, pthread. В `testing.md`: `check.py` и CI-job. В дизайне обновить статус.
+`scripts/package_release.py` копирует `libgs_c.a`, `crt0.o` и `src/libgs_c/include/` в `out/libgs_c/` рядом с `goose`; компилятор ищет их по `GOOSE_LIBC_PATH`/`GOOSE_LIBC_CRT0`/`GOOSE_LIBC_INCLUDE`, затем в `exedir/`, `exedir/libgs_c/` и на три уровня выше, как stdlib. `install()` в CMake не добавляем: релизный набор собирается `package_release.py`, а дизайн требует только его. В `command_line.md`: что делает флаг, какие платформы, какие ограничения (без `--shared`, JIT, dynamic externs, native-пакетов), как проверить независимость. В `implementation.md`: два слоя библиотеки, crt0/TLS, pthread. В `testing.md`: `check.py` и CI-job. В дизайне обновить статус.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
@@ -1143,5 +1263,5 @@ git commit -m "docs: describe and ship the freestanding profile"
 
 - Покрытие спецификации: задачи 1-19 покрывают S1-S2 дизайна; S3 (полный POSIX, transcendental-математика, ARM) - отдельные планы. Приёмка - Task 18, доставка и документация - Task 19.
 - Все шаги имеют проверяемый результат; каждый коммит содержит одну задачу.
-- Интерфейсы Task 1-13 используются последующими задачами; имена совпадают.
-- Review Focus покрыт тестами: TLS (Task 3, 11), сигналы (Task 10), отсоединённые потоки (Task 11), stdio (Task 6-7), замыкание линковки (Task 15, 18).
+- Интерфейсы Task 1-13 используются последующими задачами; имена совпадают, включая `__gs_thread_start`, `__gs_tls_image`, `__gs_deferred_total`, `gs_os_alloc`, `SA_RESTORER`.
+- Review Focus покрыт тестами: TLS без `PT_TLS` и с ним (Task 3), TLS worker и `ctid` (Task 11), altstack и возврат из обработчика (Task 10), отсоединённые потоки и кумулятивный счётчик (Task 11), stdio с `flockfile`/режимами `b`/сбросом при выходе (Task 6), замыкание линковки и libgcc-хелперы (Task 15, 18).
