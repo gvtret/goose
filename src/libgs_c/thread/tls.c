@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -134,8 +135,12 @@ void *__gs_tls_init(unsigned long stack_top) {
         /* The main thread's stack bounds arrive with getrlimit (task 13). */
         tcb->stack_lo = 0;
         tcb->stack_hi = stack_top;
-        /* The main thread's tid, as pthread_self reports it (task 11). */
+        /* The main thread's tid, as pthread_self reports it. */
         tcb->ctid = (int)__gs_syscall6(SYS_gettid, 0, 0, 0, 0, 0, 0);
+        tcb->result = 0;
+        tcb->detached = 0;
+        tcb->deferred_next = 0;
+        tcb->exiting = 0;
         gs_image.vaddr = image;
         gs_image.filesz = p->p_filesz;
         gs_image.memsz = p->p_memsz;
@@ -158,4 +163,59 @@ void *__gs_tcb_self(void) {
     void *self;
     __asm__ __volatile__("movq %%fs:0, %0" : "=r"(self));
     return self;
+}
+
+/* The aligned TLS block size of the program's image, 0 without TLS. */
+static unsigned long tls_block_bytes(void) {
+    const struct gs_tls_image *image = __gs_tls_image();
+    if (!image) {
+        return 0;
+    }
+    return align_up(image->memsz, image->align ? image->align : 1);
+}
+
+struct gs_tcb *__gs_tls_tcb_new(void) {
+    const struct gs_tls_image *image = __gs_tls_image();
+    unsigned long size = tls_block_bytes();
+    unsigned long total = size + sizeof(struct gs_tcb);
+    unsigned char *block;
+    struct gs_tcb *tcb;
+    unsigned long k;
+    void *mapping;
+
+    mapping = mmap(0, total, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED) {
+        return 0;
+    }
+    block = (unsigned char *)mapping;
+    if (image) {
+        const unsigned char *source = (const unsigned char *)image->vaddr;
+        /* The initial image, not the parent's live block: worker TLS
+         * starts exactly as the program was laid out. */
+        for (k = 0; k < image->filesz; k++) {
+            block[k] = source[k];
+        }
+        for (; k < size; k++) {
+            block[k] = 0;
+        }
+    }
+    tcb = (struct gs_tcb *)(void *)(block + size);
+    tcb->self = tcb;
+    tcb->tls_block = block;
+    tcb->stack_lo = 0;
+    tcb->stack_hi = 0;
+    tcb->ctid = 0;
+    tcb->result = 0;
+    tcb->detached = 0;
+    tcb->deferred_next = 0;
+    tcb->exiting = 0;
+    return tcb;
+}
+
+void __gs_tls_tcb_free(struct gs_tcb *tcb) {
+    if (!tcb) {
+        return;
+    }
+    munmap(tcb->tls_block, tls_block_bytes() + sizeof(struct gs_tcb));
 }

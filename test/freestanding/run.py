@@ -59,6 +59,7 @@ EXPECTED = {
     "t_dir": "ok dir\n",
     "t_time": "ok time\n",
     "t_signal": "ok signal\n",
+    "t_thread": "ok thread\n",
 }
 
 _include_flags = None
