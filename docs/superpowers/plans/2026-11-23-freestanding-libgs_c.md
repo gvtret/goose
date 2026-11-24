@@ -181,6 +181,7 @@ git commit -m "build: add the freestanding profile"
 - Create: `src/libgs_c/internal.h` (prototypes for `__gs_syscall6`, `__gs_start_c`, `__gs_auxv`)
 - Modify: `src/libgs_c/CMakeLists.txt` (`-I ${CMAKE_CURRENT_SOURCE_DIR}` для `internal.h`; добавить `thread/tls.c`, `core/errno.c` в источники `libgs_c`)
 - Create: `test/freestanding/t_tls.c`
+- Modify: `test/freestanding/run.py` (EXPECTED `t_tls`: `ok tls`)
 
 **Interfaces:**
 - Consumes: `__gs_syscall6`, mmap из Task 4 ещё нет - использовать syscall 9 напрямую.
@@ -212,7 +213,7 @@ Expected: FAIL, `__gs_tcb_self` не определён или падение н
 
 - [ ] **Step 3: Реализовать TLS**
 
-`syscalls.c` переводит `write`, `pause` и `syscall()` на общий `result()`: отрицательный результат ядра даёт `errno = -r` и `-1`; `pause` меняет подпись на `int` и возвращает `-1`/`EINTR`. `internal.h` объявляет `__gs_syscall6`, `__gs_start_c` и `__gs_auxv`, чтобы C-прототипы не расходились с ассемблером. `__gs_tls_init` находит `__ehdr_start`, проходит `PT_TLS`, резервирует `p_memsz`, выровненный по `p_align`, плюс TCB, копирует `p_filesz`, зануляет остаток, кладёт TCB сразу после блока, пишет `self` и `stack_hi = stack_top`, вызывает `arch_prctl(ARCH_SET_FS, tcb)`; дескриптор `PT_TLS` сохраняет в `gs_tls_image` для worker-потоков. Если `PT_TLS` нет или `p_memsz == 0`, TLS не инициализируется и `arch_prctl` не вызывается: `t_hello` (без TLS) обязан работать и в этом случае. `__gs_tcb_self` читает `%fs:0`. `errno` в заголовке - макрос `(*__errno_location())`, а сама переменная `__thread int __gs_errno`; `__errno_location` возвращает её адрес. Так `errno = 3` в тесте и в glibc-совместимом коде одинаков. `_start` передаёт `stack_top` в `__gs_start_c`, тот первым делом зовёт `__gs_tls_init`.
+`syscalls.c` переводит `write`, `pause` и `syscall()` на общий `result()`: отрицательный результат ядра даёт `errno = -r` и `-1`; `pause` меняет подпись на `int` и возвращает `-1`/`EINTR`. `internal.h` объявляет `__gs_syscall6`, `__gs_start_c` и `__gs_auxv`, чтобы C-прототипы не расходились с ассемблером. `__gs_tls_init` находит `__ehdr_start`, проходит `PT_TLS`, резервирует `p_memsz`, выровненный по `p_align`, плюс TCB, копирует `p_filesz`, зануляет остаток, кладёт TCB сразу после блока, пишет `self` и `stack_hi = stack_top`, вызывает `arch_prctl(ARCH_SET_FS, tcb)`; дескриптор `PT_TLS` сохраняет в `gs_tls_image` для worker-потоков. Если `PT_TLS` нет или `p_memsz == 0`, TLS не инициализируется и `arch_prctl` не вызывается. После появления `errno` `t_hello` сам содержит `PT_TLS` (memsz 4), поэтому отсутствие сегмента проверяется отдельной пробой вне CI; ветка остаётся защитной. `__gs_tcb_self` читает `%fs:0`. `errno` в заголовке - макрос `(*__errno_location())`, а сама переменная `__thread int __gs_errno`; `__errno_location` возвращает её адрес. Так `errno = 3` в тесте и в glibc-совместимом коде одинаков. `_start` передаёт `stack_top` в `__gs_start_c`, тот первым делом зовёт `__gs_tls_init`.
 
 - [ ] **Step 4: Убедиться, что тест проходит**
 
