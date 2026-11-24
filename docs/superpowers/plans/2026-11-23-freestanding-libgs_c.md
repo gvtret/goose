@@ -171,6 +171,7 @@ git commit -m "build: add the freestanding profile"
 - Create: `src/libgs_c/include/errno.h` (`errno`, `__errno_location`, `EEXIST` 17, `EINTR` 4, `ENOENT` 2, `EBADF` 9, `ENOSYS` 38, `ETIMEDOUT` 110)
 - Create: `src/libgs_c/core/errno.c`
 - Modify: `src/libgs_c/arch/x86_64/crt0.S`, `src/libgs_c/arch/x86_64/start.c`
+- Modify: `src/libgs_c/os/linux/syscalls.c` (`write` sets `errno = -r` once `errno.h` exists)
 - Create: `test/freestanding/t_tls.c`
 
 **Interfaces:**
