@@ -50,7 +50,9 @@ set(GS_C_CFLAGS
 add_library(libgs_c STATIC
     arch/x86_64/start.c
     arch/x86_64/syscall.S
-    os/linux/syscalls.c)
+    core/errno.c
+    os/linux/syscalls.c
+    thread/tls.c)
 # The target is libgs_c, the archive is libgs_c.a, next to the goose binary.
 set_target_properties(libgs_c PROPERTIES
     OUTPUT_NAME gs_c
@@ -59,6 +61,9 @@ set_target_properties(libgs_c PROPERTIES
 target_compile_options(libgs_c PRIVATE
     "SHELL:${GS_C_INCLUDE_LINE}"
     ${GS_C_CFLAGS})
+# internal.h is private to libgs_c, so its directory is not a public
+# include directory: the compiler gets it as a plain -I.
+target_include_directories(libgs_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # crt0.o is built only from crt0.S: __gs_start_c and environ must live in
 # libgs_c.a so that the manifest lists them.

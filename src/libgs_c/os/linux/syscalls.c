@@ -1,25 +1,27 @@
-#include <stdarg.h>
+#include "internal.h"
 
+#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-extern long __gs_syscall6(long number, long a1, long a2, long a3,
-                          long a4, long a5, long a6);
-
 /*
- * POSIX error contract: the kernel returns -errno and the wrapper returns
- * -1. Assigning errno = -r happens when the errno module lands (task 3);
- * the shape of the result does not change.
+ * POSIX error contract: the kernel returns -errno and the wrapper stores
+ * it in errno and returns -1. A successful call leaves errno alone.
  */
-static ssize_t result(long r) {
-    return r < 0 ? -1 : (ssize_t)r;
+static long result(long r) {
+    if (r < 0) {
+        errno = (int)-r;
+        return -1;
+    }
+    return r;
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
-    return result(__gs_syscall6(SYS_write, fd, (long)buf, (long)count,
-                                0, 0, 0));
+    return (ssize_t)result(__gs_syscall6(SYS_write, fd, (long)buf,
+                                         (long)count, 0, 0, 0));
 }
 
 void _exit(int code) {
@@ -37,8 +39,8 @@ void exit(int code) {
     _exit(code);
 }
 
-void pause(void) {
-    (void)__gs_syscall6(SYS_pause, 0, 0, 0, 0, 0, 0);
+int pause(void) {
+    return (int)result(__gs_syscall6(SYS_pause, 0, 0, 0, 0, 0, 0));
 }
 
 long syscall(long number, ...) {
@@ -51,5 +53,5 @@ long syscall(long number, ...) {
     long a5 = va_arg(ap, long);
     long a6 = va_arg(ap, long);
     va_end(ap);
-    return __gs_syscall6(number, a1, a2, a3, a4, a5, a6);
+    return result(__gs_syscall6(number, a1, a2, a3, a4, a5, a6));
 }

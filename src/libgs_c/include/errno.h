@@ -1,0 +1,21 @@
+#ifndef GS_ERRNO_H
+#define GS_ERRNO_H
+
+/*
+ * POSIX errno: a macro, so that errno = 3 and *__errno_location() = 3
+ * read and write the same per-thread slot. The variable itself carries a
+ * library-private name instead of a plain thread-local "errno".
+ */
+extern __thread int __gs_errno;
+int *__errno_location(void);
+#define errno (*__errno_location())
+
+/* The errors the library and the runtime handle; add new values here. */
+#define ENOENT 2
+#define EINTR 4
+#define EBADF 9
+#define EEXIST 17
+#define ENOSYS 38
+#define ETIMEDOUT 110
+
+#endif

@@ -51,6 +51,7 @@ LDFLAGS = [
 # only has to exit 0.
 EXPECTED = {
     "t_hello": "ok hello\n",
+    "t_tls": "ok tls\n",
 }
 
 _include_flags = None

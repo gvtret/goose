@@ -1,3 +1,6 @@
+#include "../thread/tcb.h"
+#include "internal.h"
+
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -9,8 +12,8 @@ unsigned long *__gs_auxv;
 
 void __gs_start_c(int argc, char **argv, char **envp,
                   unsigned long stack_top, unsigned long *auxv) {
-    /* stack_top becomes the main thread's TLS and stack bound (task 3). */
-    (void)stack_top;
+    /* TLS comes first: errno and every later library call live in it. */
+    __gs_tls_init(stack_top);
     environ = envp;
     __gs_auxv = auxv;
     exit(main(argc, argv));
