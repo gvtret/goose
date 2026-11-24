@@ -53,6 +53,7 @@ add_library(libgs_c STATIC
     core/errno.c
     core/malloc.c
     core/strings.c
+    os/linux/file.c
     os/linux/mman.c
     os/linux/syscalls.c
     thread/tls.c)
