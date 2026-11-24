@@ -133,12 +133,14 @@ def profile_case(goose):
                           'import native_pkg from "./native_pkg";\nfn main() {}\n')
     code, out = run([goose, "build", "--freestanding", "--dry-run", native])
     require(code == 1 and "freestanding cannot link a native package" in out, out)
-    dyn = make_program("dyn_probe.goose", DYN_EXTERN_PROGRAM)
+    dyn = make_program("dyn_probe.goose",
+                       'extern "dyn" { fn f() -> i32; }\nfn main() {}\n')
+    make_sidecar("dyn_probe.build", 'dylibs = ["dyn=libnosuch.so"];\n')
     code, out = run([goose, "build", "--freestanding", "--dry-run", dyn])
     require(code == 1 and "freestanding cannot use dynamic externs" in out, out)
 ```
 
-`--dry-run` важна: кодогенерация выполняется, но компиляция программы не запускается, поэтому проверка ловит именно запрет, а не ошибку сборки нативного пакета или отсутствие заголовков. `DYN_EXTERN_PROGRAM` - программа с пакетом, чей sidecar объявляет `dylibs`, и с используемым `extern fn` из него.
+`--dry-run` важна: кодогенерация выполняется, но компиляция программы не запускается, поэтому проверка ловит именно запрет, а не ошибку сборки нативного пакета или отсутствие заголовков. `make_sidecar` пишет рядом с `dyn_probe.goose` файл `dyn_probe.build` с `dylibs = ["dyn=libnosuch.so"];`; блок `extern "dyn"` в программе делает `DlLibs()` непустым, и драйвер обязан отказать до компиляции.
 
 - [ ] **Step 2: Убедиться, что тест падает**
 
@@ -166,7 +168,7 @@ git commit -m "build: add the freestanding profile"
 **Files:**
 - Create: `src/libgs_c/thread/tls.c`
 - Create: `src/libgs_c/thread/tcb.h`
-- Create: `src/libgs_c/include/errno.h`
+- Create: `src/libgs_c/include/errno.h` (`errno`, `__errno_location`, `EEXIST` 17, `EINTR` 4, `ENOENT` 2, `EBADF` 9, `ENOSYS` 38, `ETIMEDOUT` 110)
 - Create: `src/libgs_c/core/errno.c`
 - Modify: `src/libgs_c/arch/x86_64/crt0.S`, `src/libgs_c/arch/x86_64/start.c`
 - Create: `test/freestanding/t_tls.c`
@@ -218,7 +220,8 @@ git commit -m "libc: initialize main-thread TLS and errno"
 ## Task 4: Аллокатор и строки
 
 **Files:**
-- Create: `src/libgs_c/include/stdlib.h`, `src/libgs_c/include/string.h`, `src/libgs_c/include/sys/mman.h`
+- Modify: `src/libgs_c/include/stdlib.h` (`malloc/calloc/realloc/free`; файл создан в Task 1)
+- Create: `src/libgs_c/include/string.h`, `src/libgs_c/include/sys/mman.h`
 - Create: `src/libgs_c/core/lock.h`
 - Create: `src/libgs_c/core/malloc.c`
 - Create: `src/libgs_c/core/strings.c`
