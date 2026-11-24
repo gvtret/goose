@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -243,6 +244,35 @@ def profile_case(goose):
     return 0
 
 
+def docs_case(package_dir):
+    text = Path(os.path.join(ROOT, "docs", "command_line.md")).read_text()
+    require("--freestanding" in text, "docs/command_line.md lacks --freestanding")
+    require("libgs_c" in text, "docs/command_line.md lacks libgs_c")
+    if not package_dir:
+        print("PASS --docs: documentation describes the freestanding profile")
+        return 0
+    package = Path(package_dir)
+    for rel in ("libgs_c/libgs_c.a", "libgs_c/crt0.o", "libgs_c/include/stdio.h"):
+        require((package / rel).exists(), "release package lacks " + rel)
+    with tempfile.TemporaryDirectory(prefix="gs-docs-") as tmp:
+        probe = os.path.join(tmp, "probe.goose")
+        with open(probe, "w") as f:
+            f.write("fn main() {}\n")
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GOOSE_LIBC_")}
+        proc = subprocess.run([str(package / "goose"), "build", "--freestanding",
+                               "--dry-run", probe], cwd=tmp, env=env,
+                              capture_output=True, text=True, timeout=60)
+        require(proc.returncode == 0,
+                "packaged goose --freestanding failed:\n" +
+                proc.stdout + proc.stderr)
+        out = proc.stdout + proc.stderr
+        require("libgs_c.a" in out, "packaged goose did not use libgs_c.a")
+        require(str(package) in out, "libgs_c.a is not inside the package")
+    print("PASS --docs: package ships and finds the freestanding artifacts")
+    return 0
+
+
 def goose_apps_case(goose, name):
     """Build goose applications with --freestanding and run them."""
     if name:
@@ -330,15 +360,24 @@ def main(argv):
                        help="check the --freestanding profile through --dry-run")
     group.add_argument("--compile-runtime", action="store_true",
                        help="compile the emitted runtime against libgs_c headers")
+    group.add_argument("--docs", action="store_true",
+                       help="check the freestanding documentation and package")
     parser.add_argument("--goose-apps", action="store_true",
                         help="build and run the t_app_*.goose applications")
+    parser.add_argument("--package", metavar="DIR",
+                        help="the release package directory for --docs")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
     args = parser.parse_args(argv)
     if not (args.fixture or args.profile or args.compile_runtime or
-            args.goose_apps):
+            args.docs or args.goose_apps):
         parser.error("one of --fixture, --profile, --compile-runtime, "
-                     "--goose-apps is required")
+                     "--docs, --goose-apps is required")
+    if args.docs:
+        try:
+            return docs_case(args.package)
+        except RuntimeError as e:
+            return fail(str(e))
     if args.profile or args.compile_runtime or args.goose_apps:
         goose = os.path.join(BUILD, "goose")
         if not os.path.isfile(goose):

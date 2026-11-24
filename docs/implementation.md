@@ -7874,3 +7874,23 @@ analysis, and answers the server's requests.
 `test/lsp_sweep.py` is the robustness and latency sweep over the
 repository's programs (`docs/design/language_server.md` §12), run by
 hand. The editors' configuration is in `docs/editors.md`.
+
+## Freestanding profile
+
+`goose build --freestanding` replaces the system C library for the generated
+program with `libgs_c`. The layout under `src/libgs_c` separates a core
+(memory, strings, formatting, qsort, errno, the math core) from the Linux
+layer (syscalls, files, directories, time, signals, pthread), and the
+x86-64 directory holds `crt0.S`, `start.c`, `syscall.S`, `setjmp.S`,
+`sigreturn.S` and `thread_start.S`. `crt0.S` is the only object outside the
+archive: it reads the initial stack, passes `stack_top` and the auxiliary
+vector to `__gs_start_c`, and calls the generated `main`. Main-thread TLS
+comes from `PT_TLS` through `__ehdr_start`, with the TCB immediately after
+the aligned block and `arch_prctl(ARCH_SET_FS)`; workers copy the initial
+`.tdata` image and clone with `CLONE_SETTLS`. The library is a static
+`libgs_c.a` with a normalized `libgs_c.sym` manifest, linked with
+`-nostdlib -static -no-pie -Wl,-e,_start -Wl,--gc-sections`; the profile
+refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native
+package parts. `test/freestanding/run.py` builds the fixtures and
+applications; `test/freestanding/check.py` checks the artifacts, manifest,
+chroot run and stack-reserve behavior.

@@ -90,15 +90,15 @@ bool FindGsLibc(string &archive, string &crt0, string &include) {
             if (!dir.empty()) dirs.push_back(dir);
         };
         if (auto env = getenv("GOOSE_LIBC_PATH"); env && *env) add(env);
-        #ifdef GOOSE_LIBC_PATH
-            add(GOOSE_LIBC_PATH);
-        #endif
         auto exedir = DirOf(compilerpath);
         add(exedir);
         add(cat(exedir, "libgs_c/"));
         add(cat(exedir, "../libgs_c/"));
         add(cat(exedir, "../../libgs_c/"));
         add(cat(exedir, "../../../libgs_c/"));
+        #ifdef GOOSE_LIBC_PATH
+            add(GOOSE_LIBC_PATH);
+        #endif
         vector<string> archives, crt0s, includes;
         for (auto &dir : dirs) {
             archives.push_back(cat(dir, "/libgs_c.a"));
@@ -113,13 +113,14 @@ bool FindGsLibc(string &archive, string &crt0, string &include) {
         // The build's defaults first, then the variables, which prepend
         // again: an explicit override always wins.
         #ifdef GOOSE_LIBC_CRT0
-            prepend(crt0s, GOOSE_LIBC_CRT0);
+            crt0s.push_back(GOOSE_LIBC_CRT0);
         #endif
         if (auto env = getenv("GOOSE_LIBC_CRT0"); env && *env) prepend(crt0s, env);
         #ifdef GOOSE_LIBC_INCLUDE
-            prepend(includes, GOOSE_LIBC_INCLUDE);
+            includes.push_back(GOOSE_LIBC_INCLUDE);
         #endif
-        if (auto env = getenv("GOOSE_LIBC_INCLUDE"); env && *env) prepend(includes, env);        auto first = [](const vector<string> &cands, string &out) {
+        if (auto env = getenv("GOOSE_LIBC_INCLUDE"); env && *env) prepend(includes, env);
+        auto first = [](const vector<string> &cands, string &out) {
             for (auto &c : cands)
                 if (PathExists(c)) {
                     out = c;

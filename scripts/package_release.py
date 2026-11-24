@@ -179,6 +179,19 @@ def main():
         fail(f"{tcclib} is incomplete: build the compiler first")
     shutil.copytree(tcclib, out / "tcclib")
 
+    # The freestanding library and its startup object travel beside the
+    # compiler, where FindGsLibc looks for them (libgs_c/ next to goose).
+    libc = build / "libgs_c.a"
+    crt0 = build / "crt0.o"
+    inc = REPO_ROOT / "src" / "libgs_c" / "include"
+    for path in (libc, crt0):
+        if not path.exists():
+            fail(f"{path} is missing: build libgs_c first")
+    (out / "libgs_c").mkdir()
+    copy_file(libc, out / "libgs_c" / "libgs_c.a")
+    copy_file(crt0, out / "libgs_c" / "crt0.o")
+    shutil.copytree(inc, out / "libgs_c" / "include")
+
     packages = builtin_packages(build)
     for name, srcdir in packages:
         pkgout = out / "pkg" / name

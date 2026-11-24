@@ -1,7 +1,7 @@
 # libgs_c: freestanding-библиотека для goose (дизайн)
 
-Дата: 2026-11-23.
-Статус: черновик на ревью.
+Дата: 2026-11-23, обновлено 2026-11-25.
+Статус: S1-S2 реализованы на ветке `freestanding-libc`; приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S3 (полный POSIX, transcendental-математика, ARM) - отдельные планы.
 
 ## 1. Зачем
 
