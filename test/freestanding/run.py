@@ -65,6 +65,10 @@ EXPECTED = {
     "t_math": "ok math\n",
 }
 
+GOOSE_EXPECTED = {
+    "t_app_io": "ok app-io\n",
+}
+
 _include_flags = None
 
 
@@ -238,6 +242,46 @@ def profile_case(goose):
     return 0
 
 
+def goose_apps_case(goose, name):
+    """Build goose applications with --freestanding and run them."""
+    if name:
+        names = [name]
+    else:
+        names = sorted(f[:-6] for f in os.listdir(HERE)
+                       if f.startswith("t_app_") and f.endswith(".goose"))
+    if not names:
+        raise RuntimeError("no t_app_*.goose applications")
+    with tempfile.TemporaryDirectory(prefix="gs-app-") as tmp:
+        env = dict(os.environ)
+        env["GOOSE_HOME"] = os.path.join(tmp, "home")
+        for stem in names:
+            src = os.path.join(HERE, stem + ".goose")
+            if not os.path.exists(src):
+                raise RuntimeError("no such application: " + src)
+            exe = os.path.join(tmp, stem)
+            proc = subprocess.run([goose, "build", "--freestanding",
+                                   "-o", exe, src], cwd=tmp, env=env,
+                                  capture_output=True, text=True, timeout=600)
+            if proc.returncode != 0:
+                raise RuntimeError("goose build %s failed:\n" % stem +
+                                   proc.stdout + proc.stderr)
+            error = elf_check(exe)
+            if error:
+                raise RuntimeError(error)
+            proc = subprocess.run([exe], cwd=tmp, env=env, capture_output=True,
+                                  text=True, timeout=60)
+            if proc.returncode != 0:
+                raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
+                                   % (stem, proc.returncode, proc.stdout,
+                                      proc.stderr))
+            expected = GOOSE_EXPECTED.get(stem)
+            if expected is not None and proc.stdout != expected:
+                raise RuntimeError("%s stdout %r != %r"
+                                   % (stem, proc.stdout, expected))
+            print("PASS %s: %s" % (stem, proc.stdout.strip()))
+    return 0
+
+
 def compile_runtime_case(goose):
     """Compile goose's emitted runtime against our headers, at -O2 and -O0."""
     bad = ("__libc_start_main", "__tls_get_addr", "__uflow",
@@ -278,17 +322,23 @@ def main(argv):
     parser = argparse.ArgumentParser(
         description="Build and run a freestanding libgs_c fixture, or check "
                     "the compiler's --freestanding profile.")
-    group = parser.add_mutually_exclusive_group(required=True)
+    group = parser.add_mutually_exclusive_group()
     group.add_argument("--fixture", metavar="NAME",
                        help="fixture to build and run, e.g. t_hello")
     group.add_argument("--profile", action="store_true",
                        help="check the --freestanding profile through --dry-run")
     group.add_argument("--compile-runtime", action="store_true",
                        help="compile the emitted runtime against libgs_c headers")
+    parser.add_argument("--goose-apps", action="store_true",
+                        help="build and run the t_app_*.goose applications")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
     args = parser.parse_args(argv)
-    if args.profile or args.compile_runtime:
+    if not (args.fixture or args.profile or args.compile_runtime or
+            args.goose_apps):
+        parser.error("one of --fixture, --profile, --compile-runtime, "
+                     "--goose-apps is required")
+    if args.profile or args.compile_runtime or args.goose_apps:
         goose = os.path.join(BUILD, "goose")
         if not os.path.isfile(goose):
             return fail("missing build/goose; build the compiler first "
@@ -296,7 +346,9 @@ def main(argv):
         try:
             if args.profile:
                 return profile_case(goose)
-            return compile_runtime_case(goose)
+            if args.compile_runtime:
+                return compile_runtime_case(goose)
+            return goose_apps_case(goose, args.fixture)
         except RuntimeError as e:
             return fail(str(e))
     return run_fixture(args.fixture, args.check_elf)
