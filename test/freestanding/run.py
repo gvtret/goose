@@ -56,6 +56,7 @@ EXPECTED = {
     "t_file": "ok file\n",
     "t_stdio": "ok stdio\n",
     "t_printf": "ok printf\n",
+    "t_dir": "ok dir\n",
 }
 
 _include_flags = None

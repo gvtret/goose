@@ -52,7 +52,9 @@ add_library(libgs_c STATIC
     arch/x86_64/syscall.S
     core/errno.c
     core/malloc.c
+    core/qsort.c
     core/strings.c
+    os/linux/dir.c
     os/linux/file.c
     os/linux/mman.c
     stdio/file.c
