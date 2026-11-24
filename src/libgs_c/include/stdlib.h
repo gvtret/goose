@@ -3,9 +3,9 @@
 
 #include <stddef.h>
 
-void exit(int code);
-void _Exit(int code);
-void _exit(int code);
+void exit(int code) __attribute__((noreturn));
+void _Exit(int code) __attribute__((noreturn));
+void _exit(int code) __attribute__((noreturn));
 
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);

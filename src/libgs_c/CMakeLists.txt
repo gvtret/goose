@@ -53,12 +53,14 @@ add_library(libgs_c STATIC
     arch/x86_64/start.c
     arch/x86_64/syscall.S
     arch/x86_64/thread_start.S
+    core/builtins.c
     core/errno.c
     core/malloc.c
     core/qsort.c
     core/strings.c
     math/core.c
     os/linux/dir.c
+    os/linux/dlfcn.c
     os/linux/env.c
     os/linux/file.c
     os/linux/process.c

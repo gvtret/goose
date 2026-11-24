@@ -238,6 +238,42 @@ def profile_case(goose):
     return 0
 
 
+def compile_runtime_case(goose):
+    """Compile goose's emitted runtime against our headers, at -O2 and -O0."""
+    bad = ("__libc_start_main", "__tls_get_addr", "__uflow",
+           "__stack_chk_fail", "__udivti3", "__umodti3")
+    with tempfile.TemporaryDirectory(prefix="gs-runtime-") as tmp:
+        src = os.path.join(tmp, "runtime.c")
+        proc = subprocess.run([goose, "--emit-runtime", src],
+                              capture_output=True, text=True, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError("goose --emit-runtime failed:\n" +
+                               proc.stdout + proc.stderr)
+        lib = os.path.join(BUILD, "libgs_c.a")
+        proc = subprocess.run(["nm", "-g", "--defined-only", lib],
+                              capture_output=True, text=True)
+        for helper in ("__popcountdi2", "__popcountsi2"):
+            if proc.returncode != 0 or helper not in proc.stdout:
+                raise RuntimeError("libgs_c.a does not provide " + helper)
+        for opt in ("-O2", "-O0"):
+            obj = os.path.join(tmp, "runtime%s.o" % opt.replace("-", ""))
+            cmd = ([CC] + CFLAGS + [opt] + include_flags() +
+                   ["-c", src, "-o", obj])
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError("cc %s failed:\n" % opt +
+                                   proc.stdout + proc.stderr)
+            proc = subprocess.run(["nm", "-u", obj],
+                                  capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError("nm -u failed: " + proc.stderr.strip())
+            for name in bad:
+                if name in proc.stdout:
+                    raise RuntimeError("%s is referenced at %s" % (name, opt))
+        print("PASS --compile-runtime: runtime compiles freestanding at -O2 and -O0")
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         description="Build and run a freestanding libgs_c fixture, or check "
@@ -247,16 +283,20 @@ def main(argv):
                        help="fixture to build and run, e.g. t_hello")
     group.add_argument("--profile", action="store_true",
                        help="check the --freestanding profile through --dry-run")
+    group.add_argument("--compile-runtime", action="store_true",
+                       help="compile the emitted runtime against libgs_c headers")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
     args = parser.parse_args(argv)
-    if args.profile:
+    if args.profile or args.compile_runtime:
         goose = os.path.join(BUILD, "goose")
         if not os.path.isfile(goose):
             return fail("missing build/goose; build the compiler first "
                         "(cmake -B build)")
         try:
-            return profile_case(goose)
+            if args.profile:
+                return profile_case(goose)
+            return compile_runtime_case(goose)
         except RuntimeError as e:
             return fail(str(e))
     return run_fixture(args.fixture, args.check_elf)

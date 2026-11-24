@@ -26,7 +26,7 @@ int rename(const char *from, const char *to);
 ssize_t readlink(const char *path, char *buf, size_t size);
 int fsync(int fd);
 
-void _exit(int code);
+void _exit(int code) __attribute__((noreturn));
 int pause(void);
 long syscall(long number, ...);
 
