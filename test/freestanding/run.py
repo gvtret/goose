@@ -180,12 +180,19 @@ def profile_case(goose):
                      "libgs_c.a", "-ffunction-sections", "-Wl,--gc-sections"):
             require(frag in out, "missing %s:\n%s" % (frag, out))
 
-        for bad in (["--shared"], ["--standalone"], ["--jit"]):
+        for bad, message in (
+                (["--shared"],
+                 "the freestanding profile cannot build a shared library (--shared)"),
+                (["--standalone"],
+                 "the freestanding profile always links libgs_c (--standalone)"),
+                (["--jit"],
+                 "the freestanding profile cannot use the JIT (--jit)")):
             code, out = goose_run(["build", "--freestanding", *bad, probe])
-            require(code == 1 and "freestanding" in out, out)
+            require(code == 1 and message in out, out)
 
         code, out = goose_run(["run", "--freestanding", probe])
-        require(code == 1 and "freestanding" in out, out)
+        require(code == 1 and
+                "the freestanding profile is an option of goose build" in out, out)
 
         # A package with a native part, reached by a call so that the
         # program needs it linked.
@@ -200,6 +207,9 @@ def profile_case(goose):
         code, out = goose_run(["build", "--freestanding", "--dry-run", native])
         require(code == 1 and
                 "freestanding cannot link a native package" in out, out)
+        # The refusal must come before the native part is configured or
+        # built: a CMake command here means only the link-time guard ran.
+        require("cmake" not in out, out)
 
         # A dynamic extern that the program calls, mapped by its sidecar.
         dyn = write("dyn_probe.goose",
