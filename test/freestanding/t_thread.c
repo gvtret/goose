@@ -8,11 +8,14 @@
  * deferred list, which the test drains itself. */
 
 static __thread int mine;
+/* Seeded in .tdata, so a worker that skips the image copy reads zero and
+ * one that copies the parent's live block reads the parent's value. */
+static __thread int seeded = 7;
 static int done;
 
 static void *work(void *arg) {
     mine = (int)(long)arg;
-    return (void *)(long)(mine * 2);
+    return (void *)(long)(mine * 2 + seeded);
 }
 
 static void *detached_work(void *arg) {
@@ -23,12 +26,16 @@ static void *detached_work(void *arg) {
 
 int main(void) {
     pthread_t t[32];
+    /* The workers must read the initial image, not this thread's live
+     * block: change our copy before they start so a copy of the live
+     * block would answer 100 instead of 7. */
+    seeded = 100;
     for (long i = 0; i < 8; i++)
         if (pthread_create(&t[i], 0, work, (void *)i))
             return 1;
     for (long i = 0; i < 8; i++) {
         void *r = 0;
-        if (pthread_join(t[i], &r) || (long)r != i * 2)
+        if (pthread_join(t[i], &r) || (long)r != i * 2 + 7)
             return 2;
     }
     pthread_attr_t da;
