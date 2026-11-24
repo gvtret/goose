@@ -19,6 +19,7 @@
 #define GS_F_EOF 0x10
 #define GS_F_UNBUF 0x20
 #define GS_F_DYNAMIC 0x40
+#define GS_F_OWNBUF 0x80
 
 struct gs_file {
     int fd;
@@ -98,6 +99,9 @@ static int ensure_buffer(FILE *f) {
             return 0;
         }
         f->cap = GS_BUFSIZE;
+        /* GS_F_OWNBUF alone says the library may free the buffer: a
+         * caller's buffer from setvbuf must survive fclose. */
+        f->flags |= GS_F_OWNBUF;
     }
     return 0;
 }
@@ -206,7 +210,7 @@ int fclose(FILE *f) {
         result = flush_unlocked(f);
     }
     file_unlock(f);
-    if (f->buf) {
+    if (f->buf && (f->flags & GS_F_OWNBUF)) {
         free(f->buf);
     }
     close(f->fd);
@@ -336,31 +340,40 @@ int fputc(int c, FILE *f) {
 }
 
 int fputs(const char *s, FILE *f) {
+    /* One lock for the whole call: fputc locks recursively, but another
+     * thread must not interleave its output halfway through a string. */
+    file_lock(f);
     while (*s) {
         if (fputc(*s++, f) == EOF) {
+            file_unlock(f);
             return EOF;
         }
     }
+    file_unlock(f);
     return 0;
 }
 
 int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     file_lock(f);
     if (mode == _IONBF) {
-        if (f->buf) {
+        if (f->buf && (f->flags & GS_F_OWNBUF)) {
             free(f->buf);
         }
         f->buf = 0;
         f->cap = f->len = f->pos = 0;
         f->flags |= GS_F_UNBUF;
+        f->flags &= ~GS_F_OWNBUF;
     } else {
         f->flags &= ~GS_F_UNBUF;
         if (buf && size) {
-            if (f->buf) {
+            if (f->buf && (f->flags & GS_F_OWNBUF)) {
                 free(f->buf);
             }
+            /* The buffer belongs to the caller, so only the library
+             * allocated one is ever freed. */
             f->buf = (unsigned char *)buf;
             f->cap = size;
+            f->flags &= ~GS_F_OWNBUF;
         }
     }
     file_unlock(f);

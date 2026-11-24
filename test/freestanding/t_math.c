@@ -31,6 +31,37 @@ int main(void) {
     if (!isinf(1.0 / 0.0) || !isnan(0.0 / 0.0) || !isnan(NAN)) {
         return 9;
     }
+    /* floor/ceil/trunc/round take the integral part from the exponent and
+       the fraction bits, not from a long long conversion: values at and
+       above 2^63, infinity and NaN stay as they are, and -0 keeps its sign. */
+    double big[] = {1e19, 9223372036854775808.0, 18446744073709551616.0,
+                    -1e19, -9223372036854775808.0};
+    for (int i = 0; i < 5; i++) {
+        double x = big[i];
+        if (trunc(x) != x || floor(x) != x || ceil(x) != x || round(x) != x) {
+            return 10;
+        }
+    }
+    if (trunc(INFINITY) != INFINITY || floor(INFINITY) != INFINITY ||
+        ceil(-INFINITY) != -INFINITY || round(INFINITY) != INFINITY) {
+        return 11;
+    }
+    if (!isnan(trunc(NAN)) || !isnan(floor(NAN)) || !isnan(ceil(NAN)) ||
+        !isnan(round(NAN))) {
+        return 12;
+    }
+    /* 2^52 - 0.5 is the largest half with fraction bits to mask; the
+       negative halves keep a negative zero. */
+    if (floor(4503599627370495.5) != 4503599627370495.0 ||
+        round(4503599627370495.5) != 4503599627370496.0) {
+        return 13;
+    }
+    if (copysign(1.0, trunc(-0.5)) != -1.0 ||
+        copysign(1.0, ceil(-0.5)) != -1.0 ||
+        copysign(1.0, round(-0.4)) != -1.0 ||
+        floor(-0.5) != -1.0 || ceil(-0.5) != 0.0) {
+        return 14;
+    }
     write(1, "ok math\n", 8);
     return 0;
 }

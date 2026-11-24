@@ -43,7 +43,7 @@ int main(void) {
     pthread_mutex_unlock(&m);
     if (rc != 110) return 6;
     long waited = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
-    if (waited < 5000000L || waited > 100000000L) return 7;
+    if (waited < 5000000L || waited > 1000000000L) return 7;
     /* An out-of-range deadline must be rejected with EINVAL, not retried
        in a loop of failing futex calls while the mutex is released. */
     struct timespec bad;

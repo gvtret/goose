@@ -99,10 +99,18 @@ int kill(int pid, int sig) {
 }
 
 int raise(int sig) {
+    /* POSIX: the signal goes to the calling thread, so tgkill with the
+     * process id and this thread's id, not kill(getpid(), sig), which may
+     * deliver it to any thread that leaves it unblocked. */
     long pid = __gs_syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0);
     if (pid < 0) {
         errno = (int)-pid;
         return -1;
     }
-    return kill((int)pid, sig);
+    long tid = __gs_syscall6(SYS_gettid, 0, 0, 0, 0, 0, 0);
+    if (tid < 0) {
+        errno = (int)-tid;
+        return -1;
+    }
+    return (int)checked(__gs_syscall6(SYS_tgkill, pid, tid, sig, 0, 0, 0));
 }

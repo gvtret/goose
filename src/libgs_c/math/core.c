@@ -41,12 +41,35 @@ float copysignf(float x, float y) {
     return a.value;
 }
 
-double floor(double x) {
-    long long i = (long long)x;
-    if ((double)i > x) {
-        i--;
+/* floor, ceil, trunc and round share the integral part. It comes from the
+ * IEEE exponent and fraction bits, not from a long long conversion, which
+ * is undefined for |x| >= 2^63 and for NaN and infinity. A value whose
+ * magnitude is integral already is returned unchanged, so infinity, NaN
+ * and -0 pass through with their sign. */
+static double integral_part(double x) {
+    union gs_double_bits u = {x};
+    int exponent = (int)((u.bits >> 52) & 0x7ff);
+    if (exponent >= 0x7ff) {           /* infinity or NaN */
+        return x;
     }
-    return (double)i;
+    if (exponent >= 1075) {            /* |x| >= 2^52: already integral */
+        return x;
+    }
+    if (exponent <= 1022) {            /* |x| < 1: only the sign remains */
+        u.bits &= 0x8000000000000000ull;
+        return u.value;
+    }
+    /* Clear the 1075 - exponent fraction bits below the binary point. */
+    u.bits &= ~((1ull << (1075 - exponent)) - 1);
+    return u.value;
+}
+
+double floor(double x) {
+    double whole = integral_part(x);
+    if (whole == x) {
+        return x;
+    }
+    return x < 0.0 ? whole - 1.0 : whole;
 }
 
 float floorf(float x) {
@@ -54,11 +77,11 @@ float floorf(float x) {
 }
 
 double ceil(double x) {
-    long long i = (long long)x;
-    if ((double)i < x) {
-        i++;
+    double whole = integral_part(x);
+    if (whole == x) {
+        return x;
     }
-    return (double)i;
+    return x > 0.0 ? whole + 1.0 : whole;
 }
 
 float ceilf(float x) {
@@ -66,18 +89,28 @@ float ceilf(float x) {
 }
 
 double trunc(double x) {
-    return (double)(long long)x;
+    return integral_part(x);
 }
 
 float truncf(float x) {
     return (float)trunc((double)x);
 }
 
+/* Halfway cases go away from zero; the fraction of the masked value has
+ * the sign of x, so both comparisons are exact in the fraction's range. */
 double round(double x) {
-    if (x >= 0.0) {
-        return (double)(long long)(x + 0.5);
+    double whole = integral_part(x);
+    if (whole == x) {
+        return x;
     }
-    return (double)(long long)(x - 0.5);
+    double fraction = x - whole;
+    if (fraction >= 0.5) {
+        return whole + 1.0;
+    }
+    if (fraction <= -0.5) {
+        return whole - 1.0;
+    }
+    return whole;
 }
 
 float roundf(float x) {

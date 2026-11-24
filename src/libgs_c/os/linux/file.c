@@ -44,7 +44,9 @@ int open(const char *path, int flags, ...) {
 
 int fcntl(int fd, int command, ...) {
     long argument = 0;
-    if (command == F_DUPFD || command == F_SETFL) {
+    /* F_SETFD takes an int like F_DUPFD and F_SETFL; without reading it
+     * the close-on-exec flag would never be set. */
+    if (command == F_DUPFD || command == F_SETFD || command == F_SETFL) {
         va_list args;
         va_start(args, command);
         argument = va_arg(args, int);

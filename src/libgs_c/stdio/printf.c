@@ -1,8 +1,14 @@
 #include <stdio.h>
 
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <string.h>
+
+union gs_printf_double_bits {
+    double value;
+    unsigned long long bits;
+};
 
 struct sink {
     char *buf;
@@ -90,21 +96,45 @@ static void format_int(struct sink *s, unsigned long long value, int base,
     if (precision == 0 && value == 0) {
         n = 0;
     }
-    if (precision > n) {
-        int zeros = precision - n;
-        char padded[64];
-        for (int i = 0; i < zeros; i++) {
-            padded[i] = '0';
+    /* The precision can be far larger than any local buffer (%.10000d), so
+     * its zeros go through the sink and count towards the width instead
+     * of being copied into a fixed-size array. */
+    size_t zeros = precision > n ? (size_t)(precision - n) : 0;
+    size_t total = (size_t)n + zeros + (sign ? 1u : 0u);
+    size_t fill = width > 0 && (size_t)width > total ? (size_t)width - total
+                                                     : 0;
+    if (left) {
+        if (sign) {
+            put(s, sign);
         }
-        for (int i = 0; i < n; i++) {
-            padded[zeros + i] = text[i];
+        for (size_t i = 0; i < zeros; i++) {
+            put(s, '0');
         }
-        n += zeros;
-        for (int i = 0; i < n; i++) {
-            text[i] = padded[i];
+        emit(s, text, (size_t)n);
+        for (size_t i = 0; i < fill; i++) {
+            put(s, ' ');
         }
+    } else if (zero && precision < 0) {
+        /* A precision, even zero, turns off the zero flag in C. */
+        if (sign) {
+            put(s, sign);
+        }
+        for (size_t i = 0; i < fill; i++) {
+            put(s, '0');
+        }
+        emit(s, text, (size_t)n);
+    } else {
+        for (size_t i = 0; i < fill; i++) {
+            put(s, ' ');
+        }
+        if (sign) {
+            put(s, sign);
+        }
+        for (size_t i = 0; i < zeros; i++) {
+            put(s, '0');
+        }
+        emit(s, text, (size_t)n);
     }
-    pad(s, text, (size_t)n, width, left, zero && precision < 0, sign);
 }
 
 static double pow10i(int n) {
@@ -115,11 +145,65 @@ static double pow10i(int n) {
     return result;
 }
 
+/* Decimal digits of a finite, non-negative value's integral part. Values
+ * below 2^64 convert to unsigned long long exactly; larger ones are
+ * m * 2^e with the 53-bit mantissa m, which this doubles as a decimal
+ * bignum so that no out-of-range integer conversion is made. */
+static int integral_text(double value, char *out) {
+    if (value < 18446744073709551616.0) {
+        return digits((unsigned long long)value, 10, 0, out);
+    }
+    union gs_printf_double_bits u = {value};
+    unsigned long long mantissa =
+        (u.bits & 0x000fffffffffffffull) | 0x0010000000000000ull;
+    int exponent = (int)((u.bits >> 52) & 0x7ff) - 1075;
+    /* Least significant digit first; 309 digits cover the largest double. */
+    char dec[400];
+    int dn = 1;
+    dec[0] = 0;
+    for (int bit = 52; bit >= 0; bit--) {
+        int carry = (int)((mantissa >> bit) & 1ull);
+        for (int i = 0; i < dn; i++) {
+            int v = dec[i] * 2 + carry;
+            dec[i] = (char)(v % 10);
+            carry = v / 10;
+        }
+        if (carry) {
+            dec[dn++] = (char)carry;
+        }
+    }
+    for (int i = 0; i < exponent; i++) {
+        int carry = 0;
+        for (int j = 0; j < dn; j++) {
+            int v = dec[j] * 2 + carry;
+            dec[j] = (char)(v % 10);
+            carry = v / 10;
+        }
+        if (carry) {
+            dec[dn++] = (char)carry;
+        }
+    }
+    for (int i = 0; i < dn; i++) {
+        out[i] = (char)('0' + dec[dn - 1 - i]);
+    }
+    return dn;
+}
+
 static void format_float(struct sink *s, double value, int precision,
                          char conversion, int width, int left, int zero,
                          int plus, int space) {
+    union gs_printf_double_bits bits = {value};
+    int negative = (int)(bits.bits >> 63);
+    if (isinf(value) || isnan(value)) {
+        /* C spells them out and keeps width and sign. The zero flag does
+         * not apply to them, which is also what glibc does. */
+        const char *word = isnan(value) ? "nan" : "inf";
+        char sign = negative ? '-' : (plus ? '+' : (space ? ' ' : 0));
+        pad(s, word, 3, width, left, 0, sign);
+        return;
+    }
     char sign = 0;
-    if (value < 0) {
+    if (negative) {
         sign = '-';
         value = -value;
     } else if (plus) {
@@ -134,43 +218,81 @@ static void format_float(struct sink *s, double value, int precision,
         precision = 18;
     }
 
-    char text[256];
-    int n = 0;
-    if (conversion == 'f') {
-        unsigned long long whole = (unsigned long long)value;
-        double fraction = value - (double)whole;
-        double scale = pow10i(precision);
-        unsigned long long frac =
-            (unsigned long long)(fraction * scale + 0.5);
-        if ((double)frac >= scale) {
-            whole++;
-            frac = 0;
-        }
-        char whole_text[64];
-        int wn = digits(whole, 10, 0, whole_text);
-        for (int i = 0; i < wn; i++) {
-            text[n++] = whole_text[i];
-        }
-        if (precision > 0) {
-            text[n++] = '.';
-            unsigned long long divisor = (unsigned long long)scale / 10;
-            for (int i = 0; i < precision; i++) {
-                unsigned digit = (unsigned)(frac / divisor % 10);
-                text[n++] = (char)('0' + digit);
-                if (divisor > 1) {
-                    divisor /= 10;
-                }
-            }
-        }
-    } else if (conversion == 'e') {
+    if (conversion == 'g') {
+        /* %g: %e for large or small exponents, %f otherwise. The
+         * trailing-zero trimming of C is not done here. */
         int exponent = 0;
-        double x = value;
-        if (x != 0.0) {
-            while (x >= 10.0) {
+        if (value != 0.0) {
+            double x = value;
+            while (x >= 10.0 && exponent < 400) {
                 x /= 10.0;
                 exponent++;
             }
-            while (x < 1.0) {
+            while (x < 1.0 && exponent > -400) {
+                x *= 10.0;
+                exponent--;
+            }
+        }
+        int p = precision == 0 ? 1 : precision;
+        if (exponent < -4 || exponent >= p) {
+            conversion = 'e';
+            precision = p - 1;
+        } else {
+            conversion = 'f';
+            precision = p - 1 - exponent;
+            if (precision < 0) {
+                precision = 0;
+            }
+        }
+    }
+
+    char text[384];
+    int n = 0;
+    if (conversion == 'f') {
+        int big = value >= 18446744073709551616.0;
+        if (big) {
+            /* |x| >= 2^64 is integral: only its exact digits are needed. */
+            n = integral_text(value, text);
+            if (precision > 0) {
+                text[n++] = '.';
+                for (int i = 0; i < precision; i++) {
+                    text[n++] = '0';
+                }
+            }
+        } else {
+            unsigned long long whole = (unsigned long long)value;
+            double fraction = value - (double)whole;
+            n = digits(whole, 10, 0, text);
+            /* %.0f still rounds; only the fraction digits are optional. */
+            double scale = pow10i(precision);
+            unsigned long long frac =
+                (unsigned long long)(fraction * scale + 0.5);
+            if ((double)frac >= scale) {
+                whole++;
+                frac = 0;
+                n = digits(whole, 10, 0, text);
+            }
+            if (precision > 0) {
+                text[n++] = '.';
+                unsigned long long divisor = (unsigned long long)scale / 10;
+                for (int i = 0; i < precision; i++) {
+                    unsigned digit = (unsigned)(frac / divisor % 10);
+                    text[n++] = (char)('0' + digit);
+                    if (divisor > 1) {
+                        divisor /= 10;
+                    }
+                }
+            }
+        }
+    } else {
+        int exponent = 0;
+        double x = value;
+        if (x != 0.0) {
+            while (x >= 10.0 && exponent < 400) {
+                x /= 10.0;
+                exponent++;
+            }
+            while (x < 1.0 && exponent > -400) {
                 x *= 10.0;
                 exponent--;
             }
@@ -187,8 +309,7 @@ static void format_float(struct sink *s, double value, int precision,
             text[n++] = '.';
             unsigned long long divisor = (unsigned long long)scale / 10;
             for (int i = 0; i < precision; i++) {
-                unsigned digit =
-                    (unsigned)(mantissa / divisor % 10);
+                unsigned digit = (unsigned)(mantissa / divisor % 10);
                 text[n++] = (char)('0' + digit);
                 if (divisor > 1) {
                     divisor /= 10;
@@ -206,28 +327,6 @@ static void format_float(struct sink *s, double value, int precision,
         for (int i = 0; i < en; i++) {
             text[n++] = exp_text[i];
         }
-    } else {
-        /* %g: use %e for large/small exponents and %f otherwise, then trim. */
-        int exponent = 0;
-        double x = value;
-        if (x != 0.0) {
-            while (x >= 10.0) {
-                x /= 10.0;
-                exponent++;
-            }
-            while (x < 1.0) {
-                x *= 10.0;
-                exponent--;
-            }
-        }
-        int p = precision == 0 ? 1 : precision;
-        if (exponent < -4 || exponent >= p) {
-            format_float(s, value, p - 1, 'e', width, left, zero, plus, space);
-            return;
-        }
-        format_float(s, value, p - 1 - exponent, 'f', width, left, zero,
-                     plus, space);
-        return;
     }
     pad(s, text, (size_t)n, width, left, zero, sign);
 }
@@ -430,7 +529,12 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list args) {
 
 int vfprintf(FILE *stream, const char *fmt, va_list args) {
     struct sink s = {0, 0, 0, stream, 0};
-    return format(&s, fmt, args);
+    /* The whole call holds the stream lock (recursive, so fputc keeps
+     * working): a call's output must not interleave with another thread's. */
+    flockfile(stream);
+    int result = format(&s, fmt, args);
+    funlockfile(stream);
+    return result;
 }
 
 int printf(const char *fmt, ...) {
