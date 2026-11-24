@@ -263,6 +263,12 @@ void pthread_exit(void *retval) {
     if (tcb) {
         tcb->result = retval;
     }
+    /*
+     * Key destructors run while this thread still owns its stack and
+     * TLS block: a destructor may call pthread_getspecific or
+     * pthread_setspecific on the same key.
+     */
+    __gs_key_run_destructors(tcb);
     /* Release what earlier exits queued; the own record is pushed after
      * this so that the drain cannot unmap the stack we stand on. */
     __gs_deferred_drain();

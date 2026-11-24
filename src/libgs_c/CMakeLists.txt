@@ -69,6 +69,7 @@ add_library(libgs_c STATIC
     os/linux/syscalls.c
     thread/deferred.c
     thread/pthread.c
+    thread/sync.c
     thread/tls.c)
 # The target is libgs_c, the archive is libgs_c.a, next to the goose binary.
 set_target_properties(libgs_c PROPERTIES

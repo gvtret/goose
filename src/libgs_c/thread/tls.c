@@ -78,6 +78,15 @@ static unsigned long align_up(unsigned long value, unsigned long align) {
     return (value + align - 1) & ~(align - 1);
 }
 
+/* A new TCB starts with no thread-specific values under any key. */
+static void clear_keys(struct gs_tcb *tcb) {
+    unsigned int i;
+
+    for (i = 0; i < PTHREAD_KEYS_MAX; i++) {
+        tcb->keys[i] = 0;
+    }
+}
+
 void *__gs_tls_init(unsigned long stack_top) {
     const struct gs_ehdr *eh =
         (const struct gs_ehdr *)(const void *)__ehdr_start;
@@ -141,6 +150,7 @@ void *__gs_tls_init(unsigned long stack_top) {
         tcb->detached = 0;
         tcb->deferred_next = 0;
         tcb->exiting = 0;
+        clear_keys(tcb);
         gs_image.vaddr = image;
         gs_image.filesz = p->p_filesz;
         gs_image.memsz = p->p_memsz;
@@ -210,6 +220,7 @@ struct gs_tcb *__gs_tls_tcb_new(void) {
     tcb->detached = 0;
     tcb->deferred_next = 0;
     tcb->exiting = 0;
+    clear_keys(tcb);
     return tcb;
 }
 

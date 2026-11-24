@@ -60,6 +60,7 @@ EXPECTED = {
     "t_time": "ok time\n",
     "t_signal": "ok signal\n",
     "t_thread": "ok thread\n",
+    "t_sync": "ok sync\n",
 }
 
 _include_flags = None

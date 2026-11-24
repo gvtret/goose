@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#include <pthread.h>
+
 /*
  * x86-64 TLS variant 2: the thread control block sits immediately above
  * the thread's TLS block and %fs:0 points at it, so every TLS variable
@@ -27,6 +29,12 @@ struct gs_tcb {
      * touches the TCB again) from one that will still run that path.
      */
     int exiting;
+    /*
+     * Thread-specific data, one slot per key index: the values belong
+     * to this thread alone and need no lock. The destructor table in
+     * sync.c decides at exit which of them run.
+     */
+    void *keys[PTHREAD_KEYS_MAX];
 };
 
 _Static_assert(offsetof(struct gs_tcb, self) == 0, "TCB self offset");
@@ -83,5 +91,12 @@ long __gs_thread_start(void *(*fn)(void *), void *arg, void *tcb, int flags);
 
 /* Append the worker's TCB to the deferred-free list (detached exit). */
 void __gs_deferred_push(struct gs_tcb *tcb);
+
+/*
+ * Run the destructors of the values the leaving thread stored under
+ * pthread keys (sync.c). It runs before the exit decision, so a
+ * destructor still sees the thread's stack and TLS block.
+ */
+void __gs_key_run_destructors(struct gs_tcb *tcb);
 
 #endif
