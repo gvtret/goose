@@ -1,0 +1,40 @@
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    char b[128];
+    snprintf(b, sizeof b, "%d %u %x %o %c %s", -7, 7u, 0x2au, 36u, 'z', "q");
+    if (strcmp(b, "-7 7 2a 44 z q")) {
+        return 1;
+    }
+    snprintf(b, sizeof b, "%lld %llu %ld", -9000000000LL, 9000000000ULL,
+             123456789L);
+    if (strcmp(b, "-9000000000 9000000000 123456789")) {
+        return 2;
+    }
+    snprintf(b, sizeof b, "%.*s", 3, "abcdef");
+    if (strcmp(b, "abc")) {
+        return 3;
+    }
+    if (snprintf(0, 0, "%s", "abc") != 3) {
+        return 4;
+    }
+    snprintf(b, sizeof b, "%.2f", 3.14159);
+    if (strcmp(b, "3.14")) {
+        return 5;
+    }
+    snprintf(b, sizeof b, "%+06d|%8.3f", 42, 3.14159);
+    if (strcmp(b, "+00042|   3.142")) {
+        return 6;
+    }
+    snprintf(b, sizeof b, "%p", (void *)0x1234);
+    if (strcmp(b, "0x1234")) {
+        return 7;
+    }
+    snprintf(b, sizeof b, "%e", 1000.0);
+    if (strcmp(b, "1.000000e+03")) {
+        return 8;
+    }
+    printf("ok printf\n");
+    return 0;
+}

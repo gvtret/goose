@@ -2,6 +2,7 @@
 #define GS_STDIO_H
 
 #include <stddef.h>
+#include <stdarg.h>
 #include <sys/types.h>
 
 typedef struct gs_file FILE;
@@ -28,6 +29,12 @@ int setvbuf(FILE *stream, char *buf, int mode, size_t size);
 void flockfile(FILE *stream);
 void funlockfile(FILE *stream);
 int getc_unlocked(FILE *stream);
+
+int printf(const char *fmt, ...);
+int fprintf(FILE *stream, const char *fmt, ...);
+int snprintf(char *buf, size_t size, const char *fmt, ...);
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list args);
+int vfprintf(FILE *stream, const char *fmt, va_list args);
 
 int rename(const char *from, const char *to);
 

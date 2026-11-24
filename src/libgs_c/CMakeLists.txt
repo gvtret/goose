@@ -56,6 +56,7 @@ add_library(libgs_c STATIC
     os/linux/file.c
     os/linux/mman.c
     stdio/file.c
+    stdio/printf.c
     os/linux/syscalls.c
     thread/tls.c)
 # The target is libgs_c, the archive is libgs_c.a, next to the goose binary.
