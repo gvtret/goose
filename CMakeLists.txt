@@ -240,3 +240,10 @@ if(GOOSE_BUILD_LSP_TESTS)
     add_test(NAME lsp_call_hierarchy COMMAND goose_lsp_test
         "${CMAKE_CURRENT_SOURCE_DIR}/stdlib" "${CMAKE_CURRENT_BINARY_DIR}/lsp_calls.goose")
 endif()
+
+# libgs_c: the freestanding C library and crt0 for generated programs
+# (design, 5.1). Linux x86-64 only: other hosts get no such targets.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    add_subdirectory(src/libgs_c)
+endif()

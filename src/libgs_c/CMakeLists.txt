@@ -1,0 +1,81 @@
+# libgs_c: the freestanding C library and crt0 that generated goose
+# programs link instead of the system libc. Linux x86-64 only; the
+# parent CMakeLists.txt adds this directory just on that host.
+
+enable_language(ASM)
+
+# stddef.h, stdarg.h and the other compiler headers are not copied into
+# libgs_c (design, 5.1): with -nostdinc they come from the internal
+# include directory of the compiler that builds the library.
+execute_process(
+    COMMAND ${CMAKE_C_COMPILER} -print-file-name=include
+    OUTPUT_VARIABLE GS_CC_INCLUDE
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT IS_DIRECTORY "${GS_CC_INCLUDE}")
+    message(FATAL_ERROR
+        "cannot locate the internal include directory of ${CMAKE_C_COMPILER}")
+endif()
+
+# The compiler's own include directory is implicit to CMake, which drops
+# it from include directories; -nostdinc still needs it, so both -isystem
+# flags go into one SHELL option: CMake also deduplicates separate
+# -isystem entries in a compile-options list.
+set(GS_C_INCLUDE_FLAGS
+    -nostdinc
+    -isystem ${GS_CC_INCLUDE}
+    -isystem ${CMAKE_CURRENT_SOURCE_DIR}/include)
+string(REPLACE ";" " " GS_C_INCLUDE_LINE "${GS_C_INCLUDE_FLAGS}")
+
+# Global Constraints: one flag set for the library, the runtime and the
+# programs built in the freestanding profile.
+set(GS_C_CFLAGS
+    -std=c11
+    -ffreestanding
+    -fno-builtin
+    -fno-stack-protector
+    -U_FORTIFY_SOURCE
+    -fno-pic
+    -fno-pie
+    -fno-asynchronous-unwind-tables
+    -fno-unwind-tables
+    -fcf-protection=none
+    -fno-ident
+    -ftls-model=local-exec
+    -ffunction-sections
+    -fdata-sections
+    -ffp-contract=off
+    -Wall
+    -Wextra)
+
+add_library(libgs_c STATIC
+    arch/x86_64/start.c
+    arch/x86_64/syscall.S
+    os/linux/syscalls.c)
+# The target is libgs_c, the archive is libgs_c.a, next to the goose binary.
+set_target_properties(libgs_c PROPERTIES
+    OUTPUT_NAME gs_c
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# -nostdinc first, then the compiler headers and ours.
+target_compile_options(libgs_c PRIVATE
+    "SHELL:${GS_C_INCLUDE_LINE}"
+    ${GS_C_CFLAGS})
+
+# crt0.o is built only from crt0.S: __gs_start_c and environ must live in
+# libgs_c.a so that the manifest lists them.
+set(GS_CRT0 "${CMAKE_BINARY_DIR}/crt0.o")
+add_custom_command(
+    OUTPUT "${GS_CRT0}"
+    COMMAND ${CMAKE_C_COMPILER} ${GS_C_INCLUDE_FLAGS} ${GS_C_CFLAGS}
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64/crt0.S"
+            -o "${GS_CRT0}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64/crt0.S" "${CMAKE_C_COMPILER}"
+    COMMENT "Building crt0.o")
+add_custom_target(libgs_c-crt0 ALL DEPENDS "${GS_CRT0}")
+
+# libgs_c.sym lists the public symbols the compiler and the packaging look
+# at. The pipeline needs a shell: CMake does not run pipes itself.
+add_custom_target(libgs_c-sym ALL
+    COMMAND sh -c "nm -g --defined-only ${CMAKE_BINARY_DIR}/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${CMAKE_BINARY_DIR}/libgs_c.sym"
+    DEPENDS libgs_c
+    VERBATIM
+    COMMENT "Writing libgs_c.sym")
