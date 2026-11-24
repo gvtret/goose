@@ -1,7 +1,7 @@
 # libgs_c: freestanding-библиотека для goose (дизайн)
 
 Дата: 2026-11-23, обновлено 2026-11-25.
-Статус: S1-S2 реализованы на ветке `freestanding-libc`; приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S3 (полный POSIX, transcendental-математика, ARM) - отдельные планы.
+Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64), кроме полного `posix_selftest` и transcendental-математики; приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S4 (ARM/aarch64, macOS/Windows, bare-metal) - отдельные планы.
 
 ## 1. Зачем
 
@@ -48,7 +48,7 @@ Goose позиционируется как самостоятельный яз�
   `dlopen`, `sem_*`, aio, rwlocks и барьеры. Перечень v1 фиксирован
   в разделе 6.
 - Своя libm с полной точностью transcendental-функций в первом
-  рубеже; ядро математики нужно сразу, полный набор - этап S3.
+  рубеже; ядро математики нужно сразу, полный набор - после S3.
 - Свой ассемблер, линкер и бэкенд: остаются gcc/clang.
 - Динамическая линковка и `--shared` в freestanding.
 
@@ -224,7 +224,11 @@ funlockfile/getc_unlocked`, режимы `r/w/a/+` и необязательны
   (`src/runtime/runtime_impl.h:75`).
 - Собственный runtime-форматтер (`gs_fmt_*`) остаётся для `print`;
   форматтер libgs_c нужен для диагностики и stdio.
-- Дробные `%f` в v1 - базовая точность; расширенная - этап S3.
+- Дробные `%f/%e/%g` - базовая точность: до 18 знаков после
+  точки, `%g` не удаляет хвостовые нули, половина округляется
+  от нуля (round-half-away-from-zero); `inf`/`nan` печатаются
+  с знаком и шириной, как в glibc. `%.0f` округляет, но не
+  печатает точку. Расширенная точность - за пределами S3.
 
 ### 5.7 Файлы, каталоги, время, окружение
 
@@ -254,9 +258,13 @@ unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
 
 - Ядро сразу: `fabs/fabsf`, `copysign`, `floor/ceil/trunc/round`,
   `fmod/fmodf`, `sqrt/sqrtf`, `fma/fmaf`, `frexp/ldexp`,
-  `isinf/isnan`. `sqrt/sqrtf` и `fma/fmaf` берутся из builtins
-  компилятора (`sqrtsd`, `vfmadd`); fdlibm-порт нужен только для
-  transcendental на S3.
+  `isinf/isnan`. `sqrt/sqrtf` - встроенные `sqrtsd`/`sqrtss`;
+  `floor/ceil/trunc/round` берут целую часть из экспоненты и битов
+  дробной части, а не из приведения к `long long`, поэтому верны
+  для |x| >= 2^63, `inf`, `NaN` и сохраняют знак `-0`.
+  `fma/fmaf` пока считаются как `x*y+z`, без слияния (слитная
+  форма - за пределами S3); fdlibm-порт нужен только для
+  transcendental.
 - Полный набор, который нужен `runtime_ext.h` (`sin/cos/tan/asin/
 acos/atan/atan2/exp/log/log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/
 sinh/cosh/tanh` и f32-варианты), - порт permissive-реализации
@@ -338,7 +346,7 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 | Выход | `exit _Exit _exit` |
 | Процесс и окружение | `getpid getppid getenv environ sysconf sched_yield getentropy getrlimit rand srand` |
 | Ошибки | `errno`, `__errno_location`, `E*` |
-| Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - этап S3 |
+| Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - после S3 |
 
 Откладываем: сокеты, `select/poll`, `fork/exec/wait`, терминал,
 locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
@@ -350,12 +358,12 @@ locale, полную реализацию `dlopen` (в v1 только загл�
 
 ### 7.1 Приложения
 
-- `test/freestanding/posix_selftest.c` - C-приложение на `libgs_c`,
-  максимум вызовов из таблицы 6; собирается на этапе S3, а в
-  S1-S2 покрытие идёт по секциям фикстурами `t_*.c` (память, файлы,
-  stdio, printf, каталоги, время, сигналы, потоки, синхронизация,
-  атрибуты стека, математика). Каждая проверка печатает
-  `ok <имя>` или `FAIL <имя>`; код выхода 1 при любом провале.
+- Полного `posix_selftest.c` на ветке нет: покрытие раздела 6 идёт по
+  секциям фикстурами `t_*.c` (память, файлы, stdio, printf, каталоги,
+  время, сигналы, потоки, синхронизация, атрибуты стека, математика),
+  так принимаются S1-S3. Каждая проверка печатает `ok <имя>` или
+  `FAIL <имя>`; код выхода 1 при любом провале. Сводное приложение на
+  все вызовы таблицы 6 остаётся за S3+ (отдельный план).
 - `test/freestanding/t_app_io.goose` - goose-приложение: память,
   строки, файловый ввод-вывод. Собирается
   `goose build --freestanding test/freestanding/t_app_io.goose`.
@@ -427,16 +435,18 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 
 ## 8. Этапы
 
-| Этап | Содержание | Приёмка |
-|---|---|---|
-| S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_c | C-smoke без libc, ELF-проверки, запуск в chroot |
-| S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot |
-| S3 | Полный `posix_selftest`, порт математики, `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, CI-job, документация | Обе программы проходят 7.2/7.3 в CI |
-| S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну |
+| Этап | Содержание | Приёмка | Статус |
+|---|---|---|---|
+| S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_c | C-smoke без libc, ELF-проверки, запуск в chroot | выполнено |
+| S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot | выполнено |
+| S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, CI-job, документация; остаются полный `posix_selftest` и transcendental-математика | обе программы и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено, кроме `posix_selftest` и transcendental |
+| S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну | не начато, отдельные планы |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
-и потоками без системных библиотек) достигается в S2; полная
-проверка POSIX - в S3.
+и потоками без системных библиотек) достигается в S2; приёмка
+POSIX-поверхности v1 идёт в S3 через фикстуры и `check.py`, а
+сводный `posix_selftest` и transcendental-математика остаются
+следующему этапу.
 
 ## 9. Риски и меры
 

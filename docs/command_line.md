@@ -175,6 +175,41 @@ used, once per compiler and per release or debug configuration, into
 `build/runtime/`. When a compile or link fails, the error shows the command
 and what it printed, and says where the log is.
 
+A `--freestanding` build is self-contained: it links `libgs_c.a` and the
+startup object `crt0.o` that sit beside the compiler (`libgs_c/` in a
+release package) and needs no CRT, C library or libgcc. Independence is
+visible in the artifact:
+
+```bash
+file prog                         # ELF 64-bit, statically linked
+readelf -l prog | grep INTERP     # empty
+readelf -d prog | grep NEEDED     # empty
+readelf -h prog | grep 'Type:'    # EXEC, not DYN
+ldd prog                          # not a dynamic executable
+nm -D prog                        # no dynamic symbols
+nm -u prog                        # no undefined symbols
+unshare -r -m -p -f chroot root /prog   # runs with only prog in the root
+```
+
+`test/freestanding/run.py --fixture NAME --check-elf` runs these checks on
+one fixture, and `test/freestanding/check.py` does them plus a
+`strace`/`chroot` run for the acceptance applications.
+
+The profile's limits are deliberate:
+
+- libgcc is not linked. `libgs_c` provides only `__popcountdi2` and
+  `__popcountsi2`, the helpers the compiler asks for at `-O0`; a program
+  that needs another compiler helper does not link.
+- Float formatting is basic: `%f`, `%e` and `%g` keep at most 18 fraction
+  digits, `%g` does not trim trailing zeros, and `fma` computes `x*y+z`
+  without the fused rounding.
+- A C sidecar, or any other C built into the program, must use
+  `src/libgs_c/include`: the profile compiles with `-nostdinc` and those
+  headers, so source that includes system headers does not build, and
+  objects built against the system C library cannot be linked.
+- Linux x86-64 only; other targets get their own system layers in later
+  stages.
+
 ## 4. Checking a program
 
 ```bash

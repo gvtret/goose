@@ -143,9 +143,20 @@ def check_strace(path, tmp):
         return
     proc = run(["strace", "-f", "-e", "trace=openat,execve", path],
                cwd=tmp, timeout=60)
-    bad = re.compile('openat\\("/lib|openat\\("/usr/lib')
+    # strace -f prints a pid prefix only once it follows more than one
+    # thread: "1234  ...", "[pid 1234] ...", or nothing for the traced root.
+    # Our opens are openat(AT_FDCWD, "/lib/..."), which the old pattern
+    # missed. The trace starts with the program's own execve, so all opens
+    # after it belong to the program.
+    bad = re.compile(r'openat\((?:AT_FDCWD,\s*)?"/(?:lib|usr/lib)')
+    prog = os.path.realpath(path)
+    started = False
     for line in (proc.stdout + proc.stderr).splitlines():
-        if bad.search(line):
+        rest = re.sub(r'^(?:\[pid\s+\d+\]|\d+)\s+', "", line)
+        if rest.startswith("execve(") and prog in rest:
+            started = True
+            continue
+        if started and bad.search(rest) and "= -1" not in rest:
             raise RuntimeError("program opened a system library: " + line)
 
 
