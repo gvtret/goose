@@ -67,6 +67,7 @@ EXPECTED = {
 
 GOOSE_EXPECTED = {
     "t_app_io": "ok app-io\n",
+    "t_app_threads": "ok app-threads\n",
 }
 
 _include_flags = None
