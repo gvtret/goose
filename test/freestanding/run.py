@@ -62,6 +62,7 @@ EXPECTED = {
     "t_thread": "ok thread\n",
     "t_sync": "ok sync\n",
     "t_stackattr": "ok stackattr\n",
+    "t_math": "ok math\n",
 }
 
 _include_flags = None

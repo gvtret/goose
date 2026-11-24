@@ -57,6 +57,7 @@ add_library(libgs_c STATIC
     core/malloc.c
     core/qsort.c
     core/strings.c
+    math/core.c
     os/linux/dir.c
     os/linux/env.c
     os/linux/file.c
