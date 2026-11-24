@@ -107,7 +107,7 @@ git commit -m "libc: add crt0, syscalls and a freestanding hello"
 - Modify: `src/build.h` (поле `BuildOptions`, `CFlags`, `SystemLibs`, `Link`, ключ кэша runtime)
 - Modify: `src/main.cpp` (разбор флага, `BuildOptions` init, `RuntimeObjectSource`, запреты)
 - Modify: `CMakeLists.txt` (сгенерировать `GOOSE_LIBC_PATH`, `GOOSE_LIBC_CRT0`, `GOOSE_LIBC_INCLUDE`)
-- Create: `test/freestanding/native_pkg/native_pkg.goose`, `test/freestanding/native_pkg/native.c`, `test/freestanding/native_pkg/CMakeLists.txt`
+- Create: `test/freestanding/native_pkg/native_pkg.goose`, `test/freestanding/native_pkg/native.c`, `test/freestanding/native_pkg/CMakeLists.txt`, `test/freestanding/native_pkg/native_pkg.build` (`cmake_target = "native_pkg";`, без него у пакета нет native-части)
 - Modify: `test/freestanding/run.py` (режим `--profile`)
 
 **Interfaces:**
@@ -130,11 +130,15 @@ def profile_case(goose):
     code, out = run([goose, "run", "--freestanding", p])
     require(code == 1 and "freestanding" in out, out)
     native = make_program("native_probe.goose",
-                          'import native_pkg from "./native_pkg";\nfn main() {}\n')
+                          'import std;\n'
+                          'import native_pkg from "./native_pkg";\n'
+                          'fn main() { print(native_pkg::twice(21)); }\n')
     code, out = run([goose, "build", "--freestanding", "--dry-run", native])
     require(code == 1 and "freestanding cannot link a native package" in out, out)
     dyn = make_program("dyn_probe.goose",
-                       'extern "dyn" { fn f() -> i32; }\nfn main() {}\n')
+                       'import std;\n'
+                       'extern "dyn" { fn f() -> i32; }\n'
+                       'fn main() { print(f()); }\n')
     make_sidecar("dyn_probe.build", 'dylibs = ["dyn=libnosuch.so"];\n')
     code, out = run([goose, "build", "--freestanding", "--dry-run", dyn])
     require(code == 1 and "freestanding cannot use dynamic externs" in out, out)
