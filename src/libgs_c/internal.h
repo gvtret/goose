@@ -1,6 +1,8 @@
 #ifndef GS_INTERNAL_H
 #define GS_INTERNAL_H
 
+#include <stddef.h>
+
 /*
  * A private header for symbols shared between translation units or
  * defined in assembly. Public headers stay under include/.
@@ -16,5 +18,9 @@ void __gs_start_c(int argc, char **argv, char **envp,
 
 /* The auxiliary vector saved by __gs_start_c; NULL before that runs. */
 extern unsigned long *__gs_auxv;
+
+/* OS hooks the core allocator uses; the Linux layer implements them. */
+void *gs_os_alloc(size_t size);
+void gs_os_free(void *ptr, size_t size);
 
 #endif

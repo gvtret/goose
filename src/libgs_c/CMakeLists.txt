@@ -51,6 +51,9 @@ add_library(libgs_c STATIC
     arch/x86_64/start.c
     arch/x86_64/syscall.S
     core/errno.c
+    core/malloc.c
+    core/strings.c
+    os/linux/mman.c
     os/linux/syscalls.c
     thread/tls.c)
 # The target is libgs_c, the archive is libgs_c.a, next to the goose binary.

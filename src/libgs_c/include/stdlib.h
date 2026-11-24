@@ -1,8 +1,15 @@
 #ifndef GS_STDLIB_H
 #define GS_STDLIB_H
 
+#include <stddef.h>
+
 void exit(int code);
 void _Exit(int code);
 void _exit(int code);
+
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void free(void *ptr);
 
 #endif
