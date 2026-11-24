@@ -197,19 +197,28 @@ static void cond_waiter_end(pthread_cond_t *cond, pthread_mutex_t *mutex) {
 
 int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
     unsigned int seq;
+    int result = 0;
 
     if (!cond || !mutex) {
         return EINVAL;
     }
     cond_waiter_begin(cond, mutex, &seq);
     while (__atomic_load_n(&cond->seq, __ATOMIC_ACQUIRE) == seq) {
-        /* EAGAIN (a signal changed the word) and EINTR both return
-         * here; the loop tests the word and waits again if it needs to. */
-        __gs_syscall6(SYS_futex, (long)(void *)&cond->seq, GS_FUTEX_WAIT,
-                      (long)seq, 0, 0, 0);
+        long r = __gs_syscall6(SYS_futex, (long)(void *)&cond->seq,
+                               GS_FUTEX_WAIT, (long)seq, 0, 0, 0);
+        /* A spurious wake, a changed word (EAGAIN) or a signal (EINTR)
+         * only sends the loop back to the word; any other failure is
+         * fatal and is reported instead of retried forever. */
+        if (r == -EINTR || r == -EAGAIN) {
+            continue;
+        }
+        if (r < 0) {
+            result = (int)-r;
+            break;
+        }
     }
     cond_waiter_end(cond, mutex);
-    return 0;
+    return result;
 }
 
 int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
@@ -223,6 +232,15 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
     }
     if (cond->clockid != CLOCK_REALTIME &&
         cond->clockid != CLOCK_MONOTONIC) {
+        return EINVAL;
+    }
+    /*
+     * The kernel rejects an out-of-range timespec on every call with
+     * EINVAL, so validating it here is what lets the failure surface as
+     * POSIX's EINVAL instead of an endless loop of failing syscalls.
+     */
+    if (abstime->tv_sec < 0 || abstime->tv_nsec < 0 ||
+        abstime->tv_nsec >= 1000000000L) {
         return EINVAL;
     }
     /*
@@ -245,8 +263,18 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
             result = ETIMEDOUT;
             break;
         }
-        /* EAGAIN means the word changed; EINTR means a signal arrived
-         * and the wait must resume with the same absolute deadline. */
+        if (r == -EINTR || r == -EAGAIN) {
+            /* A signal or a changed word: recheck the word and wait
+             * again with the same absolute deadline. */
+            continue;
+        }
+        if (r < 0) {
+            /* Any other failure is returned, not retried: looping on
+             * EINVAL or EFAULT would stay here with the mutex released
+             * forever. */
+            result = (int)-r;
+            break;
+        }
     }
     cond_waiter_end(cond, mutex);
     return result;

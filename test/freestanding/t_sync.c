@@ -21,9 +21,10 @@ int main(void) {
     pthread_mutex_unlock(&m);
     pthread_join(t, 0);
     if (counter != 1) return 2;
-    /* Отдельная cond с явно заданными часами: иначе реализация с
-       REALTIME по умолчанию и монотонным дедлайном истекает сразу,
-       и тест проходит при неверной семантике. */
+    /* A separate condvar with an explicitly chosen clock: an
+       implementation that defaults to REALTIME and reads a monotonic
+       deadline expires immediately, and the test would pass with the
+       wrong semantics. */
     pthread_cond_t mc;
     pthread_condattr_t ca;
     if (pthread_condattr_init(&ca)) return 3;
@@ -43,6 +44,14 @@ int main(void) {
     if (rc != 110) return 6;
     long waited = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
     if (waited < 5000000L || waited > 100000000L) return 7;
+    /* An out-of-range deadline must be rejected with EINVAL, not retried
+       in a loop of failing futex calls while the mutex is released. */
+    struct timespec bad;
+    clock_gettime(CLOCK_MONOTONIC, &bad);
+    bad.tv_nsec = 2000000000;
+    pthread_mutex_lock(&m);
+    if (pthread_cond_timedwait(&mc, &m, &bad) != 22) return 8;
+    pthread_mutex_unlock(&m);
     pthread_cond_destroy(&mc);
     write(1, "ok sync\n", 8);
     return 0;
