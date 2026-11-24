@@ -24,6 +24,7 @@
 - Hosted-сборки и существующие тесты остаются зелёными; новый профиль только опцией.
 - Все новые файлы и комментарии в коде - на английском; документация - на русском.
 - Каждый коммит содержит только свою задачу и проходит её тесты.
+- Любая задача, добавляющая `.c`/`.S`, добавляет файл в список источников цели `libgs_c` в `src/libgs_c/CMakeLists.txt`; `internal.h` - приватный (`-I src/libgs_c`), публичные заголовки остаются в `include/`.
 
 ## Review Focus
 
@@ -178,7 +179,7 @@ git commit -m "build: add the freestanding profile"
 - Modify: `src/libgs_c/os/linux/syscalls.c` (`write`, `pause`, `syscall()` set `errno = -r` once `errno.h` exists)
 - Modify: `src/libgs_c/include/unistd.h` (`int pause(void)` per POSIX)
 - Create: `src/libgs_c/internal.h` (prototypes for `__gs_syscall6`, `__gs_start_c`, `__gs_auxv`)
-- Modify: `src/libgs_c/CMakeLists.txt` (`-I ${CMAKE_CURRENT_SOURCE_DIR}`, so the private header is reachable)
+- Modify: `src/libgs_c/CMakeLists.txt` (`-I ${CMAKE_CURRENT_SOURCE_DIR}` для `internal.h`; добавить `thread/tls.c`, `core/errno.c` в источники `libgs_c`)
 - Create: `test/freestanding/t_tls.c`
 
 **Interfaces:**
