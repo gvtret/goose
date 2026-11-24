@@ -48,6 +48,8 @@ set(GS_C_CFLAGS
     -Wextra)
 
 add_library(libgs_c STATIC
+    arch/x86_64/setjmp.S
+    arch/x86_64/sigreturn.S
     arch/x86_64/start.c
     arch/x86_64/syscall.S
     core/errno.c
@@ -58,6 +60,7 @@ add_library(libgs_c STATIC
     os/linux/env.c
     os/linux/file.c
     os/linux/process.c
+    os/linux/signal.c
     os/linux/time.c
     os/linux/mman.c
     stdio/file.c

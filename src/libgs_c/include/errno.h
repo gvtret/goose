@@ -15,6 +15,7 @@ int *__errno_location(void);
 #define EINTR 4
 #define EIO 5
 #define EBADF 9
+#define EINVAL 22
 #define EEXIST 17
 #define ENOSYS 38
 #define ETIMEDOUT 110
