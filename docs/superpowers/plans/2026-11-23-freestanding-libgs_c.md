@@ -489,7 +489,7 @@ git commit -m "libc: add the printf formatter"
 - Create: `test/freestanding/t_dir.c`
 
 **Interfaces:**
-- Consumes: `openat/read/close` (Task 5), `malloc/free` (Task 4).
+- Consumes: `openat/open/mkdir/read/close` (Task 5), `malloc/free` (Task 4).
 - Produces: `DIR*`, `struct dirent`, `opendir/readdir/closedir`; `void qsort(void*,size_t,size_t,int(*)(const void*,const void*))`.
 
 - [ ] **Step 1: Написать падающий тест**
@@ -765,7 +765,7 @@ git commit -m "libc: add pthread create, join and TLS"
 - Create: `test/freestanding/t_sync.c`
 
 **Interfaces:**
-- Consumes: futex, TCB, pthread core.
+- Consumes: futex, TCB, pthread core, `clock_gettime` (Task 9).
 - Produces: `pthread_mutex_t`, `pthread_cond_t`, `PTHREAD_MUTEX_INITIALIZER`, `PTHREAD_COND_INITIALIZER`; `mutex_init/destroy/lock/trylock/unlock`; `cond_init/destroy/wait/timedwait/signal/broadcast`; `condattr_init/setclock/destroy`; `pthread_once`; `pthread_key_create/get/set/delete`.
 
 - [ ] **Step 1: Написать падающий тест**
