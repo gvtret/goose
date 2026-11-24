@@ -13,6 +13,7 @@ int *__errno_location(void);
 /* The errors the library and the runtime handle; add new values here. */
 #define ENOENT 2
 #define EINTR 4
+#define EIO 5
 #define EBADF 9
 #define EEXIST 17
 #define ENOSYS 38

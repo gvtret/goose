@@ -55,7 +55,10 @@ add_library(libgs_c STATIC
     core/qsort.c
     core/strings.c
     os/linux/dir.c
+    os/linux/env.c
     os/linux/file.c
+    os/linux/process.c
+    os/linux/time.c
     os/linux/mman.c
     stdio/file.c
     stdio/printf.c

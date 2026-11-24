@@ -13,6 +13,13 @@ ssize_t read(int fd, void *buf, size_t count);
 int close(int fd);
 off_t lseek(int fd, off_t offset, int whence);
 
+#define _SC_PAGESIZE 30
+#define _SC_NPROCESSORS_ONLN 84
+
+pid_t getpid(void);
+pid_t getppid(void);
+long sysconf(int name);
+
 int unlink(const char *path);
 int rmdir(const char *path);
 int rename(const char *from, const char *to);

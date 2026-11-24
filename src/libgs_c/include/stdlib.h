@@ -14,4 +14,9 @@ void free(void *ptr);
 void qsort(void *base, size_t count, size_t size,
            int (*compare)(const void *, const void *));
 
+#define RAND_MAX 2147483647
+char *getenv(const char *name);
+int rand(void);
+void srand(unsigned int seed);
+
 #endif
