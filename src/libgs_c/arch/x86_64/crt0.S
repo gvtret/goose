@@ -19,8 +19,8 @@ _start:
     addq $8, %rax
     jmp 1b
 2:
-    leaq 8(%rax), %rcx          /* auxv follows the envp NULL terminator */
-    movq %rsp, %r8              /* initial stack top */
+    leaq 8(%rax), %r8           /* auxv: the fifth argument */
+    movq %rsp, %rcx             /* initial stack top: the fourth argument */
     andq $-16, %rsp             /* align the stack for the call */
     call __gs_start_c
     ud2                         /* __gs_start_c never returns */
