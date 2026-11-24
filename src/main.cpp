@@ -68,6 +68,69 @@ string DirOf(const string &path) {
     return pos == string::npos ? "" : path.substr(0, pos + 1);
 }
 
+// The compiler executable's path, set once in Main: the freestanding
+// library is shipped beside it (scripts/package_release.py), so the search
+// starts there however the compiler was started.
+static string compilerpath;
+
+bool FindGsLibc(string &archive, string &crt0, string &include) {
+    #if !defined(__linux__)
+        (void)archive;
+        (void)crt0;
+        (void)include;
+        return false;
+    #else
+        // Directories that may hold libgs_c.a and crt0.o: an explicit
+        // GOOSE_LIBC_PATH, the build tree's own, then beside the compiler
+        // and in the libgs_c/ directory a release carries, up to the source
+        // tree three levels above a build directory.
+        vector<string> dirs;
+        auto add = [&](string dir) {
+            while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+            if (!dir.empty()) dirs.push_back(dir);
+        };
+        if (auto env = getenv("GOOSE_LIBC_PATH"); env && *env) add(env);
+        #ifdef GOOSE_LIBC_PATH
+            add(GOOSE_LIBC_PATH);
+        #endif
+        auto exedir = DirOf(compilerpath);
+        add(exedir);
+        add(cat(exedir, "libgs_c/"));
+        add(cat(exedir, "../libgs_c/"));
+        add(cat(exedir, "../../libgs_c/"));
+        add(cat(exedir, "../../../libgs_c/"));
+        vector<string> archives, crt0s, includes;
+        for (auto &dir : dirs) {
+            archives.push_back(cat(dir, "/libgs_c.a"));
+            crt0s.push_back(cat(dir, "/crt0.o"));
+            includes.push_back(cat(dir, "/include"));
+        }
+        // The explicit files and directories come before what the
+        // directories above hold, so an override always wins.
+        auto prepend = [](vector<string> &v, const string &path) {
+            if (!path.empty()) v.insert(v.begin(), path);
+        };
+        // The build's defaults first, then the variables, which prepend
+        // again: an explicit override always wins.
+        #ifdef GOOSE_LIBC_CRT0
+            prepend(crt0s, GOOSE_LIBC_CRT0);
+        #endif
+        if (auto env = getenv("GOOSE_LIBC_CRT0"); env && *env) prepend(crt0s, env);
+        #ifdef GOOSE_LIBC_INCLUDE
+            prepend(includes, GOOSE_LIBC_INCLUDE);
+        #endif
+        if (auto env = getenv("GOOSE_LIBC_INCLUDE"); env && *env) prepend(includes, env);        auto first = [](const vector<string> &cands, string &out) {
+            for (auto &c : cands)
+                if (PathExists(c)) {
+                    out = c;
+                    return true;
+                }
+            return false;
+        };
+        return first(archives, archive) && first(crt0s, crt0) && first(includes, include);
+    #endif
+}
+
 string ExePath(const char *argv0);
 
 static bool FileExists(const string &path) {
@@ -805,6 +868,10 @@ R"(  --cc name|path        The C compiler: msvc, clang-cl, clang, gcc, cc or a
                         host entry points; implies --standalone.
   --header out.h        With --shared: also write the host's header, declaring
                         the export fns and goose_init/goose_exit.
+  --freestanding        On Linux x86-64 with gcc or clang: build a static
+                        non-PIE executable against libgs_c, with no libc, CRT
+                        or libgcc. It rules out --shared, --standalone, --jit,
+                        native package parts and dynamic externs.
   -v                    Print each command the build runs and what it prints.
   --dry-run             Print the commands the build would run, and run none.
 )");
@@ -1327,6 +1394,7 @@ static string ManPage() {
 
 int Main(int argc, char **argv) {
     auto exe = ExePath(argv[0]);
+    compilerpath = exe;
     // The verb forms, `goose run|build|check|fetch|format|toolchain|version|help ...`.
     // A first argument that is none of them is read as an option or a file,
     // as it always was, so `goose foo.goose` is `goose run foo.goose`.
@@ -1405,7 +1473,7 @@ int Main(int argc, char **argv) {
     auto noelide = false;
     auto stacks = false;
     auto stats = false;
-    auto forcejit = false, standalone = false, shared = false;
+    auto forcejit = false, standalone = false, shared = false, freestanding = false;
     auto json = false, refresh = false, debug = false, verbose = false, dryrun = false;
     auto jsondiag = false;
     string ccrequest;
@@ -1458,6 +1526,7 @@ int Main(int argc, char **argv) {
         else if (arg == "--jit") forcejit = true;
         else if (arg == "--standalone") standalone = true;
         else if (arg == "--shared") shared = true;
+        else if (arg == "--freestanding") freestanding = true;
         else if (arg == "--multi-test") multitest = true;
         else if (arg == "--gen-runtime-header") {
             try {
@@ -1552,6 +1621,31 @@ int Main(int argc, char **argv) {
             return 1;
         }
     }
+    if (freestanding) {
+        // The profile compiles with the host's headers replaced and links
+        // libgs_c's own crt0: Linux x86-64's syscalls are what that library
+        // and its startup code are written against.
+        #if !defined(__linux__) || !defined(__x86_64__)
+            fprintf(stderr, "the freestanding profile is only for Linux x86-64\n");
+            return 1;
+        #endif
+        if (verb != "build") {
+            fprintf(stderr, "the freestanding profile is an option of goose build\n");
+            return 1;
+        }
+        if (shared) {
+            fprintf(stderr, "the freestanding profile cannot build a shared library (--shared)\n");
+            return 1;
+        }
+        if (standalone) {
+            fprintf(stderr, "the freestanding profile always links libgs_c (--standalone)\n");
+            return 1;
+        }
+        if (forcejit) {
+            fprintf(stderr, "the freestanding profile cannot use the JIT (--jit)\n");
+            return 1;
+        }
+    }
     if (shared && verb != "build") {
         fprintf(stderr, "--shared is an option of goose build\n");
         return 1;
@@ -1580,7 +1674,8 @@ int Main(int argc, char **argv) {
             return 1;
         }
         if (shared) standalone = true;
-        buildopts = BuildOptions { debug, verbose, dryrun, standalone, shared, outname };
+        buildopts = BuildOptions { debug, verbose, dryrun, standalone, shared, freestanding,
+                                  outname };
         outname.clear();
     }
     if (files.size() > 1 && !multitest) {
@@ -1761,6 +1856,11 @@ int Main(int argc, char **argv) {
         auto stackcfg = StackConfigOf(cdefines);
         CodeGen cg(ast, runtime_ext_text, includes, norfcheck, library, shared,
                    stackcfg.maxstacks, noelide);
+        // A dynamic extern is bound with dlopen, which the freestanding
+        // profile has none of: refuse after code generation, when which
+        // libraries the program actually reaches is known.
+        if (buildopts.freestanding && !cg.DlLibs().empty())
+            throw CompileError { "freestanding cannot use dynamic externs" };
         if (stacks) cg.StackReport(msgs, stackcfg);
         // The packages whose native parts the program needs, which a JIT
         // run takes functions from and a build links: its own, when it has
@@ -1872,6 +1972,16 @@ int Main(int argc, char **argv) {
         nativepkgs.clear();
         found.clear();
         auto attempt = [&]() -> int {
+            // A freestanding build has to know its compiler before anything
+            // is written: only gcc and clang take the flag set and header
+            // layout the profile is built on.
+            if (verb == "build" && buildopts.freestanding) {
+                if (!findtc()) return 1;
+                if (tc.style != "cc" || (tc.name != "gcc" && tc.name != "clang")) {
+                    fprintf(stderr, "the freestanding profile needs gcc or clang\n");
+                    return 1;
+                }
+            }
             // The compile has a thread of its own. The program a JIT run
             // starts runs back on this one, the main thread, which a window
             // on macOS has to be made on, and whose stack the link reserves
@@ -1881,6 +1991,11 @@ int Main(int argc, char **argv) {
             if (code) return code;
             if (verb == "build") {
                 if (nocgen) return 0;
+                // The freestanding profile links libgs_c alone: a package's
+                // native part is built against the host's libc, so it cannot
+                // join it, and the build is refused before anything compiles.
+                if (buildopts.freestanding && !nativepkgs.empty())
+                    throw CompileError { "freestanding cannot link a native package" };
                 // The native parts first, so that the link can take their
                 // response files: a builtin package's from the compiler's
                 // build, the others' built now.

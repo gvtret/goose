@@ -12,12 +12,19 @@ string RuntimeVersion();
 string RuntimeObjectSource();
 string DirOf(const string &path);
 
+// In main.cpp: the freestanding library's artifacts, found through
+// GOOSE_LIBC_PATH/GOOSE_LIBC_CRT0/GOOSE_LIBC_INCLUDE, the paths this build
+// was configured with, or beside the compiler. False when any of them is
+// missing; the three outputs are then unchanged.
+bool FindGsLibc(string &archive, string &crt0, string &include);
+
 struct BuildOptions {
     bool debug = false;       // --debug: GS_DEBUG=1, debug information, no C optimization
     bool verbose = false;     // -v: print every command and what it prints
     bool dryrun = false;      // --dry-run: print the commands and run nothing
     bool standalone = false;  // --standalone: no runtime object
     bool shared = false;      // --shared: build a self-contained shared library
+    bool freestanding = false;   // --freestanding: static, no libc, libgs_c only
     string exe;               // -o: the executable/library; "" puts it beside the root source
 };
 
@@ -25,6 +32,43 @@ inline string AbsolutePath(const string &path) {
     std::error_code ec;
     auto abs = filesystem::absolute(filesystem::path(path), ec);
     return ec ? path : abs.lexically_normal().string();
+}
+
+// The directory of the C compiler's own headers (stddef.h, stdarg.h, ...),
+// which -nostdinc hides otherwise: what `<cc> -print-file-name=include`
+// names. "" when the compiler could not say, or names no such directory.
+inline string CompilerIncludeDir(const string &cc) {
+    ProcessResult r = RunProcess({ cc, "-print-file-name=include" });
+    if (!r.started || r.code != 0) return "";
+    string dir;
+    for (auto c : r.output)
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') dir += c;
+    return PathExists(dir) ? dir : "";
+}
+
+// What a freestanding runtime object was built for: the contents of
+// libgs_c.a and every header under its include directory. A change to
+// either rebuilds the object rather than reusing one built for the old
+// library. "" when the artifacts cannot be found.
+inline string FreestandingRuntimeHash() {
+    string archive, crt0, include, text, blob;
+    if (!FindGsLibc(archive, crt0, include)) return "";
+    if (!LoadFile(archive, text)) return "";
+    Append(blob, archive, "\n", text);
+    vector<string> headers;
+    std::error_code ec;
+    for (filesystem::recursive_directory_iterator it(filesystem::path(include), ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (it->is_regular_file(fec) && it->path().extension() == ".h")
+            headers.push_back(it->path().string());
+    }
+    std::sort(headers.begin(), headers.end());
+    for (auto &h : headers) {
+        if (!LoadFile(h, text)) return "";
+        Append(blob, h, "\n", text);
+    }
+    return Hex8(blob);
 }
 
 // GOOSE_HOME/build/prog/<stem>-<hash of the root's absolute path>/: where a
@@ -46,7 +90,19 @@ struct Builder {
 
     // The compile flags of both styles: optimization, or debug information
     // and none of it. Defines go into the C itself (main.cpp), never here.
+    // The freestanding profile's flags are those a program linked with
+    // libgs_c and no CRT, libc or libgcc must be compiled with.
     vector<string> CFlags() const {
+        if (opts.freestanding) {
+            vector<string> f = { "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+                                 "-U_FORTIFY_SOURCE", "-fno-pic", "-fno-pie",
+                                 "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+                                 "-fcf-protection=none", "-fno-ident", "-ftls-model=local-exec",
+                                 "-ffunction-sections", "-fdata-sections", "-ffp-contract=off" };
+            f.push_back(opts.debug ? "-O0" : "-O2");
+            if (opts.debug) f.push_back("-g");
+            return f;
+        }
         if (tc.style == "msvc") {
             vector<string> f = { "/nologo" };
             if (opts.debug) f.push_back("/Od"), f.push_back("/Zi");
@@ -58,8 +114,10 @@ struct Builder {
     }
 
     // The system libraries a program links beyond the C library, in the cc
-    // style: none on Windows, where they live in the C runtime.
+    // style: none on Windows, where they live in the C runtime, and none in
+    // the freestanding profile, which links libgs_c.a alone.
     vector<string> SystemLibs() const {
+        if (opts.freestanding) return {};
         #ifdef _WIN32
             return {};
         #else
@@ -73,6 +131,35 @@ struct Builder {
             #endif
             return libs;
         #endif
+    }
+
+    // Adds the freestanding profile's headers to `argv`: -nostdinc, the
+    // internal include directory of the selected compiler, then libgs_c's
+    // own POSIX headers. Also names the crt0 and the archive a link takes,
+    // when the caller asks for them. False, after saying why, when the
+    // library is not where FindGsLibc looks or the compiler cannot name its
+    // include directory.
+    bool FreestandingIncludes(vector<string> &argv, string *crt0 = nullptr,
+                              string *archive = nullptr) const {
+        string a, c, include;
+        if (!FindGsLibc(a, c, include)) {
+            ProgressPrint("cannot find libgs_c.a, crt0.o or the libgs_c headers; "
+                          "set GOOSE_LIBC_PATH, GOOSE_LIBC_CRT0 and GOOSE_LIBC_INCLUDE\n");
+            return false;
+        }
+        auto internal = CompilerIncludeDir(tc.cc);
+        if (internal.empty()) {
+            ProgressPrint(cat("cannot find the internal include directory of ", tc.cc, "\n"));
+            return false;
+        }
+        argv.push_back("-nostdinc");
+        argv.push_back("-isystem");
+        argv.push_back(internal);
+        argv.push_back("-isystem");
+        argv.push_back(include);
+        if (crt0) *crt0 = c;
+        if (archive) *archive = a;
+        return true;
     }
 
     // Runs `argv`, `what` being what it does ("compiling the runtime"), with
@@ -108,6 +195,7 @@ struct Builder {
                        const string &logfile, const vector<string> &extra = {}) const {
         vector<string> argv = { tc.cc };
         for (auto &f : CFlags()) argv.push_back(f);
+        if (opts.freestanding && !FreestandingIncludes(argv)) return false;
         for (auto &f : extra) argv.push_back(f);
         if (tc.style == "msvc") {
             argv.push_back("/c");
@@ -156,6 +244,25 @@ struct Builder {
               const string &exe, const string &builddir, const string &logfile) const {
         vector<string> argv = { tc.cc };
         for (auto &f : CFlags()) argv.push_back(f);
+        if (opts.freestanding) {
+            // No CRT, libc or libgcc: crt0.o starts the program at _start,
+            // libgs_c.a serves it, and --gc-sections drops what it never
+            // reaches. `-static -no-pie` make a fixed-address executable
+            // with no interpreter and no NEEDED entry.
+            string crt0, archive;
+            if (!FreestandingIncludes(argv, &crt0, &archive)) return false;
+            for (auto &f : { "-nostdlib", "-nostartfiles", "-static", "-no-pie",
+                             "-Wl,-e,_start", "-Wl,--build-id=none", "-Wl,--gc-sections" })
+                argv.push_back(f);
+            argv.push_back(src);
+            for (auto &o : objects) argv.push_back(o);
+            argv.push_back(crt0);
+            argv.push_back(archive);
+            argv.push_back("-o");
+            argv.push_back(exe);
+            for (auto &r : rsps) argv.push_back(cat("@", r));
+            return Run(argv, cat("building ", exe), logfile);
+        }
         if (tc.style == "msvc") {
             if (opts.shared) argv.push_back("/LD");
             argv.push_back(cat("/Fe:", exe));
@@ -189,8 +296,21 @@ struct Builder {
 // hash>/<toolchain id>-<config>/goose_runtime.o. "" when it could not be
 // built, after the builder said why.
 inline string RuntimeObject(const Builder &b) {
-    auto dir = cat(GooseHome(), "/build/runtime/", RuntimeVersion(), "/", b.tc.id, "-",
-                   b.opts.debug ? "debug" : "release");
+    auto config = cat(b.tc.id, "-", b.opts.debug ? "debug" : "release");
+    if (b.opts.freestanding) {
+        // The profile and the library it links make a different object: one
+        // compiled with the freestanding flags and against libgs_c's headers.
+        // The library's contents are in the key, so a rebuilt archive or an
+        // edited header is never paired with an object built for the old one.
+        auto hash = FreestandingRuntimeHash();
+        if (hash.empty()) {
+            ProgressPrint("cannot hash libgs_c.a and its headers; "
+                          "set GOOSE_LIBC_PATH, GOOSE_LIBC_CRT0 and GOOSE_LIBC_INCLUDE\n");
+            return "";
+        }
+        config += cat("-fs", hash);
+    }
+    auto dir = cat(GooseHome(), "/build/runtime/", RuntimeVersion(), "/", config);
     auto obj = cat(dir, "/goose_runtime.", b.tc.style == "msvc" ? "obj" : "o");
     if (PathExists(obj) && !b.opts.dryrun) return obj;
     auto src = cat(dir, "/goose_runtime.c");
@@ -231,6 +351,10 @@ inline string RuntimeObject(const Builder &b) {
 inline int BuildExecutable(const string &rootfile, const string &cfile, const string &builddir,
                            const Toolchain &tc, const BuildOptions &opts, FILE *msgs,
                            const vector<string> &nativersps, const string &output) {
+    if (opts.freestanding && !nativersps.empty()) {
+        fprintf(msgs, "freestanding cannot link a native package\n");
+        return 1;
+    }
     Builder b { tc, opts, msgs };
     vector<string> objects;
     if (!opts.standalone) {

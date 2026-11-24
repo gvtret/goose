@@ -7,6 +7,7 @@ object, crt0.o and libgs_c.a from the compiler build directory.
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,14 +146,97 @@ def run_fixture(name, check_elf):
     return 0
 
 
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def profile_case(goose):
+    """The --freestanding profile's flags, and every build it refuses.
+
+    Run with --dry-run so that code generation and the native-part decision
+    happen while no C compiler or linker runs: what fails is the profile's
+    rule, not a missing header or a native build.
+    """
+    with tempfile.TemporaryDirectory(prefix="gs-profile-") as tmp:
+        env = dict(os.environ)
+        env["GOOSE_HOME"] = os.path.join(tmp, "home")
+
+        def goose_run(args):
+            proc = subprocess.run([goose] + args, cwd=tmp, env=env,
+                                  capture_output=True, text=True, timeout=600)
+            return proc.returncode, proc.stdout + proc.stderr
+
+        def write(name, text):
+            path = os.path.join(tmp, name)
+            with open(path, "w") as f:
+                f.write(text)
+            return path
+
+        probe = write("probe.goose", "fn main() {}\n")
+        code, out = goose_run(["build", "--freestanding", "--dry-run", probe])
+        require(code == 0, out)
+        for frag in ("-nostdlib", "-static", "-no-pie", "_start", "crt0.o",
+                     "libgs_c.a", "-ffunction-sections", "-Wl,--gc-sections"):
+            require(frag in out, "missing %s:\n%s" % (frag, out))
+
+        for bad in (["--shared"], ["--standalone"], ["--jit"]):
+            code, out = goose_run(["build", "--freestanding", *bad, probe])
+            require(code == 1 and "freestanding" in out, out)
+
+        code, out = goose_run(["run", "--freestanding", probe])
+        require(code == 1 and "freestanding" in out, out)
+
+        # A package with a native part, reached by a call so that the
+        # program needs it linked.
+        shutil.copytree(os.path.join(HERE, "native_pkg"),
+                        os.path.join(tmp, "native_pkg"))
+        native = write("native_probe.goose",
+                       'import std;\n'
+                       'import native_pkg from "./native_pkg";\n'
+                       'fn main() {\n'
+                       '    print(native_pkg::twice(21));\n'
+                       '}\n')
+        code, out = goose_run(["build", "--freestanding", "--dry-run", native])
+        require(code == 1 and
+                "freestanding cannot link a native package" in out, out)
+
+        # A dynamic extern that the program calls, mapped by its sidecar.
+        dyn = write("dyn_probe.goose",
+                    'import std;\n'
+                    'extern "dyn" { fn f() -> i32; }\n'
+                    'fn main() {\n'
+                    '    print(f());\n'
+                    '}\n')
+        write("dyn_probe.build", 'dylibs = ["dyn=libnosuch.so"];\n')
+        code, out = goose_run(["build", "--freestanding", "--dry-run", dyn])
+        require(code == 1 and
+                "freestanding cannot use dynamic externs" in out, out)
+        print("PASS --profile: freestanding flags found, every refusal reported")
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Build and run a freestanding libgs_c fixture.")
-    parser.add_argument("--fixture", metavar="NAME", required=True,
-                        help="fixture to build and run, e.g. t_hello")
+        description="Build and run a freestanding libgs_c fixture, or check "
+                    "the compiler's --freestanding profile.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--fixture", metavar="NAME",
+                       help="fixture to build and run, e.g. t_hello")
+    group.add_argument("--profile", action="store_true",
+                       help="check the --freestanding profile through --dry-run")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
     args = parser.parse_args(argv)
+    if args.profile:
+        goose = os.path.join(BUILD, "goose")
+        if not os.path.isfile(goose):
+            return fail("missing build/goose; build the compiler first "
+                        "(cmake -B build)")
+        try:
+            return profile_case(goose)
+        except RuntimeError as e:
+            return fail(str(e))
     return run_fixture(args.fixture, args.check_elf)
 
 
