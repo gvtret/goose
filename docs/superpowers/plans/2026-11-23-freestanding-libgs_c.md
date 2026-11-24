@@ -25,6 +25,7 @@
 - Все новые файлы и комментарии в коде - на английском; документация - на русском.
 - Каждый коммит содержит только свою задачу и проходит её тесты.
 - Любая задача, добавляющая `.c`/`.S`, добавляет файл в список источников цели `libgs_c` в `src/libgs_c/CMakeLists.txt`; `internal.h` - приватный (`-I src/libgs_c`), публичные заголовки остаются в `include/`.
+- Задача, чья C-фикстура печатает проверяемый stdout, добавляет её `EXPECTED`-запись в `test/freestanding/run.py`.
 
 ## Review Focus
 
@@ -237,6 +238,7 @@ git commit -m "libc: initialize main-thread TLS and errno"
 - Create: `src/libgs_c/core/strings.c`
 - Create: `src/libgs_c/os/linux/mman.c`
 - Create: `test/freestanding/t_mem.c`
+- Modify: `test/freestanding/run.py` (EXPECTED `t_mem`: `ok mem`)
 
 **Interfaces:**
 - Consumes: syscalls, TLS не обязателен.
