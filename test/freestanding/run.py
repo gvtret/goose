@@ -54,6 +54,7 @@ EXPECTED = {
     "t_tls": "ok tls\n",
     "t_mem": "ok mem\n",
     "t_file": "ok file\n",
+    "t_stdio": "ok stdio\n",
 }
 
 _include_flags = None

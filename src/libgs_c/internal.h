@@ -19,6 +19,9 @@ void __gs_start_c(int argc, char **argv, char **envp,
 /* The auxiliary vector saved by __gs_start_c; NULL before that runs. */
 extern unsigned long *__gs_auxv;
 
+/* The current thread's TCB; valid after __gs_tls_init. */
+void *__gs_tcb_self(void);
+
 /* OS hooks the core allocator uses; the Linux layer implements them. */
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);

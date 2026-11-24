@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -34,8 +35,8 @@ void _Exit(int code) {
     _exit(code);
 }
 
-/* No stream flushing yet: stdio arrives in task 6. */
 void exit(int code) {
+    fflush(0);
     _exit(code);
 }
 
