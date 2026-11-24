@@ -6,10 +6,12 @@
 
 /*
  * A minimal pthread ABI for the freestanding library: pthread_t is the
- * pointer to the thread's control block, and the attributes carry only
- * a stack size and a detach state. There is no binary compatibility
- * with another libc: the object layouts below are libgs_c's own, and a
- * statically initialized object is all zeros.
+ * pointer to the thread's control block, and the attributes carry the
+ * requested stack size, the detach state and, once pthread_getattr_np
+ * filled them, the address and the size of a running thread's stack.
+ * There is no binary compatibility with another libc: the object
+ * layouts below are libgs_c's own, and a statically initialized object
+ * is all zeros.
  */
 
 struct gs_tcb;
@@ -19,6 +21,8 @@ typedef struct gs_tcb *pthread_t;
 typedef struct {
     size_t stacksize;
     int detachstate;
+    /* The lowest address of a live stack, 0 when none is described. */
+    void *stackaddr;
 } pthread_attr_t;
 
 #define PTHREAD_CREATE_JOINABLE 0
@@ -39,6 +43,17 @@ int pthread_attr_destroy(pthread_attr_t *attr);
 int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate);
 int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize);
 int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize);
+
+/*
+ * The bounds of the stack a running thread already uses:
+ * pthread_getattr_np copies them, with the thread's detach state, from
+ * its control block, and pthread_attr_getstack hands the address and
+ * the size back. pthread_create still takes only the requested
+ * stacksize; stackaddr there is ignored.
+ */
+int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
+int pthread_attr_getstack(const pthread_attr_t *attr, void **stackaddr,
+                          size_t *stacksize);
 
 /*
  * A mutex is one futex word with three states: 0 is unlocked, 1 is

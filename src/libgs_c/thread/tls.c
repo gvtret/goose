@@ -141,7 +141,8 @@ void *__gs_tls_init(unsigned long stack_top) {
         tcb = (struct gs_tcb *)(void *)(block + size);
         tcb->self = tcb;
         tcb->tls_block = block;
-        /* The main thread's stack bounds arrive with getrlimit (task 13). */
+        /* __gs_start_c fills stack_lo from RLIMIT_STACK right after
+         * this; the top came from crt0. */
         tcb->stack_lo = 0;
         tcb->stack_hi = stack_top;
         /* The main thread's tid, as pthread_self reports it. */

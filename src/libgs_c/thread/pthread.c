@@ -69,6 +69,7 @@ int pthread_attr_init(pthread_attr_t *attr) {
     }
     attr->stacksize = GS_DEFAULT_STACK_SIZE;
     attr->detachstate = PTHREAD_CREATE_JOINABLE;
+    attr->stackaddr = 0;
     return 0;
 }
 
@@ -78,6 +79,7 @@ int pthread_attr_destroy(pthread_attr_t *attr) {
     }
     attr->stacksize = 0;
     attr->detachstate = PTHREAD_CREATE_JOINABLE;
+    attr->stackaddr = 0;
     return 0;
 }
 

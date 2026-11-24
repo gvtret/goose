@@ -8,6 +8,9 @@ struct rlimit {
 
 #define RLIMIT_STACK 3
 
+/* The kernel reports an unlimited limit as the all-ones unsigned long. */
+#define RLIM_INFINITY (~0ul)
+
 int getrlimit(int resource, struct rlimit *limit);
 
 #endif
