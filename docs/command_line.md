@@ -203,6 +203,14 @@ The profile's limits are deliberate:
 - Float formatting is basic: `%f`, `%e` and `%g` keep at most 18 fraction
   digits, `%g` does not trim trailing zeros, and `fma` computes `x*y+z`
   without the fused rounding.
+- Math comes from the vendored musl 1.2.5 subset
+  (`src/libgs_c/math/musl`): the 40 transcendental functions the runtime
+  calls plus `scalbn`. Accuracy is held within 2 ULP of a long-double
+  reference (3 for `tanh`/`tanhf`), enforced against the recorded
+  baseline in `test/freestanding/math_ulp_baseline.txt`. The math
+  functions do not set `errno`, and the code runs musl's non-FMA
+  branches: the build is baseline-only, without `-mfma` or
+  `-march=native`.
 - A C sidecar, or any other C built into the program, must use
   `src/libgs_c/include`: the profile compiles with `-nostdinc` and those
   headers, so source that includes system headers does not build, and

@@ -1,0 +1,94 @@
+musl 1.2.5 sources vendored into libgs_c
+=========================================
+
+Source: musl 1.2.5, https://musl.libc.org
+Tarball: https://musl.libc.org/releases/musl-1.2.5.tar.gz
+Tarball sha256:
+  a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
+
+The math subset of musl (src/math and src/internal/libm.h) is vendored
+under src/libgs_c/math/musl/ to provide libgs_c's transcendental
+functions. The files carry musl's MIT license (COPYRIGHT in this
+directory); NOTICE reproduces the Sun Microsystems and Arm Limited
+copyright notices those files carry in their headers. This README is
+not copied into release packages; COPYRIGHT and NOTICE are, as
+licenses/musl/ (see scripts/package_release.py).
+
+File list
+---------
+
+71 C files from musl src/math:
+
+  acos.c acosf.c asin.c asinf.c atan.c atan2.c atan2f.c atanf.c
+  cbrt.c cbrtf.c cos.c cosf.c cosh.c coshf.c exp.c exp2.c exp2f.c
+  exp2f_data.c exp_data.c expf.c expm1.c expm1f.c hypot.c hypotf.c
+  log.c log10.c log10f.c log1p.c log1pf.c log2.c log2_data.c
+  log2f.c log2f_data.c log_data.c logf.c logf_data.c pow.c
+  pow_data.c powf.c powf_data.c scalbn.c scalbnf.c sin.c sinf.c
+  sinh.c sinhf.c tan.c tanf.c tanh.c tanhf.c __cos.c __cosdf.c
+  __expo2.c __expo2f.c __math_divzero.c __math_divzerof.c
+  __math_invalid.c __math_invalidf.c __math_oflow.c __math_oflowf.c
+  __math_uflow.c __math_uflowf.c __math_xflow.c __math_xflowf.c
+  __rem_pio2.c __rem_pio2_large.c __rem_pio2f.c __sin.c __sindf.c
+  __tan.c __tandf.c
+
+8 data headers from musl src/math:
+
+  exp2f_data.h exp_data.h log2_data.h log2f_data.h log_data.h
+  logf_data.h pow_data.h powf_data.h
+
+2 files that are not verbatim musl (see Adaptations):
+
+  features.h  a local shim, not a musl source file: defines `hidden`
+              empty under #ifndef so the musl includes resolve
+  libm.h      adapted from musl src/internal/libm.h
+
+musl files deliberately NOT vendored (our math core implements them):
+fma.c sqrt.c floor.c ceil.c round.c trunc.c fmod.c frexp.c ldexp.c
+fabs.c copysign.c.
+
+Provenance
+----------
+
+Of the 71 C files, by the copyright notice in the header:
+
+  31 carry the Sun Microsystems notice (fdlibm heritage): the
+     trigonometric and inverse trigonometric functions and their
+     kernels (__sin, __cos, __tan, __sindf, __cosdf, __tandf,
+     __rem_pio2, __rem_pio2f, __rem_pio2_large), cbrt, expm1, log1p
+     and log10;
+  18 carry the Arm Limited notice: exp, exp2, expf, log, log2, logf,
+     pow and their data files;
+  the remaining 22 carry only musl's MIT license: the hyperbolic
+     family, hypot, __expo2, __math_* and scalbn.
+
+The 8 data headers carry the Arm Limited notice. NOTICE aggregates
+every notice verbatim, with the file lists.
+
+Adaptations
+-----------
+
+Three C files differ from musl 1.2.5 by one pair of parentheses each,
+to keep the build clean under -Wparentheses (musl relies on the
+precedence of | versus -):
+
+  asin.c:78   (ix-0x3ff00000 | lx)  ->  ((ix-0x3ff00000) | lx)
+  acos.c:72   (ix-0x3ff00000 | lx)  ->  ((ix-0x3ff00000) | lx)
+  atan2.c:55  (ix-0x3ff00000 | lx)  ->  ((ix-0x3ff00000) | lx)
+
+The other 68 files are byte-identical to the tarball.
+
+libm.h is adapted from musl src/internal/libm.h:
+
+  - the long double paths are removed (libgs_c has no long double
+    API), including the ldshape union and fp_barrierl;
+  - the x86-64 little-endian layout of double and float is assumed,
+    and the endian.h and fp_arch.h includes are dropped;
+  - <features.h> is the local shim below, and `hidden` is defined
+    empty under #ifndef (the archive is static, and the internal
+    names are listed in libgs_c.sym);
+  - a #pragma GCC diagnostic block silences -Wunused-but-set-variable
+    around fp_force_eval*, which warns three times per TU at
+    -Wall -Wextra.
+
+features.h is the shim itself; it is not a musl file.

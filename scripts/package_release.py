@@ -47,7 +47,7 @@ EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 # What the samples directory holds for the test suite rather than for people.
 SAMPLES_HARNESS = {"run_samples.py", "expected"}
 
-LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|RELICENSING)", re.IGNORECASE)
+LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|RELICENSING)", re.IGNORECASE)
 
 
 def fail(msg):

@@ -1,0 +1,83 @@
+Copyright notices carried by the vendored musl 1.2.5 files
+in src/libgs_c/math/musl/
+
+Every vendored file is under musl's MIT license, stated by the
+COPYRIGHT file in this directory. The files listed below carry
+the following copyright notices in their source headers,
+reproduced verbatim from the vendored copies.
+
+================================================================
+Sun Microsystems notices
+================================================================
+
+Files (7): __cos.c, __rem_pio2_large.c, __sin.c, acos.c, asin.c, atan2.c, log10.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Files (20): __cosdf.c, __rem_pio2f.c, __sindf.c, acosf.c, asinf.c, atan.c, atan2f.c, atanf.c, cbrtf.c, cos.c, cosf.c, expm1.c, expm1f.c, log10f.c, log1p.c, log1pf.c, sin.c, sinf.c, tan.c, tanf.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Files (1): __rem_pio2.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Optimized by Bruce D. Evans.
+
+Files (2): __tan.c, __tandf.c
+
+====================================================
+Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Files (1): cbrt.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Optimized by Bruce D. Evans.
+
+================================================================
+Arm Limited notices
+================================================================
+
+Files (13): exp.c, exp2.c, exp_data.c, exp_data.h, log.c, log2.c, log2_data.c, log2_data.h, log_data.c, log_data.h, pow.c, pow_data.c, pow_data.h
+
+Copyright (c) 2018, Arm Limited.
+SPDX-License-Identifier: MIT
+
+Files (13): exp2f.c, exp2f_data.c, exp2f_data.h, expf.c, log2f.c, log2f_data.c, log2f_data.h, logf.c, logf_data.c, logf_data.h, powf.c, powf_data.c, powf_data.h
+
+Copyright (c) 2017-2018, Arm Limited.
+SPDX-License-Identifier: MIT

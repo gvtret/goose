@@ -253,7 +253,8 @@ def docs_case(package_dir):
         print("PASS --docs: documentation describes the freestanding profile")
         return 0
     package = Path(package_dir)
-    for rel in ("libgs_c/libgs_c.a", "libgs_c/crt0.o", "libgs_c/include/stdio.h"):
+    for rel in ("libgs_c/libgs_c.a", "libgs_c/crt0.o", "libgs_c/include/stdio.h",
+                "licenses/musl/COPYRIGHT", "licenses/musl/NOTICE"):
         require((package / rel).exists(), "release package lacks " + rel)
     with tempfile.TemporaryDirectory(prefix="gs-docs-") as tmp:
         probe = os.path.join(tmp, "probe.goose")

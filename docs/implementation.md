@@ -7894,3 +7894,17 @@ refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native
 package parts. `test/freestanding/run.py` builds the fixtures and
 applications; `test/freestanding/check.py` checks the artifacts, manifest,
 chroot run and stack-reserve behavior.
+
+The transcendental math is a vendored subset of musl 1.2.5:
+`src/libgs_c/math/musl` holds 71 musl source files (the 40 functions the
+runtime calls, their kernels and data tables, `scalbn`/`scalbnf`) plus an
+adapted `libm.h` and a `features.h` shim. The build compiles them with the
+library's freestanding flags and `-ffp-contract=off`, on baseline x86-64
+only: no `-mfma` and no `-march=native`, so musl's non-FMA branches are
+what gets accepted. `third_party/musl` records the source (version, URL,
+tarball sha256, file list and adaptations) and carries `COPYRIGHT`, the
+musl MIT text, and `NOTICE`, the Sun Microsystems and Arm Limited notices
+the vendored files carry; a release package ships both as
+`licenses/musl/`. The consolidated `posix_selftest` of the design's
+table 6 is still ahead: the surface is accepted per section by the
+`t_*` fixtures.

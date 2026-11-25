@@ -1,7 +1,9 @@
 # libgs_c: freestanding-библиотека для goose (дизайн)
 
 Дата: 2026-11-23, обновлено 2026-11-25.
-Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64), кроме полного `posix_selftest` и transcendental-математики; приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S4 (ARM/aarch64, macOS/Windows, bare-metal) - отдельные планы.
+Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64); transcendental-математика закрыта остатком S3
+(`docs/design/freestanding_libgs_c_s3_remainder.md`) musl-слоем `math/musl`, остаётся сводный `posix_selftest`;
+приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S4 (ARM/aarch64, macOS/Windows, bare-metal) - отдельные планы.
 
 ## 1. Зачем
 
@@ -267,10 +269,20 @@ unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
   transcendental.
 - Полный набор, который нужен `runtime_ext.h` (`sin/cos/tan/asin/
 acos/atan/atan2/exp/log/log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/
-sinh/cosh/tanh` и f32-варианты), - порт permissive-реализации
-  (fdlibm-производная) в `src/libgs_c/math`, с лицензией в
-  `licenses/`. Это исходники, которые мы поставляем как часть своей
-  библиотеки, а не системная зависимость.
+sinh/cosh/tanh` и f32-варианты), - вендоренное подмножество musl
+  1.2.5 в `src/libgs_c/math/musl/` (71 файл musl плюс адаптированный
+  `libm.h` и шим `features.h`; см.
+  `docs/design/freestanding_libgs_c_s3_remainder.md`). Это исходники,
+  которые мы поставляем как часть своей библиотеки, а не системная
+  зависимость. Провенанс зафиксирован в `third_party/musl/`
+  (COPYRIGHT - MIT-текст musl, NOTICE - уведомления Sun и Arm,
+  README - версия, sha256 и адаптации): 31 .c файл несет уведомление
+  Sun Microsystems (тригонометрия и обратные к ней, их ядра,
+  `__rem_pio2*`, `cbrt`, `expm1`, `log1p`, `log10`), 18 - уведомление
+  Arm Limited (exp/exp2, log/log2, pow и их данные), остальные 22 -
+  чистый MIT (гиперболические, `hypot`, `__expo2*`, `__math_*`,
+  `scalbn*`); 8 заголовков данных несут уведомление Arm. Релиз
+  кладёт COPYRIGHT и NOTICE в `licenses/musl/`.
 - Компиляция `-ffp-contract=off` для воспроизводимости.
 
 ### 5.9 Совместимость с runtime goose
@@ -346,7 +358,7 @@ sinh/cosh/tanh` и f32-варианты), - порт permissive-реализац
 | Выход | `exit _Exit _exit` |
 | Процесс и окружение | `getpid getppid getenv environ sysconf sched_yield getentropy getrlimit rand srand` |
 | Ошибки | `errno`, `__errno_location`, `E*` |
-| Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - после S3 |
+| Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - musl-слой `math/musl` (остаток S3) |
 
 Откладываем: сокеты, `select/poll`, `fork/exec/wait`, терминал,
 locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
@@ -363,7 +375,8 @@ locale, полную реализацию `dlopen` (в v1 только загл�
   время, сигналы, потоки, синхронизация, атрибуты стека, математика),
   так принимаются S1-S3. Каждая проверка печатает `ok <имя>` или
   `FAIL <имя>`; код выхода 1 при любом провале. Сводное приложение на
-  все вызовы таблицы 6 остаётся за S3+ (отдельный план).
+  все вызовы таблицы 6 остаётся за S3+ (план остатка S3:
+  `docs/superpowers/plans/2026-11-25-libgs_c-s3-remainder.md`).
 - `test/freestanding/t_app_io.goose` - goose-приложение: память,
   строки, файловый ввод-вывод. Собирается
   `goose build --freestanding test/freestanding/t_app_io.goose`.
@@ -439,14 +452,15 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 |---|---|---|---|
 | S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_c | C-smoke без libc, ELF-проверки, запуск в chroot | выполнено |
 | S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot | выполнено |
-| S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, CI-job, документация; остаются полный `posix_selftest` и transcendental-математика | обе программы и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено, кроме `posix_selftest` и transcendental |
+| S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, CI-job, документация; остаётся полный `posix_selftest`; transcendental-математика - отдельным планом остатка S3 | обе программы и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено, кроме `posix_selftest` |
 | S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну | не начато, отдельные планы |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка
-POSIX-поверхности v1 идёт в S3 через фикстуры и `check.py`, а
-сводный `posix_selftest` и transcendental-математика остаются
-следующему этапу.
+POSIX-поверхности v1 идёт в S3 через фикстуры и `check.py`;
+transcendental-математика закрыта остатком S3
+(`docs/design/freestanding_libgs_c_s3_remainder.md`), сводный
+`posix_selftest` остаётся следующим этапом.
 
 ## 9. Риски и меры
 
