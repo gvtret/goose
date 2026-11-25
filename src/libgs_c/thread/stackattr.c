@@ -51,3 +51,11 @@ int pthread_attr_getstack(const pthread_attr_t *attr, void **stackaddr,
     *stacksize = attr->stacksize;
     return 0;
 }
+
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate) {
+    if (!attr || !detachstate) {
+        return EINVAL;
+    }
+    *detachstate = attr->detachstate;
+    return 0;
+}

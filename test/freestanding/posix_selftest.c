@@ -645,6 +645,374 @@ static void test_signals(void) {
           (now & (1UL << (SIGUSR1 - 1))) != 0);
 }
 
+/*
+ * The threads group. A worker publishes what it saw through a global
+ * written before it exits; the join or the deferred drain that follows
+ * orders that write with the parent's read, so the hand-off values need
+ * no lock. Flags the main thread polls while a worker still runs are
+ * volatile ints.
+ */
+
+static pthread_t join_worker_self;
+static volatile int join_worker_returned;
+
+static pthread_key_t key_with_dtor;
+static int key_payload;
+static volatile int key_dtor_calls;
+static volatile const void *key_dtor_value;
+
+/* An all-zero mutex equals PTHREAD_MUTEX_INITIALIZER. */
+static pthread_mutex_t mutex_hold;    /* held by the worker until asked */
+static volatile int mutex_worker_holds;
+static volatile int mutex_release_request;
+
+static pthread_once_t once_control = PTHREAD_ONCE_INIT;
+static volatile int once_calls;
+
+static pthread_mutex_t mutex_wake;
+static pthread_cond_t cond_wake;
+static volatile int cond_worker_waiting;
+static volatile int cond_worker_woke;
+
+static pthread_mutex_t mutex_bcast;
+static pthread_cond_t cond_bcast;
+static volatile int bcast_waiters;
+static volatile int bcast_awake;
+
+static pthread_mutex_t mutex_time;
+static pthread_cond_t cond_mono;      /* initialized with CLOCK_MONOTONIC */
+
+static void *join_worker(void *arg) {
+    (void)arg;
+    join_worker_self = pthread_self();
+    pthread_exit((void *)0x5A5A);
+    /* Reached only if pthread_exit returned, which it must not. */
+    join_worker_returned = 1;
+    return 0;
+}
+
+static void bump_once(void) {
+    once_calls++;
+}
+
+static void *once_worker(void *arg) {
+    (void)arg;
+    return (void *)(long)(pthread_once(&once_control, bump_once) == 0);
+}
+
+static void key_dtor(void *value) {
+    key_dtor_value = value;
+    key_dtor_calls++;
+}
+
+static void *key_worker(void *arg) {
+    (void)arg;
+    int set = pthread_setspecific(key_with_dtor, &key_payload);
+    void *got = pthread_getspecific(key_with_dtor);
+    /* 1 tells the parent that the worker read back what it stored. */
+    pthread_exit(set == 0 && got == (void *)&key_payload ? (void *)1
+                                                         : (void *)0);
+}
+
+static void *mutex_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&mutex_hold);
+    mutex_worker_holds = 1;
+    /* Hold until the parent has probed the mutex: a fixed sleep would
+     * make the EBUSY probe a race instead of a property. */
+    while (!mutex_release_request) {
+        struct timespec tick = {0, 5000000L}; /* 5 ms */
+        nanosleep(&tick, 0);
+    }
+    pthread_mutex_unlock(&mutex_hold);
+    return 0;
+}
+
+static void *cond_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&mutex_wake);
+    cond_worker_waiting = 1;
+    pthread_cond_wait(&cond_wake, &mutex_wake);
+    cond_worker_woke = 1;
+    pthread_mutex_unlock(&mutex_wake);
+    return 0;
+}
+
+static void *bcast_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&mutex_bcast);
+    bcast_waiters++;
+    pthread_cond_wait(&cond_bcast, &mutex_bcast);
+    bcast_awake++;
+    pthread_mutex_unlock(&mutex_bcast);
+    return 0;
+}
+
+static void *sleep_worker(void *arg) {
+    (void)arg;
+    struct timespec delay = {0, 20000000L}; /* 20 ms */
+    nanosleep(&delay, 0);
+    return 0;
+}
+
+static void *detach_worker(void *arg) {
+    (void)arg;
+    /* Outlive the detach and the refused join, so both act on a running
+     * thread rather than on one that has already queued its stack. */
+    struct timespec delay = {0, 30000000L}; /* 30 ms */
+    nanosleep(&delay, 0);
+    pthread_exit(0);
+}
+
+static void *deferred_worker(void *arg) {
+    (void)arg;
+    pthread_exit(0);
+}
+
+/* Poll a flag another thread sets, up to one second; returns its value. */
+static int wait_for(volatile int *flag) {
+    for (int i = 0; i < 500 && !*flag; i++) {
+        struct timespec tick = {0, 2000000L}; /* 2 ms */
+        nanosleep(&tick, 0);
+    }
+    return *flag;
+}
+
+static void test_threads(void) {
+    /* create/join/self/exit/equal over one worker. */
+    pthread_t worker = 0;
+    pthread_t main_self = pthread_self();
+    int created = pthread_create(&worker, 0, join_worker, 0);
+    check("threads: create", created == 0);
+
+    void *retval = 0;
+    int joined = created == 0 ? pthread_join(worker, &retval) : -1;
+    check("threads: join", joined == 0);
+    check("threads: self",
+          main_self != 0 && pthread_self() == main_self &&
+          join_worker_self != 0);
+    check("threads: exit",
+          retval == (void *)0x5A5A && join_worker_returned == 0);
+    check("threads: equal",
+          pthread_equal(worker, join_worker_self) != 0 &&
+          pthread_equal(worker, main_self) == 0);
+
+    /* mutex: init, uncontended trylock, release, held lock. */
+    pthread_mutex_t mutex;
+    check("threads: mutex_init", pthread_mutex_init(&mutex, 0) == 0);
+
+    int try_free = pthread_mutex_trylock(&mutex);
+    int try_busy = pthread_mutex_trylock(&mutex);
+    check("threads: mutex_trylock", try_free == 0 && try_busy == EBUSY);
+
+    int unlocked = pthread_mutex_unlock(&mutex);
+    int reacquired = pthread_mutex_trylock(&mutex);
+    if (reacquired == 0) {
+        pthread_mutex_unlock(&mutex);
+    }
+    check("threads: mutex_unlock", unlocked == 0 && reacquired == 0);
+
+    pthread_t holder;
+    int hc = pthread_create(&holder, 0, mutex_worker, 0);
+    wait_for(&mutex_worker_holds);
+    int probe = hc == 0 ? pthread_mutex_trylock(&mutex_hold) : -1;
+    mutex_release_request = 1;
+    int locked = hc == 0 && mutex_worker_holds
+        ? pthread_mutex_lock(&mutex_hold) : -1;
+    int relocked = locked == 0 ? pthread_mutex_unlock(&mutex_hold) : -1;
+    int hjoined = hc == 0 ? pthread_join(holder, 0) : -1;
+    check("threads: mutex_lock",
+          probe == EBUSY && locked == 0 && relocked == 0 && hjoined == 0);
+
+    /* condattr and the three condvars: plain, broadcast, monotonic. */
+    pthread_condattr_t cattr;
+    check("threads: condattr_init", pthread_condattr_init(&cattr) == 0);
+
+    int monotonic = pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+    int rejected = pthread_condattr_setclock(&cattr, 0x7fffffff);
+    check("threads: condattr_setclock",
+          monotonic == 0 && rejected == EINVAL);
+
+    check("threads: cond_init",
+          pthread_cond_init(&cond_mono, &cattr) == 0 &&
+          pthread_cond_init(&cond_wake, 0) == 0 &&
+          pthread_cond_init(&cond_bcast, 0) == 0);
+
+    check("threads: condattr_destroy", pthread_condattr_destroy(&cattr) == 0);
+
+    /* timedwait: a monotonic deadline 60 ms out expires with ETIMEDOUT
+     * after the delay, and the wait returns holding the mutex. */
+    struct timespec start, stop, deadline;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    deadline = start;
+    deadline.tv_nsec += 60000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&mutex_time);
+    int timed_out = pthread_cond_timedwait(&cond_mono, &mutex_time, &deadline);
+    int time_unlock = pthread_mutex_unlock(&mutex_time);
+    clock_gettime(CLOCK_MONOTONIC, &stop);
+    long elapsed_ms = (stop.tv_sec - start.tv_sec) * 1000L +
+                      (stop.tv_nsec - start.tv_nsec) / 1000000L;
+    check("threads: cond_timedwait",
+          timed_out == ETIMEDOUT && time_unlock == 0 &&
+          elapsed_ms >= 55 && elapsed_ms < 5000);
+
+    /* wait/signal: the signalled waiter wakes and reacquires the mutex. */
+    pthread_t wake_waiter;
+    int wc = pthread_create(&wake_waiter, 0, cond_worker, 0);
+    wait_for(&cond_worker_waiting);
+    int signalled = wc == 0 ? pthread_cond_signal(&cond_wake) : -1;
+    int wjoined = wc == 0 ? pthread_join(wake_waiter, 0) : -1;
+    check("threads: cond_wait", wjoined == 0 && cond_worker_woke == 1);
+    check("threads: cond_signal", signalled == 0 && cond_worker_woke == 1);
+
+    /* broadcast: one call wakes all three sleepers. */
+    pthread_t waiters[3];
+    int created_all = 1;
+    for (int i = 0; i < 3; i++) {
+        if (pthread_create(&waiters[i], 0, bcast_worker, 0) != 0) {
+            created_all = 0;
+        }
+    }
+    for (int i = 0; i < 500 && bcast_waiters < 3; i++) {
+        struct timespec tick = {0, 2000000L};
+        nanosleep(&tick, 0);
+    }
+    int broadcast = created_all ? pthread_cond_broadcast(&cond_bcast) : -1;
+    for (int i = 0; created_all && i < 3; i++) {
+        if (pthread_join(waiters[i], 0) != 0) {
+            created_all = 0;
+        }
+    }
+    check("threads: cond_broadcast",
+          broadcast == 0 && created_all && bcast_awake == 3);
+
+    /* once: the initializer runs exactly once across the worker and the
+     * main thread, and both callers report success. */
+    pthread_t once_thread;
+    int oc = pthread_create(&once_thread, 0, once_worker, 0);
+    int once_ret = pthread_once(&once_control, bump_once);
+    void *worker_once = 0;
+    int once_joined = oc == 0 ? pthread_join(once_thread, &worker_once) : -1;
+    check("threads: once",
+          once_ret == 0 && once_joined == 0 && worker_once == (void *)1 &&
+          once_calls == 1);
+
+    /* keys: the destructor receives the value the worker stored, and the
+     * value stays in that thread, so the main thread sees NULL. */
+    int kc = pthread_key_create(&key_with_dtor, key_dtor);
+    check("threads: key_create", kc == 0 && key_with_dtor < PTHREAD_KEYS_MAX);
+
+    pthread_t key_thread;
+    int kt = kc == 0 ? pthread_create(&key_thread, 0, key_worker, 0) : -1;
+    void *key_ret = 0;
+    int kjoined = kt == 0 ? pthread_join(key_thread, &key_ret) : -1;
+    check("threads: setspecific",
+          kjoined == 0 && key_ret == (void *)1 && key_dtor_calls == 1 &&
+          key_dtor_value == (void *)&key_payload);
+    check("threads: getspecific",
+          pthread_getspecific(key_with_dtor) == NULL);
+
+    int deleted = pthread_key_delete(key_with_dtor);
+    int deleted_again = pthread_key_delete(key_with_dtor);
+    check("threads: key_delete", deleted == 0 && deleted_again == EINVAL);
+
+    /* attributes: set/get round trip, NULL pointers rejected, and
+     * getattr_np describes a live thread's stack. */
+    pthread_attr_t attr;
+    check("threads: attr_init", pthread_attr_init(&attr) == 0);
+
+    int set_detach = pthread_attr_setdetachstate(&attr,
+                                                 PTHREAD_CREATE_DETACHED);
+    int set_detach_bad = pthread_attr_setdetachstate(&attr, 42);
+    check("threads: attr_setdetachstate",
+          set_detach == 0 && set_detach_bad == EINVAL);
+
+    int detach_state = -1;
+    int get_detach = pthread_attr_getdetachstate(&attr, &detach_state);
+    int get_detach_null = pthread_attr_getdetachstate(0, &detach_state);
+    check("threads: attr_getdetachstate",
+          get_detach == 0 && detach_state == PTHREAD_CREATE_DETACHED &&
+          get_detach_null == EINVAL);
+
+    int set_size = pthread_attr_setstacksize(&attr, 65536);
+    int set_size_bad = pthread_attr_setstacksize(&attr, 4096);
+    check("threads: attr_setstacksize",
+          set_size == 0 && set_size_bad == EINVAL);
+
+    size_t attr_size = 0;
+    int get_size = pthread_attr_getstacksize(&attr, &attr_size);
+    check("threads: attr_getstacksize", get_size == 0 && attr_size == 65536);
+
+    pthread_t sleeper;
+    int sc = pthread_create(&sleeper, 0, sleep_worker, 0);
+    pthread_attr_t live;
+    int get_np = sc == 0 ? pthread_getattr_np(sleeper, &live) : -1;
+    int get_np_null = pthread_getattr_np(0, &live);
+    check("threads: attr_getattr_np",
+          get_np == 0 && get_np_null == EINVAL &&
+          live.stackaddr != NULL && live.stacksize > 0);
+
+    void *stack_addr = 0;
+    size_t stack_bytes = 0;
+    int get_stack = get_np == 0
+        ? pthread_attr_getstack(&live, &stack_addr, &stack_bytes) : -1;
+    check("threads: attr_getstack",
+          get_stack == 0 && stack_addr == live.stackaddr &&
+          stack_bytes == live.stacksize);
+    if (sc == 0) {
+        pthread_join(sleeper, 0);
+    }
+
+    /* detach: a joinable worker can be detached, and the detached thread
+     * is no longer joinable. */
+    pthread_t detach_thread;
+    size_t deferred_start = __gs_deferred_total();
+    int dt = pthread_create(&detach_thread, 0, detach_worker, 0);
+    int detached = dt == 0 ? pthread_detach(detach_thread) : -1;
+    int detach_join = dt == 0 ? pthread_join(detach_thread, 0) : -1;
+    check("threads: detach", detached == 0 && detach_join == EINVAL);
+
+    /* Three more workers are created detached through the attribute. */
+    int spawn_ok = 1;
+    for (int i = 0; i < 3; i++) {
+        pthread_t spawned;
+        if (pthread_create(&spawned, &attr, deferred_worker, 0) != 0) {
+            spawn_ok = 0;
+        }
+    }
+    check("threads: attr_destroy", pthread_attr_destroy(&attr) == 0);
+
+    /* deferred: every detached exit enqueues its stack, the cumulative
+     * total accounts for all four, and the explicit drain leaves none. */
+    size_t expected = deferred_start + 4;
+    size_t reached = __gs_deferred_total();
+    for (int i = 0; i < 1000 && reached < expected; i++) {
+        struct timespec tick = {0, 2000000L}; /* 2 ms */
+        nanosleep(&tick, 0);
+        reached = __gs_deferred_total();
+    }
+    __gs_deferred_drain();
+    size_t pending = __gs_deferred_count();
+    check("threads: deferred",
+          spawn_ok && reached >= expected && pending == 0);
+
+    /* Everything goes back to its initializer state. */
+    check("threads: mutex_destroy",
+          pthread_mutex_destroy(&mutex) == 0 &&
+          pthread_mutex_destroy(&mutex_hold) == 0 &&
+          pthread_mutex_destroy(&mutex_wake) == 0 &&
+          pthread_mutex_destroy(&mutex_bcast) == 0 &&
+          pthread_mutex_destroy(&mutex_time) == 0);
+    check("threads: cond_destroy",
+          pthread_cond_destroy(&cond_wake) == 0 &&
+          pthread_cond_destroy(&cond_bcast) == 0 &&
+          pthread_cond_destroy(&cond_mono) == 0);
+}
+
 int main(void) {
     test_memory();
     test_strings();
@@ -656,6 +1024,7 @@ int main(void) {
     test_process();
     test_syscalls();
     test_signals();
+    test_threads();
     cleanup();
     if (failures) {
         return 1;
