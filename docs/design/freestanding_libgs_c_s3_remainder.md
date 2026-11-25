@@ -106,7 +106,8 @@
 уведомления в заголовках сохраняются. Версия, URL, список файлов и
 адаптации фиксируются в `third_party/musl/README`.
 
-Состав - 71 файл:
+Состав - 71 .c файл и 8 заголовков данных (всего 81 вендоренный
+файл с адаптированным `libm.h` и шимом `features.h`):
 
 - 40 публичных функций: `sin/cos/tan/asin/acos/atan/atan2/exp/log/
 log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/sinh/cosh/tanh` и их `f`-
@@ -375,9 +376,10 @@ non-FMA ветки, и именно они принимаются. В отчёт
   selftest, `t_app_math`, компаратор ULP, baseline.
 - Лицензия: `third_party/musl/COPYRIGHT` (MIT) и
   `third_party/musl/NOTICE` с текстами Sun и Arm: они есть в
-  заголовках 49 файлов (31 Sun + 18 Arm) и иначе не попадают в
-  бинарный релиз. NOTICE собирается из всех 49 заголовков, а не
-  из подмножества. `scripts/package_release.py` расширяет `LICENSE_NAME` до
+  заголовках 57 файлов (31 Sun `.c` + 18 Arm `.c` + 8 Arm
+  заголовков данных) и иначе не попадают в бинарный релиз. NOTICE
+  собирается из всех 57 заголовков, а не из подмножества.
+  `scripts/package_release.py` расширяет `LICENSE_NAME` до
   `(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|RELICENSING)`, чтобы обе
   части уехали в `licenses/musl/`; других таких файлов в
   `third_party/` нет. `README` в релиз не копируется, и приёмка

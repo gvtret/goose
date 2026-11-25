@@ -65,6 +65,13 @@ Of the 71 C files, by the copyright notice in the header:
 The 8 data headers carry the Arm Limited notice. NOTICE aggregates
 every notice verbatim, with the file lists.
 
+Fifteen sources additionally carry FreeBSD conversion and
+optimization credits in their headers: 13 carry "Conversion to float
+by Ian Lance Taylor, Cygnus Support", 10 carry "Optimized by Bruce D.
+Evans". Those attribution lines and musl's `origin:` notes are
+covered by musl's COPYRIGHT, so NOTICE stays limited to the Sun and
+Arm notices.
+
 Adaptations
 -----------
 

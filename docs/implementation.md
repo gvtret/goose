@@ -7896,9 +7896,10 @@ applications; `test/freestanding/check.py` checks the artifacts, manifest,
 chroot run and stack-reserve behavior.
 
 The transcendental math is a vendored subset of musl 1.2.5:
-`src/libgs_c/math/musl` holds 71 musl source files (the 40 functions the
-runtime calls, their kernels and data tables, `scalbn`/`scalbnf`) plus an
-adapted `libm.h` and a `features.h` shim. The build compiles them with the
+`src/libgs_c/math/musl` holds 71 musl `.c` files and 8 data headers
+(the 40 functions the runtime calls, their kernels and data tables,
+`scalbn`/`scalbnf`) plus an adapted `libm.h` and a `features.h` shim.
+The build compiles them with the
 library's freestanding flags and `-ffp-contract=off`, on baseline x86-64
 only: no `-mfma` and no `-march=native`, so musl's non-FMA branches are
 what gets accepted. `third_party/musl` records the source (version, URL,

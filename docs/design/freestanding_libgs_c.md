@@ -90,7 +90,7 @@ src/libgs_c/
   stdio/               FILE, файловые потоки, форматтер
   os/linux/            syscalls, файлы, каталоги, время, окружение, сигналы
   thread/              TLS/TCB, pthread, синхронизация, отложенное освобождение
-  math/                ядро математики и port fdlibm-производных
+  math/                ядро математики и musl-слой трансцендентных
 ```
 
 `libgs_c` делится на два слоя: core (не знает про ОС и зовёт
@@ -265,13 +265,12 @@ unlink/rename/rmdir/fsync/fchmod/fcntl/readlink`, `O_*`,
   дробной части, а не из приведения к `long long`, поэтому верны
   для |x| >= 2^63, `inf`, `NaN` и сохраняют знак `-0`.
   `fma/fmaf` пока считаются как `x*y+z`, без слияния (слитная
-  форма - за пределами S3); fdlibm-порт нужен только для
-  transcendental.
+  форма - за пределами S3).
 - Полный набор, который нужен `runtime_ext.h` (`sin/cos/tan/asin/
 acos/atan/atan2/exp/log/log2/log10/pow/hypot/cbrt/exp2/expm1/log1p/
 sinh/cosh/tanh` и f32-варианты), - вендоренное подмножество musl
-  1.2.5 в `src/libgs_c/math/musl/` (71 файл musl плюс адаптированный
-  `libm.h` и шим `features.h`; см.
+  1.2.5 в `src/libgs_c/math/musl/` (71 .c файл musl и 8 заголовков
+  данных, плюс адаптированный `libm.h` и шим `features.h`; см.
   `docs/design/freestanding_libgs_c_s3_remainder.md`). Это исходники,
   которые мы поставляем как часть своей библиотеки, а не системная
   зависимость. Провенанс зафиксирован в `third_party/musl/`
@@ -383,6 +382,8 @@ locale, полную реализацию `dlopen` (в v1 только загл�
 - `test/freestanding/t_app_threads.goose` - goose-приложение: потоки
   языка, очереди, обмен данными. Проверяет связку компилятор +
   runtime + libgs_c и TLS worker-потоков.
+- `test/freestanding/t_app_math.goose` - goose-приложение: математика
+  runtime (`stdlib/math.goose`) на musl-слое, без системной libc.
 - `test/freestanding/check.py` - сборка всех приложений и C-фикстур,
   проверки артефактов, запуск в изоляции, сверка вывода.
 
@@ -469,7 +470,7 @@ transcendental-математика закрыта остатком S3
 | TLS/local-exec: без FS и копии PT_TLS первое обращение падает | Ранний пробный crt0 на C до всей библиотеки; проверка `arch_prctl` и TLS-переменной |
 | Сигналы: без `SA_RESTORER` возврат из обработчика ломается | Отдельный тест `raise` + возврат; сверка с hosted |
 | stdio/формат: расхождения в тексте диагностики | Сверка `snprintf`/`fprintf` с hosted байт-в-байт для целых, строк и символов; для `%f/%e/%g` - допуск, точность объявлена базовой |
-| Математика: точность | Порт fdlibm; сверка с hosted в допуске ULP на наборе значений |
+| Математика: точность | Вендоренный musl-слой; сверка с long-double эталоном и записанный baseline (`mathcheck.py`) |
 | Runtime - один TU, неразрешённые символы | `-ffunction-sections -Wl,--gc-sections`; `nm -u` как тест |
 | Runtime использует GNU-расширения (`pthread_getattr_np`) | Реализовать их в libgs_c, не менять runtime без нужды |
 | Герметичный запуск в CI | `unshare` с fallback на sudo `chroot`; job только Linux |
@@ -483,7 +484,6 @@ transcendental-математика закрыта остатком S3
 - Политика буферизации `FILE` и потокобезопасность stdio.
 - Способ поиска `PT_TLS` (через `__ehdr_start` или минимальный
   linker script) и layout TCB.
-- Конкретный набор fdlibm-функций и порядок порта.
 - Форма `--freestanding` в CLI и именование ключа кэша runtime.
 - Устройство `check.py` и способ изоляции в CI.
 - Обновление `docs/command_line.md`, `docs/implementation.md`,

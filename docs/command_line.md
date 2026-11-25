@@ -205,9 +205,11 @@ The profile's limits are deliberate:
   without the fused rounding.
 - Math comes from the vendored musl 1.2.5 subset
   (`src/libgs_c/math/musl`): the 40 transcendental functions the runtime
-  calls plus `scalbn`. Accuracy is held within 2 ULP of a long-double
-  reference (3 for `tanh`/`tanhf`), enforced against the recorded
-  baseline in `test/freestanding/math_ulp_baseline.txt`. The math
+  calls plus `scalbn`/`scalbnf`. Accuracy is held within 2 ULP of a
+  long-double reference (3 for `tanh`/`tanhf`), enforced against the
+  recorded baseline for every function whose corpus maximum is non-zero
+  (`pow`/`powf` are bit-exact) in `test/freestanding/math_ulp_baseline.txt`;
+  `scalbn`/`scalbnf` are not part of the accuracy corpus. The math
   functions do not set `errno`, and the code runs musl's non-FMA
   branches: the build is baseline-only, without `-mfma` or
   `-march=native`.
