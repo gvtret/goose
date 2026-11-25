@@ -28,8 +28,10 @@ from fractions import Fraction
 
 DBL_MIN_SUB = Fraction(1, 1 << 1074)
 DBL_MIN_NORMAL = Fraction(1, 1 << 1022)
+DBL_MAX = (2 - Fraction(1, 1 << 52)) * (1 << 1023)
 FLT_MIN_SUB = Fraction(1, 1 << 149)
 FLT_MIN_NORMAL = Fraction(1, 1 << 126)
+FLT_MAX = (2 - Fraction(1, 1 << 23)) * (1 << 127)
 
 # The documented tolerance per function; tanh is the one exception.
 LIMITS = {"tanh": Fraction(3), "tanhf": Fraction(3)}
@@ -172,6 +174,36 @@ def compare(ours, reference, width, limit):
         if ours[1] != reference[1]:
             return None, "zero sign differs"
         return Fraction(0), None
+    # Overflow: past max + half a step inf is the only correct rounding;
+    # between max and max + half a step either rounding is legitimate.
+    # Underflow: below the minimum subnormal only 0 or that subnormal
+    # (with the reference's sign) is a correct rounding.
+    maximum = FLT_MAX if width == 32 else DBL_MAX
+    minimum = FLT_MIN_SUB if width == 32 else DBL_MIN_SUB
+    magnitude = abs(reference[2])
+    if magnitude > maximum + ulp_step(maximum, width) / 2:
+        if ours[0] != "inf":
+            return None, "expected inf, got " + ours[0]
+        if ours[1] != reference[1]:
+            return None, "inf sign differs"
+        return Fraction(0), None
+    if magnitude > maximum:
+        if ours[0] == "inf":
+            if ours[1] != reference[1]:
+                return None, "inf sign differs"
+            return Fraction(0), None
+        if ours[0] != "normal" or ours[1] != reference[1] or abs(ours[2]) != maximum:
+            return None, "expected the width's maximum or inf, got " + ours[0]
+        return Fraction(0), None
+    if magnitude < minimum:
+        if ours[0] == "zero":
+            if ours[1] != reference[1]:
+                return None, "zero sign differs"
+            return Fraction(0), None
+        if ours[0] == "subnormal" and ours[1] == reference[1] \
+                and abs(ours[2]) == minimum:
+            return Fraction(0), None
+        return None, "expected 0 or the minimum subnormal, got " + ours[0]
     if ours[0] in ("inf", "nan"):
         return None, "expected a finite value, got " + ours[0]
     if ours[1] != reference[1]:

@@ -35,7 +35,18 @@
     X(nine_pi_div_4, 7.06858347057703478654) \
     X(below_one, 0x1.fffffffffffffp-1) \
     X(above_one, 0x1.0000000000001p+0) \
-    X(below_neg_one, -0x1.0000000000001p+0)
+    X(below_neg_one, -0x1.0000000000001p+0) \
+    X(two, 2.0) \
+    X(ten, 10.0) \
+    X(sqrt2, 1.41421356237309504880) \
+    X(ln2, 0.69314718055994530942) \
+    X(e, 2.71828182845904523536) \
+    X(tiny, 1e-8) \
+    X(exp_overflow, 710.0) \
+    X(exp_underflow, -745.0) \
+    X(exp_underflow_zero, -746.0) \
+    X(exp2_underflow, -1074.0) \
+    X(pow2_ten, 1024.0)
 
 #define GS_MATH_FLOAT_CASES(X) \
     X(zero, 0.0f) \
@@ -58,7 +69,19 @@
     X(nine_pi_div_4, 7.06858347057703478654f) \
     X(below_one, 0x1.fffffep-1f) \
     X(above_one, 0x1.000002p+0f) \
-    X(below_neg_one, -0x1.000002p+0f)
+    X(below_neg_one, -0x1.000002p+0f) \
+    X(two, 2.0f) \
+    X(ten, 10.0f) \
+    X(sqrt2, 1.41421356237309504880f) \
+    X(ln2, 0.69314718055994530942f) \
+    X(e, 2.71828182845904523536f) \
+    X(tiny, 1e-8f) \
+    X(exp_overflow, 89.0f) \
+    X(exp_underflow, -104.0f) \
+    X(exp_underflow_zero, -105.0f) \
+    X(exp2_overflow, 128.0f) \
+    X(exp2_underflow, -149.0f) \
+    X(pow2_ten, 1024.0f)
 
 /* Two-argument cases for atan2 and atan2f: X(case_name, y, x).  The
  * harness keys a result by (function, case name), so the binary cases

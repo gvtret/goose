@@ -160,6 +160,104 @@ static void run_atan2f(void) {
     GS_MATH_BINARY_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_exp(void) {
+#define CASE(case_name, argument) \
+    print_reference("exp", #case_name, expl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_expf(void) {
+#define CASE(case_name, argument) \
+    print_reference("expf", #case_name, expl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_exp2(void) {
+#define CASE(case_name, argument) \
+    print_reference("exp2", #case_name, exp2l((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_exp2f(void) {
+#define CASE(case_name, argument) \
+    print_reference("exp2f", #case_name, exp2l((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_expm1(void) {
+#define CASE(case_name, argument) \
+    print_reference("expm1", #case_name, expm1l((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_expm1f(void) {
+#define CASE(case_name, argument) \
+    print_reference("expm1f", #case_name, expm1l((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log(void) {
+#define CASE(case_name, argument) \
+    print_reference("log", #case_name, logl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_logf(void) {
+#define CASE(case_name, argument) \
+    print_reference("logf", #case_name, logl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log2(void) {
+#define CASE(case_name, argument) \
+    print_reference("log2", #case_name, log2l((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log2f(void) {
+#define CASE(case_name, argument) \
+    print_reference("log2f", #case_name, log2l((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log10(void) {
+#define CASE(case_name, argument) \
+    print_reference("log10", #case_name, log10l((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log10f(void) {
+#define CASE(case_name, argument) \
+    print_reference("log10f", #case_name, log10l((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log1p(void) {
+#define CASE(case_name, argument) \
+    print_reference("log1p", #case_name, log1pl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log1pf(void) {
+#define CASE(case_name, argument) \
+    print_reference("log1pf", #case_name, log1pl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #else
 static void run_sin(void) {
 #define CASE(case_name, argument) \
@@ -258,6 +356,104 @@ static void run_atan2f(void) {
     GS_MATH_BINARY_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_exp(void) {
+#define CASE(case_name, argument) \
+    print_double("exp", #case_name, exp((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_expf(void) {
+#define CASE(case_name, argument) \
+    print_float("expf", #case_name, expf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_exp2(void) {
+#define CASE(case_name, argument) \
+    print_double("exp2", #case_name, exp2((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_exp2f(void) {
+#define CASE(case_name, argument) \
+    print_float("exp2f", #case_name, exp2f((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_expm1(void) {
+#define CASE(case_name, argument) \
+    print_double("expm1", #case_name, expm1((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_expm1f(void) {
+#define CASE(case_name, argument) \
+    print_float("expm1f", #case_name, expm1f((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log(void) {
+#define CASE(case_name, argument) \
+    print_double("log", #case_name, log((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_logf(void) {
+#define CASE(case_name, argument) \
+    print_float("logf", #case_name, logf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log2(void) {
+#define CASE(case_name, argument) \
+    print_double("log2", #case_name, log2((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log2f(void) {
+#define CASE(case_name, argument) \
+    print_float("log2f", #case_name, log2f((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log10(void) {
+#define CASE(case_name, argument) \
+    print_double("log10", #case_name, log10((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log10f(void) {
+#define CASE(case_name, argument) \
+    print_float("log10f", #case_name, log10f((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_log1p(void) {
+#define CASE(case_name, argument) \
+    print_double("log1p", #case_name, log1p((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_log1pf(void) {
+#define CASE(case_name, argument) \
+    print_float("log1pf", #case_name, log1pf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #endif
 
 int main(void) {
@@ -275,6 +471,20 @@ int main(void) {
     run_atanf();
     run_atan2();
     run_atan2f();
+    run_exp();
+    run_expf();
+    run_exp2();
+    run_exp2f();
+    run_expm1();
+    run_expm1f();
+    run_log();
+    run_logf();
+    run_log2();
+    run_log2f();
+    run_log10();
+    run_log10f();
+    run_log1p();
+    run_log1pf();
     fflush(stdout);
     return 0;
 }
