@@ -161,11 +161,11 @@ git commit -m "libc: vendor musl math scaffolding and sin"
 
 - [ ] **Step 1: Расширить падающий тест**
 
-Добавить случаи `cos`, `tan`, `asin` (`±1`, значения у границы), `acos`, `atan`, `atan2(0,0)`, `atan2(±inf,±inf)`, большие аргументы. Запустить `run.py --math-accuracy`; Expected: FAIL `undefined reference to 'cos'`.
+Добавить случаи `cos`, `tan`, `asin` (`±1`, значения у границы), `acos`, `atan`, `atan2(0,0)`, `atan2(±inf,±inf)`, большие аргументы и швы сокращения (`3π/4`, `5π/4`, `7π/4`, `9π/4`). Для `atan2` добавить в `math_cases.h` таблицу двухаргументных случаев и поддержку в `t_mathaccel.c`/`mathcheck.py`. Запустить `run.py --math-accuracy`; Expected: FAIL `undefined reference to 'cos'`.
 
 - [ ] **Step 2: Копировать файлы и добавить в CMake**
 
-Скопировать 16 файлов из `/tmp/musl-1.2.5/src/math`, перечислить в `CMakeLists.txt`.
+Скопировать 14 файлов из `/tmp/musl-1.2.5/src/math` (12 функций и `__tan`/`__tandf`), перечислить в `CMakeLists.txt`.
 
 - [ ] **Step 3: Собрать и проверить**
 
