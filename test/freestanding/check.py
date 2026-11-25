@@ -31,6 +31,12 @@ APP_OUTPUT = {
     "t_app_threads": "ok app-threads\n",
     "t_app_math": "ok app-math\n",
 }
+# Fixtures proving libc semantics, run in chroot like the apps.
+# Task 9 adds posix_selftest here.
+SELFTEST = ["t_forexit"]
+SELFTEST_OUTPUT = {
+    "t_forexit": "",
+}
 
 
 def fail(message):
@@ -201,6 +207,22 @@ def fixtures_check():
                 % (fixture, proc.stdout, proc.stderr))
 
 
+def selftest_check(tmp):
+    """Build the SELFTEST fixtures via run.py --exe and run them in chroot.
+
+    The byte-exact check_chroot comparison covers both requirements: the
+    expected stdout (empty for t_forexit) and exit code 0.
+    """
+    for name in SELFTEST:
+        exe = os.path.join(tmp, name)
+        proc = run([sys.executable, RUN, "--fixture", name, "--exe", exe],
+                   timeout=300)
+        require(proc.returncode == 0, "%s failed:\n%s%s"
+                % (name, proc.stdout, proc.stderr))
+        check_chroot(exe, SELFTEST_OUTPUT[name], tmp)
+        print("PASS %s (chroot)" % name)
+
+
 def stack_reserve_check(goose, tmp):
     src = os.path.join(HERE, "t_stack_reserve.goose")
     default = build_app(goose, tmp, "t_stack_reserve")
@@ -251,6 +273,7 @@ def main(argv):
                 print("PASS " + stem)
             stack_reserve_check(goose, tmp)
             print("PASS stack reserve")
+            selftest_check(tmp)
         print("PASS freestanding acceptance")
         return 0
     except RuntimeError as e:

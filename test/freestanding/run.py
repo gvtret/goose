@@ -64,6 +64,7 @@ EXPECTED = {
     "t_sync": "ok sync\n",
     "t_stackattr": "ok stackattr\n",
     "t_math": "ok math\n",
+    "t_forexit": "",
 }
 
 GOOSE_EXPECTED = {
@@ -135,34 +136,56 @@ def elf_check(exe):
     return None
 
 
-def run_fixture(name, check_elf):
+def run_and_check(exe, cwd, name):
+    """Run a built fixture and enforce exit 0 and EXPECTED[name]."""
+    proc = subprocess.run([exe], cwd=cwd, capture_output=True,
+                          text=True, timeout=60)
+    if proc.returncode != 0:
+        return fail("%s exited %d: stdout=%r stderr=%r"
+                    % (name, proc.returncode, proc.stdout, proc.stderr))
+    expected = EXPECTED.get(name)
+    if expected is not None and proc.stdout != expected:
+        return fail("%s: stdout %r != %r"
+                    % (name, proc.stdout, expected))
+    if expected:
+        print("PASS %s: %s" % (name, expected.strip()))
+    else:
+        print("PASS %s: exit 0" % name)
+    return 0
+
+
+def run_fixture(name, check_elf, exe=None):
     src = os.path.join(HERE, name + ".c")
     if not os.path.exists(src):
         return fail("no such fixture: " + src)
-    with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
-        exe = os.path.join(tmp, name)
-        error = build(exe, name)
+    if exe:
+        # Export mode: build to the exact path OUT and keep both the
+        # binary and the build directory, so check.py can run the
+        # binary in a chroot afterwards.
+        target = os.path.abspath(exe)
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        error = build(target, name)
         if error:
             return fail(error)
         if check_elf:
-            error = elf_check(exe)
+            error = elf_check(target)
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
-        proc = subprocess.run([exe], cwd=tmp, capture_output=True,
-                              text=True, timeout=60)
-        if proc.returncode != 0:
-            return fail("%s exited %d: stdout=%r stderr=%r"
-                        % (name, proc.returncode, proc.stdout, proc.stderr))
-        expected = EXPECTED.get(name)
-        if expected is not None and proc.stdout != expected:
-            return fail("%s: stdout %r != %r"
-                        % (name, proc.stdout, expected))
-        if expected is not None:
-            print("PASS %s: %s" % (name, expected.strip()))
-        else:
-            print("PASS %s: exit 0" % name)
-    return 0
+        return run_and_check(target, parent or ".", name)
+    with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
+        exe_path = os.path.join(tmp, name)
+        error = build(exe_path, name)
+        if error:
+            return fail(error)
+        if check_elf:
+            error = elf_check(exe_path)
+            if error:
+                return fail(error)
+            print("ELF: no INTERP, no NEEDED")
+        return run_and_check(exe_path, tmp, name)
 
 
 def require(condition, message):
@@ -421,6 +444,9 @@ def main(argv):
                         help="output directory for --math-accuracy")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
+    parser.add_argument("--exe", metavar="OUT",
+                        help="with --fixture: build the binary to this exact "
+                             "path and keep it (for check.py's chroot run)")
     args = parser.parse_args(argv)
     if not (args.fixture or args.profile or args.compile_runtime or
             args.docs or args.math_accuracy or args.goose_apps):
@@ -430,6 +456,8 @@ def main(argv):
         parser.error("--math-accuracy requires --out")
     if args.out and not args.math_accuracy:
         parser.error("--out is only used with --math-accuracy")
+    if args.exe and not args.fixture:
+        parser.error("--exe is only used with --fixture")
     if args.docs:
         try:
             return docs_case(args.package)
@@ -453,7 +481,7 @@ def main(argv):
             return goose_apps_case(goose, args.fixture)
         except RuntimeError as e:
             return fail(str(e))
-    return run_fixture(args.fixture, args.check_elf)
+    return run_fixture(args.fixture, args.check_elf, args.exe)
 
 
 if __name__ == "__main__":
