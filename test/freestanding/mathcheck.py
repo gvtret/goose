@@ -11,11 +11,13 @@ The metric and the thresholds follow
 docs/design/freestanding_libgs_c_s3_remainder.md: the step is
 2^(floor(log2|ref|) - 52), clamped below at 2^-1074 (-23 / 2^-149 for
 float), and the error is |ours - ref| / step with ref taken as the exact
-rational value hi + lo.  --record writes the per-function maxima of the
-freestanding results into the baseline; --check enforces measured <=
-baseline, requires a baseline entry for every measured function, keeps the
-glibc signal within 4 ULP, and compares class and sign for inf, NaN and
-zeros instead of bits.
+rational value hi + lo.  Cases are keyed by (function, case name) only;
+the binary atan2/atan2f cases therefore need no extra plumbing here, and
+the long double oracle is the matching <function>l.  --record writes the
+per-function maxima of the freestanding results into the baseline; --check
+enforces measured <= baseline, requires a baseline entry for every
+measured function, keeps the glibc signal within 4 ULP, and compares class
+and sign for inf, NaN and zeros instead of bits.
 """
 
 import argparse

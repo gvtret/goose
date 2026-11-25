@@ -1,5 +1,6 @@
 # libgs_c math accuracy baseline: maximum ULP distance from the long double
-# reference (sinl), measured by mathcheck.py --record.
+# reference (the matching <function>l, atan2l for atan2), measured by
+# mathcheck.py --record.
 # Compiler: gcc (Ubuntu 15.2.0-4ubuntu4) 15.2.0
 # Library build: Release (-O3 -DNDEBUG) with
 #   -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE
@@ -9,5 +10,17 @@
 # No -mfma and no -march=native: the baseline x86-64 non-FMA branches.
 # Format: <function> <max ULP>, rounded up to 0.01.
 # Recorded: 2026-11-25
-sin 0.44
+sin 0.48
 sinf 0.49
+acos 0.49
+acosf 0.64
+asin 0.49
+asinf 0.37
+atan 0.59
+atan2 0.47
+atan2f 0.64
+atanf 0.64
+cos 0.47
+cosf 0.50
+tan 0.34
+tanf 0.67

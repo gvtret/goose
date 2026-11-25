@@ -16,6 +16,9 @@
  *   <function> <case> <hex64>              double result
  *   <function> <case> <hex32>              float result
  *   <function> <case> <hi_hex64> <lo_hex64> long double reference
+ *
+ * atan2 and atan2f take two arguments; their cases come from the binary
+ * tables and print in the same shape, keyed by (function, case) alone.
  */
 
 #include <math.h>
@@ -71,6 +74,92 @@ static void run_sinf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_cos(void) {
+#define CASE(case_name, argument) \
+    print_reference("cos", #case_name, cosl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_cosf(void) {
+#define CASE(case_name, argument) \
+    print_reference("cosf", #case_name, cosl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_tan(void) {
+#define CASE(case_name, argument) \
+    print_reference("tan", #case_name, tanl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanf(void) {
+#define CASE(case_name, argument) \
+    print_reference("tanf", #case_name, tanl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_asin(void) {
+#define CASE(case_name, argument) \
+    print_reference("asin", #case_name, asinl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_asinf(void) {
+#define CASE(case_name, argument) \
+    print_reference("asinf", #case_name, asinl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_acos(void) {
+#define CASE(case_name, argument) \
+    print_reference("acos", #case_name, acosl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_acosf(void) {
+#define CASE(case_name, argument) \
+    print_reference("acosf", #case_name, acosl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan(void) {
+#define CASE(case_name, argument) \
+    print_reference("atan", #case_name, atanl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_atanf(void) {
+#define CASE(case_name, argument) \
+    print_reference("atanf", #case_name, atanl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan2(void) {
+#define CASE(case_name, y, x) \
+    print_reference("atan2", #case_name, \
+                    atan2l((long double)(y), (long double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan2f(void) {
+#define CASE(case_name, y, x) \
+    print_reference("atan2f", #case_name, \
+                    atan2l((long double)(float)(y), (long double)(float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
 #else
 static void run_sin(void) {
 #define CASE(case_name, argument) \
@@ -85,11 +174,107 @@ static void run_sinf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_cos(void) {
+#define CASE(case_name, argument) \
+    print_double("cos", #case_name, cos((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_cosf(void) {
+#define CASE(case_name, argument) \
+    print_float("cosf", #case_name, cosf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_tan(void) {
+#define CASE(case_name, argument) \
+    print_double("tan", #case_name, tan((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanf(void) {
+#define CASE(case_name, argument) \
+    print_float("tanf", #case_name, tanf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_asin(void) {
+#define CASE(case_name, argument) \
+    print_double("asin", #case_name, asin((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_asinf(void) {
+#define CASE(case_name, argument) \
+    print_float("asinf", #case_name, asinf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_acos(void) {
+#define CASE(case_name, argument) \
+    print_double("acos", #case_name, acos((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_acosf(void) {
+#define CASE(case_name, argument) \
+    print_float("acosf", #case_name, acosf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan(void) {
+#define CASE(case_name, argument) \
+    print_double("atan", #case_name, atan((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_atanf(void) {
+#define CASE(case_name, argument) \
+    print_float("atanf", #case_name, atanf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan2(void) {
+#define CASE(case_name, y, x) \
+    print_double("atan2", #case_name, atan2((double)(y), (double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_atan2f(void) {
+#define CASE(case_name, y, x) \
+    print_float("atan2f", #case_name, atan2f((float)(y), (float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
 #endif
 
 int main(void) {
     run_sin();
     run_sinf();
+    run_cos();
+    run_cosf();
+    run_tan();
+    run_tanf();
+    run_asin();
+    run_asinf();
+    run_acos();
+    run_acosf();
+    run_atan();
+    run_atanf();
+    run_atan2();
+    run_atan2f();
     fflush(stdout);
     return 0;
 }

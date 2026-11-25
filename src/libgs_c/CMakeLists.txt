@@ -76,10 +76,24 @@ add_library(libgs_c STATIC
     math/musl/__rem_pio2f.c
     math/musl/__sin.c
     math/musl/__sindf.c
+    math/musl/__tan.c
+    math/musl/__tandf.c
+    math/musl/acos.c
+    math/musl/acosf.c
+    math/musl/asin.c
+    math/musl/asinf.c
+    math/musl/atan.c
+    math/musl/atan2.c
+    math/musl/atan2f.c
+    math/musl/atanf.c
+    math/musl/cos.c
+    math/musl/cosf.c
     math/musl/scalbn.c
     math/musl/scalbnf.c
     math/musl/sin.c
     math/musl/sinf.c
+    math/musl/tan.c
+    math/musl/tanf.c
     os/linux/dir.c
     os/linux/dlfcn.c
     os/linux/env.c

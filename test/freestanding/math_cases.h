@@ -28,7 +28,14 @@
     X(neg_huge, -1e300) \
     X(inf, INFINITY) \
     X(nan, NAN) \
-    X(subnormal, 0x1p-1074)
+    X(subnormal, 0x1p-1074) \
+    X(three_pi_div_4, 2.35619449019234492885) \
+    X(five_pi_div_4, 3.92699081698724154808) \
+    X(seven_pi_div_4, 5.49778714378213816731) \
+    X(nine_pi_div_4, 7.06858347057703478654) \
+    X(below_one, 0x1.fffffffffffffp-1) \
+    X(above_one, 0x1.0000000000001p+0) \
+    X(below_neg_one, -0x1.0000000000001p+0)
 
 #define GS_MATH_FLOAT_CASES(X) \
     X(zero, 0.0f) \
@@ -44,6 +51,75 @@
     X(neg_huge, -1e38f) \
     X(inf, INFINITY) \
     X(nan, NAN) \
-    X(subnormal, 0x1p-149f)
+    X(subnormal, 0x1p-149f) \
+    X(three_pi_div_4, 2.35619449019234492885f) \
+    X(five_pi_div_4, 3.92699081698724154808f) \
+    X(seven_pi_div_4, 5.49778714378213816731f) \
+    X(nine_pi_div_4, 7.06858347057703478654f) \
+    X(below_one, 0x1.fffffep-1f) \
+    X(above_one, 0x1.000002p+0f) \
+    X(below_neg_one, -0x1.000002p+0f)
+
+/* Two-argument cases for atan2 and atan2f: X(case_name, y, x).  The
+ * harness keys a result by (function, case name), so the binary cases
+ * share the corpus with the unary ones without further plumbing.  The
+ * arguments are exactly representable in long double, which the oracle
+ * needs; INFINITY and NAN classify by kind. */
+
+#define GS_MATH_BINARY_DOUBLE_CASES(X) \
+    X(zero_zero, 0.0, 0.0) \
+    X(neg_zero_zero, -0.0, 0.0) \
+    X(zero_neg_zero, 0.0, -0.0) \
+    X(neg_zero_neg_zero, -0.0, -0.0) \
+    X(one_zero, 1.0, 0.0) \
+    X(neg_one_zero, -1.0, 0.0) \
+    X(zero_one, 0.0, 1.0) \
+    X(zero_neg_one, 0.0, -1.0) \
+    X(neg_zero_neg_one, -0.0, -1.0) \
+    X(inf_one, INFINITY, 1.0) \
+    X(neg_inf_one, -INFINITY, 1.0) \
+    X(one_inf, 1.0, INFINITY) \
+    X(one_neg_inf, 1.0, -INFINITY) \
+    X(inf_inf, INFINITY, INFINITY) \
+    X(neg_inf_inf, -INFINITY, INFINITY) \
+    X(inf_neg_inf, INFINITY, -INFINITY) \
+    X(neg_inf_neg_inf, -INFINITY, -INFINITY) \
+    X(big_big, 1e300, 1e300) \
+    X(big_neg_big, 1e300, -1e300) \
+    X(big_one, 1e300, 1.0) \
+    X(one_big, 1.0, 1e300) \
+    X(subnormal_one, 0x1p-1074, 1.0) \
+    X(neg_subnormal_one, -0x1p-1074, 1.0) \
+    X(subnormal_neg_one, 0x1p-1074, -1.0) \
+    X(nan_one, NAN, 1.0) \
+    X(one_nan, 1.0, NAN)
+
+#define GS_MATH_BINARY_FLOAT_CASES(X) \
+    X(zero_zero, 0.0f, 0.0f) \
+    X(neg_zero_zero, -0.0f, 0.0f) \
+    X(zero_neg_zero, 0.0f, -0.0f) \
+    X(neg_zero_neg_zero, -0.0f, -0.0f) \
+    X(one_zero, 1.0f, 0.0f) \
+    X(neg_one_zero, -1.0f, 0.0f) \
+    X(zero_one, 0.0f, 1.0f) \
+    X(zero_neg_one, 0.0f, -1.0f) \
+    X(neg_zero_neg_one, -0.0f, -1.0f) \
+    X(inf_one, INFINITY, 1.0f) \
+    X(neg_inf_one, -INFINITY, 1.0f) \
+    X(one_inf, 1.0f, INFINITY) \
+    X(one_neg_inf, 1.0f, -INFINITY) \
+    X(inf_inf, INFINITY, INFINITY) \
+    X(neg_inf_inf, -INFINITY, INFINITY) \
+    X(inf_neg_inf, INFINITY, -INFINITY) \
+    X(neg_inf_neg_inf, -INFINITY, -INFINITY) \
+    X(big_big, 1e38f, 1e38f) \
+    X(big_neg_big, 1e38f, -1e38f) \
+    X(big_one, 1e38f, 1.0f) \
+    X(one_big, 1.0f, 1e38f) \
+    X(subnormal_one, 0x1p-149f, 1.0f) \
+    X(neg_subnormal_one, -0x1p-149f, 1.0f) \
+    X(subnormal_neg_one, 0x1p-149f, -1.0f) \
+    X(nan_one, NAN, 1.0f) \
+    X(one_nan, 1.0f, NAN)
 
 #endif

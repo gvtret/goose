@@ -4,8 +4,9 @@
 /* Adapted from musl 1.2.5 src/internal/libm.h for libgs_c: the long double
  * paths are removed (libgs_c has no long double API), the x86-64
  * little-endian layout of double and float is assumed, <features.h> is the
- * local shim that defines hidden, and the prototypes are limited to the
- * kernels and helpers this library vendors. */
+ * local shim that defines hidden, and the prototypes cover the kernels and
+ * helpers vendored so far plus the __expo2 helpers the hyperbolic family
+ * will need. */
 
 #include <features.h>
 #include <float.h>
