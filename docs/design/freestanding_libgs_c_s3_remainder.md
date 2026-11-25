@@ -31,7 +31,9 @@
   (кроме математики, у которой свои фикстуры), печатает
   `ok <группа>: <символ>` и возвращает 1 при любом провале.
 - `check.py` и CI-job `freestanding` запускают selftest, математику и
-  новое goose-приложение; hosted-набор остаётся зелёным.
+  новое goose-приложение; hosted-набор не получает новых провалов
+  (известный pre-existing `FAIL format` не считается регрессией
+  этого этапа и исправляется отдельной веткой).
 
 ### Не-цели
 
@@ -391,7 +393,7 @@ non-FMA ветки, и именно они принимаются. В отчёт
 | Таблица 6 покрыта | `posix_selftest` в chroot печатает `ok` на каждый символ `POSIX_SYMBOLS` и `ok posix selftest`, код 0 |
 | `_Exit` | `t_forexit` с буферизованным выводом даёт пустой stdout и код 0 |
 | Лицензия | `third_party/musl/COPYRIGHT` и `NOTICE` есть; расширенный `LICENSE_NAME` кладёт их в `licenses/musl/` |
-| Регрессии | `check.py` (включая `--profile` и `--compile-runtime`), hosted `test/run_tests.py` зелёные; `--docs --package` - pre-merge/релиз |
+| Регрессии | `check.py` (включая `--profile` и `--compile-runtime`), hosted `test/run_tests.py` без новых провалов; известный pre-existing `FAIL format` - waiver до мержа `format-deep-blocks`; `--docs --package` - pre-merge/релиз |
 
 ## 6. Риски и меры
 
