@@ -17,8 +17,9 @@
  *   <function> <case> <hex32>              float result
  *   <function> <case> <hi_hex64> <lo_hex64> long double reference
  *
- * atan2 and atan2f take two arguments; their cases come from the binary
- * tables and print in the same shape, keyed by (function, case) alone.
+ * atan2, pow and hypot (and their f variants) take two arguments; their
+ * cases come from the binary tables and print in the same shape, keyed
+ * by (function, case) alone.
  */
 
 #include <math.h>
@@ -258,6 +259,53 @@ static void run_log1pf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_pow(void) {
+#define CASE(case_name, y, x) \
+    print_reference("pow", #case_name, \
+                    powl((long double)(y), (long double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_powf(void) {
+#define CASE(case_name, y, x) \
+    print_reference("powf", #case_name, \
+                    powl((long double)(float)(y), (long double)(float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_hypot(void) {
+#define CASE(case_name, y, x) \
+    print_reference("hypot", #case_name, \
+                    hypotl((long double)(y), (long double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_hypotf(void) {
+#define CASE(case_name, y, x) \
+    print_reference("hypotf", #case_name, \
+                    hypotl((long double)(float)(y), (long double)(float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_cbrt(void) {
+#define CASE(case_name, argument) \
+    print_reference("cbrt", #case_name, cbrtl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_cbrtf(void) {
+#define CASE(case_name, argument) \
+    print_reference("cbrtf", #case_name, \
+                    cbrtl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #else
 static void run_sin(void) {
 #define CASE(case_name, argument) \
@@ -454,6 +502,48 @@ static void run_log1pf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_pow(void) {
+#define CASE(case_name, y, x) \
+    print_double("pow", #case_name, pow((double)(y), (double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_powf(void) {
+#define CASE(case_name, y, x) \
+    print_float("powf", #case_name, powf((float)(y), (float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_hypot(void) {
+#define CASE(case_name, y, x) \
+    print_double("hypot", #case_name, hypot((double)(y), (double)(x)));
+    GS_MATH_BINARY_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_hypotf(void) {
+#define CASE(case_name, y, x) \
+    print_float("hypotf", #case_name, hypotf((float)(y), (float)(x)));
+    GS_MATH_BINARY_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_cbrt(void) {
+#define CASE(case_name, argument) \
+    print_double("cbrt", #case_name, cbrt((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_cbrtf(void) {
+#define CASE(case_name, argument) \
+    print_float("cbrtf", #case_name, cbrtf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #endif
 
 int main(void) {
@@ -485,6 +575,12 @@ int main(void) {
     run_log10f();
     run_log1p();
     run_log1pf();
+    run_pow();
+    run_powf();
+    run_hypot();
+    run_hypotf();
+    run_cbrt();
+    run_cbrtf();
     fflush(stdout);
     return 0;
 }

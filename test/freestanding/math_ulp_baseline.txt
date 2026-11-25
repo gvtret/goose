@@ -17,7 +17,7 @@ acosf 0.64
 asin 0.49
 asinf 0.37
 atan 0.59
-atan2 0.47
+atan2 0.61
 atan2f 0.64
 atanf 0.64
 cos 0.50
@@ -38,3 +38,7 @@ log1pf 0.61
 log2 0.46
 log2f 0.53
 logf 0.50
+cbrt 0.49
+cbrtf 0.49
+hypot 0.39
+hypotf 0.37

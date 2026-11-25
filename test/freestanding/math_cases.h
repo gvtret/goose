@@ -46,7 +46,8 @@
     X(exp_underflow, -745.0) \
     X(exp_underflow_zero, -746.0) \
     X(exp2_underflow, -1074.0) \
-    X(pow2_ten, 1024.0)
+    X(pow2_ten, 1024.0) \
+    X(neg_eight, -8.0)
 
 #define GS_MATH_FLOAT_CASES(X) \
     X(zero, 0.0f) \
@@ -81,13 +82,15 @@
     X(exp_underflow_zero, -105.0f) \
     X(exp2_overflow, 128.0f) \
     X(exp2_underflow, -149.0f) \
-    X(pow2_ten, 1024.0f)
+    X(pow2_ten, 1024.0f) \
+    X(neg_eight, -8.0f)
 
-/* Two-argument cases for atan2 and atan2f: X(case_name, y, x).  The
- * harness keys a result by (function, case name), so the binary cases
- * share the corpus with the unary ones without further plumbing.  The
- * arguments are exactly representable in long double, which the oracle
- * needs; INFINITY and NAN classify by kind. */
+/* Two-argument cases for atan2, pow and hypot (and their f variants):
+ * X(case_name, y, x).  The harness keys a result by (function, case
+ * name), so the binary cases share the corpus with the unary ones
+ * without further plumbing.  The arguments are exactly representable in
+ * long double, which the oracle needs; INFINITY and NAN classify by
+ * kind. */
 
 #define GS_MATH_BINARY_DOUBLE_CASES(X) \
     X(zero_zero, 0.0, 0.0) \
@@ -115,7 +118,13 @@
     X(neg_subnormal_one, -0x1p-1074, 1.0) \
     X(subnormal_neg_one, 0x1p-1074, -1.0) \
     X(nan_one, NAN, 1.0) \
-    X(one_nan, 1.0, NAN)
+    X(one_nan, 1.0, NAN) \
+    X(two_ten, 2.0, 10.0) \
+    X(neg_two_three, -2.0, 3.0) \
+    X(huge_two, 1e300, 2.0) \
+    X(two_neg_1074, 2.0, -1074.0) \
+    X(three_four, 3.0, 4.0) \
+    X(dbmax_dbmax, 0x1.fffffffffffffp+1023, 0x1.fffffffffffffp+1023)
 
 #define GS_MATH_BINARY_FLOAT_CASES(X) \
     X(zero_zero, 0.0f, 0.0f) \
@@ -143,6 +152,12 @@
     X(neg_subnormal_one, -0x1p-149f, 1.0f) \
     X(subnormal_neg_one, 0x1p-149f, -1.0f) \
     X(nan_one, NAN, 1.0f) \
-    X(one_nan, 1.0f, NAN)
+    X(one_nan, 1.0f, NAN) \
+    X(two_ten, 2.0f, 10.0f) \
+    X(neg_two_three, -2.0f, 3.0f) \
+    X(huge_two, 1e38f, 2.0f) \
+    X(two_neg_149, 2.0f, -149.0f) \
+    X(three_four, 3.0f, 4.0f) \
+    X(dbmax_dbmax, 0x1.fffffep+127f, 0x1.fffffep+127f)
 
 #endif

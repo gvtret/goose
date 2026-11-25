@@ -86,6 +86,8 @@ add_library(libgs_c STATIC
     math/musl/atan2.c
     math/musl/atan2f.c
     math/musl/atanf.c
+    math/musl/cbrt.c
+    math/musl/cbrtf.c
     math/musl/cos.c
     math/musl/cosf.c
     math/musl/exp.c
@@ -96,6 +98,8 @@ add_library(libgs_c STATIC
     math/musl/expf.c
     math/musl/expm1.c
     math/musl/expm1f.c
+    math/musl/hypot.c
+    math/musl/hypotf.c
     math/musl/log.c
     math/musl/log10.c
     math/musl/log10f.c
@@ -108,6 +112,10 @@ add_library(libgs_c STATIC
     math/musl/log_data.c
     math/musl/logf.c
     math/musl/logf_data.c
+    math/musl/pow.c
+    math/musl/pow_data.c
+    math/musl/powf.c
+    math/musl/powf_data.c
     math/musl/scalbn.c
     math/musl/scalbnf.c
     math/musl/sin.c
