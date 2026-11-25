@@ -34,6 +34,7 @@ will omit the pkg/ directory.
 
 import argparse
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -106,18 +107,32 @@ def under(path, root):
         return False
 
 
+def first_existing(directories, name):
+    for directory in directories:
+        path = directory / name
+        if path.is_file():
+            return path
+    return None
+
+
+def host_builds_libgs_c():
+    """Whether this host's regular build includes the libgs_c target."""
+    return sys.platform.startswith("linux") and platform.machine() in (
+        "x86_64", "amd64")
+
+
 def libgs_c_artifacts(build, config):
-    """libgs_c.a and crt0.o if this build made them.
+    """(libgs_c.a, crt0.o) as this build made them, each looked up on its
+    own; None marks one the build did not make.
 
     libgs_c is built only on Linux x86-64 (src/libgs_c/CMakeLists.txt is
-    added just there), and a multi-config generator keeps its output under
-    the configuration directory, so both layouts are tried."""
-    for directory in (build / config, build):
-        libc = directory / "libgs_c.a"
-        crt0 = directory / "crt0.o"
-        if libc.exists() and crt0.exists():
-            return libc, crt0
-    return None
+    added just there). A multi-config generator writes libgs_c.a under the
+    configuration directory (the parent CMakeLists.txt appends the config)
+    while crt0.o stays in the build directory, so the two artifacts are not
+    necessarily side by side."""
+    directories = (build / config, build)
+    return (first_existing(directories, "libgs_c.a"),
+            first_existing(directories, "crt0.o"))
 
 
 def package_libraries(name, rspdir, build, out):
@@ -197,19 +212,24 @@ def main():
 
     # The freestanding library and its startup object travel beside the
     # compiler, where FindGsLibc looks for them (libgs_c/ next to goose).
-    # libgs_c exists only for a Linux x86-64 build; any other host, or a
-    # build that skipped the target, ships no freestanding profile.
-    artifacts = libgs_c_artifacts(build, args.config)
-    if artifacts:
-        libc, crt0 = artifacts
+    # Both exist only for a Linux x86-64 build; any other host, or a build
+    # that skipped the target, ships no freestanding profile.
+    libc, crt0 = libgs_c_artifacts(build, args.config)
+    if libc and crt0:
         inc = REPO_ROOT / "src" / "libgs_c" / "include"
         (out / "libgs_c").mkdir()
         copy_file(libc, out / "libgs_c" / "libgs_c.a")
         copy_file(crt0, out / "libgs_c" / "crt0.o")
         shutil.copytree(inc, out / "libgs_c" / "include")
     else:
-        print("skip libgs_c: this build made none (the freestanding "
-              "profile is Linux x86-64 only)")
+        missing = [name for path, name in ((libc, "libgs_c.a"),
+                                           (crt0, "crt0.o")) if not path]
+        if not host_builds_libgs_c():
+            print("skip libgs_c: the freestanding profile is "
+                  "Linux x86-64 only")
+        else:
+            print("skip libgs_c: this Linux x86-64 build has no " +
+                  " or ".join(missing) + "; build the freestanding target")
 
     packages = builtin_packages(build)
     for name, srcdir in packages:
