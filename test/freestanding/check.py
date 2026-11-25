@@ -40,8 +40,7 @@ SELFTEST_OUTPUT = {
 
 # posix_selftest: the exact ok-line each covered symbol must print,
 # group -> lines. The set of ok-lines printed in chroot must equal the
-# union of these plus the final line; Task 10 extends the manifest with
-# symlink/readlink.
+# union of these plus the final line.
 POSIX_SYMBOLS = {
     "memory": [
         "ok memory: malloc",
@@ -103,6 +102,7 @@ POSIX_SYMBOLS = {
         "ok files: fsync",
         "ok files: fchmod",
         "ok files: fcntl",
+        "ok files: readlink",
     ],
     "dirs": [
         "ok dirs: opendir",
@@ -111,6 +111,36 @@ POSIX_SYMBOLS = {
     ],
     "qsort": [
         "ok qsort: qsort",
+    ],
+    "time": [
+        "ok time: time",
+        "ok time: clock_gettime",
+        "ok time: nanosleep",
+    ],
+    "process": [
+        "ok process: getpid",
+        "ok process: getppid",
+        "ok process: getenv",
+        "ok process: environ",
+        "ok process: sysconf",
+        "ok process: sched_yield",
+        "ok process: getentropy",
+        "ok process: getrlimit",
+        "ok process: rand",
+        "ok process: srand",
+    ],
+    "syscalls": [
+        "ok syscalls: syscall",
+        "ok syscalls: pause",
+    ],
+    "signals": [
+        "ok signals: sigaction",
+        "ok signals: sigaltstack",
+        "ok signals: raise",
+        "ok signals: kill",
+        "ok signals: sigemptyset",
+        "ok signals: sigaddset",
+        "ok signals: sigprocmask",
     ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
@@ -208,17 +238,25 @@ def check_markers(path):
 
 
 def chroot_run(path, tmp):
-    """Copy the binary into an empty root and run it there."""
+    """Copy the binary into an empty root and run it there.
+
+    GS_POSIX_MARKER rides in the environment: chroot keeps the caller's
+    environment, sudo resets it, so the fallback re-plants the marker
+    with sudo env.
+    """
     root = os.path.join(tmp, "root")
     os.makedirs(root, exist_ok=True)
     name = os.path.basename(path)
     target = os.path.join(root, name)
     shutil.copy2(path, target)
+    env = dict(os.environ)
+    env["GS_POSIX_MARKER"] = "gs-posix"
     proc = run(["unshare", "-r", "-m", "-p", "-f", "chroot", root,
-                "/" + name], timeout=60)
+                "/" + name], env=env, timeout=60)
     if proc.returncode != 0 and ("Operation not permitted" in proc.stderr or
                                 "unshare" in proc.stderr):
-        proc = run(["sudo", "chroot", root, "/" + name], timeout=60)
+        proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
+                    root, "/" + name], timeout=60)
     return proc
 
 

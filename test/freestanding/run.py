@@ -138,7 +138,11 @@ def elf_check(exe):
 
 def run_and_check(exe, cwd, name):
     """Run a built fixture and enforce exit 0 and EXPECTED[name]."""
-    proc = subprocess.run([exe], cwd=cwd, capture_output=True,
+    # GS_POSIX_MARKER: the environment probe posix_selftest expects;
+    # inherited runs keep their own value, direct runs get the default.
+    env = dict(os.environ)
+    env["GS_POSIX_MARKER"] = "gs-posix"
+    proc = subprocess.run([exe], cwd=cwd, env=env, capture_output=True,
                           text=True, timeout=60)
     if proc.returncode != 0:
         return fail("%s exited %d: stdout=%r stderr=%r"
