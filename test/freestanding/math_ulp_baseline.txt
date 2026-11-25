@@ -15,7 +15,7 @@ sinf 0.49
 acos 0.49
 acosf 0.64
 asin 0.49
-asinf 0.37
+asinf 0.53
 atan 0.59
 atan2 0.61
 atan2f 0.64
@@ -42,3 +42,9 @@ cbrt 0.49
 cbrtf 0.49
 hypot 0.39
 hypotf 0.37
+cosh 0.96
+coshf 0.95
+sinh 0.98
+sinhf 0.99
+tanh 0.51
+tanhf 0.73

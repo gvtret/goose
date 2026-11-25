@@ -7,7 +7,9 @@
  * argument).  The harness instantiates one table per function under
  * test and prints one "<function> <case> <bits>" line per entry, so
  * a case is identified by its name, never by decimal formatting of
- * its argument.
+ * its argument.  The tanh_zone cases sit in the documented musl tanh
+ * error zone and motivate the pre-approved 3 ULP tolerance in
+ * mathcheck.py.
  *
  * The double table also feeds the long double reference: the argument
  * converts to long double exactly.  The float table is separate because
@@ -47,7 +49,11 @@
     X(exp_underflow_zero, -746.0) \
     X(exp2_underflow, -1074.0) \
     X(pow2_ten, 1024.0) \
-    X(neg_eight, -8.0)
+    X(neg_eight, -8.0) \
+    X(tanh_zone_1, 0.1) \
+    X(tanh_zone_2, 0.2) \
+    X(tanh_zone_3, 0.2345) \
+    X(tanh_zone_4, 0.2554)
 
 #define GS_MATH_FLOAT_CASES(X) \
     X(zero, 0.0f) \
@@ -83,7 +89,11 @@
     X(exp2_overflow, 128.0f) \
     X(exp2_underflow, -149.0f) \
     X(pow2_ten, 1024.0f) \
-    X(neg_eight, -8.0f)
+    X(neg_eight, -8.0f) \
+    X(tanh_zone_1, 0.1f) \
+    X(tanh_zone_2, 0.2f) \
+    X(tanh_zone_3, 0.2345f) \
+    X(tanh_zone_4, 0.2554f)
 
 /* Two-argument cases for atan2, pow and hypot (and their f variants):
  * X(case_name, y, x).  The harness keys a result by (function, case

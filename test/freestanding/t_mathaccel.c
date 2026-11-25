@@ -19,7 +19,9 @@
  *
  * atan2, pow and hypot (and their f variants) take two arguments; their
  * cases come from the binary tables and print in the same shape, keyed
- * by (function, case) alone.
+ * by (function, case) alone.  sinh, cosh and tanh (and their f variants)
+ * close the 40-symbol runtime set; tanh and tanhf are documented at
+ * 3 ULP, every other function at 2.
  */
 
 #include <math.h>
@@ -306,6 +308,48 @@ static void run_cbrtf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_sinh(void) {
+#define CASE(case_name, argument) \
+    print_reference("sinh", #case_name, sinhl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_sinhf(void) {
+#define CASE(case_name, argument) \
+    print_reference("sinhf", #case_name, sinhl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_cosh(void) {
+#define CASE(case_name, argument) \
+    print_reference("cosh", #case_name, coshl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_coshf(void) {
+#define CASE(case_name, argument) \
+    print_reference("coshf", #case_name, coshl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanh(void) {
+#define CASE(case_name, argument) \
+    print_reference("tanh", #case_name, tanhl((long double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanhf(void) {
+#define CASE(case_name, argument) \
+    print_reference("tanhf", #case_name, tanhl((long double)(float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #else
 static void run_sin(void) {
 #define CASE(case_name, argument) \
@@ -544,6 +588,48 @@ static void run_cbrtf(void) {
     GS_MATH_FLOAT_CASES(CASE)
 #undef CASE
 }
+
+static void run_sinh(void) {
+#define CASE(case_name, argument) \
+    print_double("sinh", #case_name, sinh((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_sinhf(void) {
+#define CASE(case_name, argument) \
+    print_float("sinhf", #case_name, sinhf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_cosh(void) {
+#define CASE(case_name, argument) \
+    print_double("cosh", #case_name, cosh((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_coshf(void) {
+#define CASE(case_name, argument) \
+    print_float("coshf", #case_name, coshf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanh(void) {
+#define CASE(case_name, argument) \
+    print_double("tanh", #case_name, tanh((double)(argument)));
+    GS_MATH_DOUBLE_CASES(CASE)
+#undef CASE
+}
+
+static void run_tanhf(void) {
+#define CASE(case_name, argument) \
+    print_float("tanhf", #case_name, tanhf((float)(argument)));
+    GS_MATH_FLOAT_CASES(CASE)
+#undef CASE
+}
 #endif
 
 int main(void) {
@@ -581,6 +667,12 @@ int main(void) {
     run_hypotf();
     run_cbrt();
     run_cbrtf();
+    run_sinh();
+    run_sinhf();
+    run_cosh();
+    run_coshf();
+    run_tanh();
+    run_tanhf();
     fflush(stdout);
     return 0;
 }

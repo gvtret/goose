@@ -61,6 +61,8 @@ add_library(libgs_c STATIC
     math/core.c
     math/musl/__cos.c
     math/musl/__cosdf.c
+    math/musl/__expo2.c
+    math/musl/__expo2f.c
     math/musl/__math_divzero.c
     math/musl/__math_divzerof.c
     math/musl/__math_invalid.c
@@ -90,6 +92,8 @@ add_library(libgs_c STATIC
     math/musl/cbrtf.c
     math/musl/cos.c
     math/musl/cosf.c
+    math/musl/cosh.c
+    math/musl/coshf.c
     math/musl/exp.c
     math/musl/exp2.c
     math/musl/exp2f.c
@@ -120,8 +124,12 @@ add_library(libgs_c STATIC
     math/musl/scalbnf.c
     math/musl/sin.c
     math/musl/sinf.c
+    math/musl/sinh.c
+    math/musl/sinhf.c
     math/musl/tan.c
     math/musl/tanf.c
+    math/musl/tanh.c
+    math/musl/tanhf.c
     os/linux/dir.c
     os/linux/dlfcn.c
     os/linux/env.c
