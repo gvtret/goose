@@ -243,6 +243,14 @@ static void format_float(struct sink *s, double value, int precision,
             if (precision < 0) {
                 precision = 0;
             }
+            /* The clamp above was applied to the significant digits, but
+             * this f-precision can exceed it: %.17g of 5e-4 needs 20
+             * fraction digits. Clamp it before pow10i and the unsigned
+             * conversions, which cannot hold 10^20 and would divide by
+             * zero. */
+            if (precision > 18) {
+                precision = 18;
+            }
         }
     }
 

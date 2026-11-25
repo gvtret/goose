@@ -88,6 +88,34 @@ int main(void) {
         strcmp(b, "18446744073709551616.000000")) {
         return 19;
     }
+    /* %.17g and %.18g of magnitudes in [1e-4, 1e-2) derive an f-precision
+       of 19..21 from the exponent. It must be clamped to 18 before
+       pow10i and the unsigned conversions: 10^20 and 10^21 do not fit
+       unsigned long long, and the digit loop used to divide by zero. */
+    snprintf(b, sizeof b, "%.17g", 0.0005);
+    if (strcmp(b, "0.000500000000000000")) {
+        return 20;
+    }
+    snprintf(b, sizeof b, "%.18g", 0.0005);
+    if (strcmp(b, "0.000500000000000000")) {
+        return 21;
+    }
+    snprintf(b, sizeof b, "%.17g", 0.0012345678901234567);
+    if (strcmp(b, "0.001234567890123457")) {
+        return 22;
+    }
+    snprintf(b, sizeof b, "%.18g", 0.0012345678901234567);
+    if (strcmp(b, "0.001234567890123457")) {
+        return 23;
+    }
+    snprintf(b, sizeof b, "%.17g", 0.00987654321098765);
+    if (strcmp(b, "0.009876543210987650")) {
+        return 24;
+    }
+    snprintf(b, sizeof b, "%.18g", 0.00987654321098765);
+    if (strcmp(b, "0.009876543210987650")) {
+        return 25;
+    }
     printf("ok printf\n");
     return 0;
 }
