@@ -4,6 +4,13 @@
 #define INFINITY (__builtin_inff())
 #define NAN (__builtin_nanf(""))
 
+typedef float float_t;
+typedef double double_t;
+#define M_PI_2 1.57079632679489661923
+
+double scalbn(double x, int n);
+float scalbnf(float x, int n);
+
 double fabs(double x);
 float fabsf(float x);
 double copysign(double x, double y);

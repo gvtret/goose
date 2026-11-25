@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""ULP comparator for the math accuracy corpus.
+
+`run.py --math-accuracy --out DIR` writes three files:
+
+  DIR/freestanding.txt  libgs_c results, linked without the system libc
+  DIR/hosted.txt        glibc results, the regression signal
+  DIR/longdouble.txt    the sinl reference, printed as hi/lo double bits
+
+The metric and the thresholds follow
+docs/design/freestanding_libgs_c_s3_remainder.md: the step is
+2^(floor(log2|ref|) - 52), clamped below at 2^-1074 (-23 / 2^-149 for
+float), and the error is |ours - ref| / step with ref taken as the exact
+rational value hi + lo.  --record writes the per-function maxima of the
+freestanding results into the baseline; --check enforces measured <=
+baseline, requires a baseline entry for every measured function, keeps the
+glibc signal within 4 ULP, and compares class and sign for inf, NaN and
+zeros instead of bits.
+"""
+
+import argparse
+import os
+import struct
+import sys
+from fractions import Fraction
+
+DBL_MIN_SUB = Fraction(1, 1 << 1074)
+DBL_MIN_NORMAL = Fraction(1, 1 << 1022)
+FLT_MIN_SUB = Fraction(1, 1 << 149)
+FLT_MIN_NORMAL = Fraction(1, 1 << 126)
+
+# The documented tolerance per function; tanh is the one exception.
+LIMITS = {"tanh": Fraction(3), "tanhf": Fraction(3)}
+SIGNAL_LIMIT = Fraction(4)
+
+
+def fail(message):
+    print("FAIL: " + message, file=sys.stderr)
+    return 1
+
+
+def is_float(name):
+    return name.endswith("f")
+
+
+def width_of(name):
+    return 32 if is_float(name) else 64
+
+
+def parse_output(path):
+    """Read "<name> <case> <bits>" or "<name> <case> <hi> <lo>" lines."""
+    entries = {}
+    if not os.path.exists(path):
+        raise RuntimeError("missing output: " + path)
+    with open(path) as stream:
+        for number, line in enumerate(stream, 1):
+            fields = line.split()
+            if not fields:
+                continue
+            if len(fields) == 3:
+                name, case, first = fields
+                second = None
+            elif len(fields) == 4:
+                name, case, first, second = fields
+            else:
+                raise RuntimeError("%s:%d: expected 3 or 4 fields, got %r"
+                                   % (path, number, line.strip()))
+            try:
+                high = int(first, 16)
+                low = None if second is None else int(second, 16)
+            except ValueError:
+                raise RuntimeError("%s:%d: not hexadecimal: %r"
+                                   % (path, number, line.strip()))
+            key = (name, case)
+            if key in entries:
+                raise RuntimeError("%s:%d: duplicate case %s %s"
+                                   % (path, number, name, case))
+            entries[key] = (high, low)
+    if not entries:
+        raise RuntimeError("no cases in " + path)
+    return entries
+
+
+def decode(bits, width):
+    """Return (class, sign, exact value or None) for a result in bits."""
+    if bits < 0 or bits >= 1 << width:
+        raise RuntimeError("%d-bit value out of range: %x" % (width, bits))
+    if width == 32:
+        sign_bit = 1 << 31
+        exponent = (bits >> 23) & 0xff
+        fraction = bits & 0x7fffff
+        exponent_mask = 0xff
+    else:
+        sign_bit, exponent = 1 << 63, (bits >> 52) & 0x7ff
+        fraction = bits & ((1 << 52) - 1)
+        exponent_mask = 0x7ff
+    sign = -1 if bits & sign_bit else 1
+    if exponent == exponent_mask:
+        return ("nan" if fraction else "inf"), sign, None
+    if exponent == 0 and fraction == 0:
+        return "zero", sign, Fraction(0)
+    kind = "float" if width == 32 else "double"
+    pattern = "<I" if width == 32 else "<Q"
+    raw = struct.unpack("<f" if width == 32 else "<d",
+                        struct.pack(pattern, bits))[0]
+    # Fraction(float) is exact; the type check keeps the width honest.
+    if raw != raw or raw in (float("inf"), float("-inf")):
+        raise RuntimeError("unexpected %s bits %x" % (kind, bits))
+    return ("subnormal" if exponent == 0 else "normal"), sign, Fraction(raw)
+
+
+def reference_entry(high, low, width):
+    """The long double reference, hi + lo, classified on the target grid."""
+    high_class, high_sign, high_value = decode(high, 64)
+    if high_class == "nan":
+        return "nan", high_sign, None
+    if high_class == "inf":
+        return "inf", high_sign, None
+    if low is None:
+        raise RuntimeError("a single 64-bit value is not a reference pair")
+    low_class, _, low_value = decode(low, 64)
+    if low_class in ("nan", "inf"):
+        raise RuntimeError("unusable reference: hi=%016x lo=%016x"
+                           % (high, low))
+    value = high_value + low_value
+    if value == 0:
+        return "zero", high_sign, Fraction(0)
+    sign = 1 if value > 0 else -1
+    normal = FLT_MIN_NORMAL if width == 32 else DBL_MIN_NORMAL
+    kind = "subnormal" if abs(value) < normal else "normal"
+    return kind, sign, value
+
+
+def floor_log2(value):
+    """floor(log2(value)) for a positive Fraction, computed exactly."""
+    numerator, denominator = value.numerator, value.denominator
+    exponent = numerator.bit_length() - denominator.bit_length()
+    if exponent >= 0:
+        if numerator < denominator << exponent:
+            exponent -= 1
+    elif numerator << -exponent < denominator:
+        exponent -= 1
+    return exponent
+
+
+def ulp_step(magnitude, width):
+    minimum = FLT_MIN_SUB if width == 32 else DBL_MIN_SUB
+    if magnitude == 0:
+        return minimum
+    shift = 23 if width == 32 else 52
+    step = Fraction(2) ** (floor_log2(magnitude) - shift)
+    return step if step > minimum else minimum
+
+
+def compare(ours, reference, width, limit):
+    """Return (ulp, problem); a problem is a class or sign mismatch."""
+    if reference[0] == "nan":
+        if ours[0] != "nan":
+            return None, "expected NaN, got " + ours[0]
+        return Fraction(0), None
+    if reference[0] == "inf":
+        if ours[0] != "inf":
+            return None, "expected inf, got " + ours[0]
+        if ours[1] != reference[1]:
+            return None, "inf sign differs"
+        return Fraction(0), None
+    if reference[0] == "zero":
+        if ours[0] != "zero":
+            return None, "expected zero, got " + ours[0]
+        if ours[1] != reference[1]:
+            return None, "zero sign differs"
+        return Fraction(0), None
+    if ours[0] in ("inf", "nan"):
+        return None, "expected a finite value, got " + ours[0]
+    if ours[1] != reference[1]:
+        return None, "sign differs"
+    step = ulp_step(abs(reference[2]), width)
+    ulp = abs(ours[2] - reference[2]) / step
+    if limit is not None and ulp > limit:
+        return ulp, "exceeds %s ULP" % limit
+    return ulp, None
+
+
+def read_baseline(path):
+    """Return ({name: Fraction max}, [comment lines], [name order])."""
+    maxima, comments, order = {}, [], []
+    if not os.path.exists(path):
+        raise RuntimeError("missing baseline: " + path)
+    with open(path) as stream:
+        for number, line in enumerate(stream, 1):
+            text = line.strip()
+            if not text:
+                continue
+            if text.startswith("#"):
+                comments.append(line.rstrip("\n"))
+                continue
+            fields = text.split()
+            if len(fields) != 2:
+                raise RuntimeError("%s:%d: expected '<function> <max ULP>'"
+                                   % (path, number))
+            name = fields[0]
+            if name in maxima:
+                raise RuntimeError("%s:%d: duplicate baseline entry %s"
+                                   % (path, number, name))
+            try:
+                maxima[name] = Fraction(fields[1])
+            except (ValueError, ZeroDivisionError):
+                raise RuntimeError("%s:%d: not a number: %r"
+                                   % (path, number, fields[1]))
+            order.append(name)
+    return maxima, comments, order
+
+
+def baseline_bound(value):
+    """Upper bound of an ULP maximum, rounded up to 0.01."""
+    hundredths = ((value.numerator * 100 + value.denominator - 1)
+                  // value.denominator)
+    return "%d.%02d" % (hundredths // 100, hundredths % 100)
+
+
+def record(path, measured):
+    old, comments, order = read_baseline(path)
+    for name in measured:
+        if name not in order:
+            order.append(name)
+    with open(path, "w") as stream:
+        for line in comments:
+            stream.write(line + "\n")
+        for name in order:
+            text = (baseline_bound(measured[name]) if name in measured
+                    else baseline_bound(old[name]))
+            stream.write("%s %s\n" % (name, text))
+    for name in sorted(measured):
+        print("%s %.3f ULP" % (name, float(measured[name])))
+
+
+def measure(results, references, limit):
+    """Return ({name: max ULP}, [problems])."""
+    measured, problems = {}, []
+    for key in sorted(results):
+        if key not in references:
+            problems.append("%s %s: no reference case" % key)
+            continue
+        reference, width = references[key]
+        name, case = key
+        ours = decode(results[key][0], width)
+        ulp, problem = compare(ours, reference, width, limit)
+        if problem:
+            problems.append("%s %s: %s" % (name, case, problem))
+            continue
+        if ulp > measured.get(name, Fraction(0)):
+            measured[name] = ulp
+    return measured, problems
+
+
+def check(out, baseline_path):
+    freestanding = parse_output(os.path.join(out, "freestanding.txt"))
+    hosted = parse_output(os.path.join(out, "hosted.txt"))
+    oracle = parse_output(os.path.join(out, "longdouble.txt"))
+
+    if set(freestanding) != set(oracle) or set(hosted) != set(oracle):
+        parts = []
+        for label, values in (("freestanding", freestanding),
+                              ("hosted", hosted)):
+            absent = sorted(set(oracle) - set(values))[:3]
+            extra = sorted(set(values) - set(oracle))[:3]
+            if absent:
+                parts.append("%s lacks %s" % (label, ", ".join(
+                    "%s %s" % key for key in absent)))
+            if extra:
+                parts.append("%s has extra %s" % (label, ", ".join(
+                    "%s %s" % key for key in extra)))
+        raise RuntimeError("the three variants disagree on the corpus: "
+                           + "; ".join(parts))
+
+    # The freestanding and hosted variants print one field per case; a
+    # hi/lo pair belongs to the long double reference only.
+    for label, entries in (("freestanding", freestanding),
+                           ("hosted", hosted)):
+        paired = sorted(key for key, (_, low) in entries.items()
+                        if low is not None)[:1]
+        if paired:
+            raise RuntimeError("%s.txt prints a hi/lo pair for %s %s"
+                               % (label, paired[0][0], paired[0][1]))
+
+    # Build with the width from the function name; a single 64-bit field
+    # means the long double variant did not run.
+    references = {}
+    for key, (high, low) in oracle.items():
+        if low is None:
+            raise RuntimeError("longdouble.txt has no hi/lo pair for %s %s"
+                               % key)
+        references[key] = (reference_entry(high, low, width_of(key[0])),
+                           width_of(key[0]))
+
+    baseline, _, _ = read_baseline(baseline_path)
+    measured, problems = measure(freestanding, references,
+                                 limit=None)
+    for name, value in measured.items():
+        limit = LIMITS.get(name, Fraction(2))
+        if value > limit:
+            problems.append("%s: %.3f ULP exceeds the %s ULP limit"
+                            % (name, float(value), limit))
+        if name not in baseline:
+            problems.append("%s: no baseline entry" % name)
+        elif value > baseline[name]:
+            problems.append("%s: %.3f ULP exceeds the baseline %.3f"
+                            % (name, float(value), float(baseline[name])))
+    if problems:
+        raise RuntimeError("accuracy check failed:\n  " + "\n  ".join(problems))
+
+    for name in sorted(measured):
+        print("PASS %s: max %.3f ULP (baseline %.3f)"
+              % (name, float(measured[name]), float(baseline[name])))
+
+    # The glibc signal: a second implementation may disagree by a few ULP,
+    # anything beyond 4 ULP is reported even if the reference check passed.
+    signals, problems = measure(hosted, references, limit=SIGNAL_LIMIT)
+    if problems:
+        raise RuntimeError("glibc signal failed:\n  " + "\n  ".join(problems))
+    for name in sorted(signals):
+        print("PASS signal %s: glibc within %.3f ULP of the reference"
+              % (name, float(signals[name])))
+    print("PASS classes and signs: inf, NaN and zeros compare by class "
+          "and sign")
+    print("PASS math accuracy")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", required=True,
+                        help="directory written by run.py --math-accuracy")
+    parser.add_argument("--baseline", required=True,
+                        help="the math_ulp_baseline.txt file")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--record", action="store_true",
+                       help="update the baseline with measured maxima")
+    group.add_argument("--check", action="store_true",
+                       help="enforce baseline, tolerance, class and sign")
+    args = parser.parse_args(argv)
+    try:
+        if args.record:
+            freestanding = parse_output(os.path.join(args.out,
+                                                     "freestanding.txt"))
+            oracle = parse_output(os.path.join(args.out,
+                                               "longdouble.txt"))
+            if set(freestanding) != set(oracle):
+                raise RuntimeError("freestanding.txt and longdouble.txt "
+                                   "cover different cases")
+            references = {}
+            for key, (high, low) in oracle.items():
+                if low is None:
+                    raise RuntimeError("longdouble.txt has no hi/lo pair for "
+                                       "%s %s" % key)
+                references[key] = (reference_entry(high, low,
+                                                   width_of(key[0])),
+                                   width_of(key[0]))
+            measured, problems = measure(freestanding, references, limit=None)
+            if problems:
+                raise RuntimeError("cannot record:\n  " + "\n  ".join(problems))
+            record(args.baseline, measured)
+            return 0
+        check(args.out, args.baseline)
+        return 0
+    except RuntimeError as error:
+        return fail(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

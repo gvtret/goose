@@ -349,6 +349,53 @@ def compile_runtime_case(goose):
     return 0
 
 
+def math_accuracy_case(out_dir):
+    """Build the three math accuracy variants and write their outputs.
+
+    The freestanding variant uses the library flags without the system
+    libc; the two hosted variants use the system headers and libm. Each
+    binary writes "<function> <case> <bits>" lines, captured into a
+    matching .txt file for mathcheck.py.
+    """
+    src = os.path.join(HERE, "t_mathaccel.c")
+    if not os.path.exists(src):
+        raise RuntimeError("no such fixture: " + src)
+    for artifact in ("libgs_c.a", "crt0.o"):
+        if not os.path.exists(os.path.join(BUILD, artifact)):
+            raise RuntimeError("missing build/" + artifact +
+                               "; build the library first (cmake -B build)")
+    out = os.path.abspath(out_dir)
+    os.makedirs(out, exist_ok=True)
+    variants = [
+        ("freestanding", [CC] + CFLAGS + ["-DGS_MATH_FREESTANDING"] +
+         include_flags() + LDFLAGS +
+         [src, os.path.join(BUILD, "crt0.o"),
+          os.path.join(BUILD, "libgs_c.a"), "-o",
+          os.path.join(out, "freestanding")]),
+        ("hosted", [CC, "-O2", "-DGS_MATH_GLIBC", src, "-lm",
+                    "-o", os.path.join(out, "hosted")]),
+        ("longdouble", [CC, "-O2", "-DGS_MATH_LONGDOUBLE", src, "-lm",
+                        "-o", os.path.join(out, "longdouble")]),
+    ]
+    for stem, cmd in variants:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError("%s build failed:\n%s%s"
+                               % (stem, proc.stdout, proc.stderr))
+        exe = os.path.join(out, stem)
+        proc = subprocess.run([exe], cwd=out, capture_output=True,
+                              text=True, timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
+                               % (stem, proc.returncode, proc.stdout,
+                                  proc.stderr))
+        with open(os.path.join(out, stem + ".txt"), "w") as f:
+            f.write(proc.stdout)
+        print("PASS math-accuracy %s: %d cases"
+              % (stem, len(proc.stdout.splitlines())))
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         description="Build and run a freestanding libgs_c fixture, or check "
@@ -362,20 +409,33 @@ def main(argv):
                        help="compile the emitted runtime against libgs_c headers")
     group.add_argument("--docs", action="store_true",
                        help="check the freestanding documentation and package")
+    group.add_argument("--math-accuracy", action="store_true",
+                       help="build and run the math accuracy variants")
     parser.add_argument("--goose-apps", action="store_true",
                         help="build and run the t_app_*.goose applications")
     parser.add_argument("--package", metavar="DIR",
                         help="the release package directory for --docs")
+    parser.add_argument("--out", metavar="DIR",
+                        help="output directory for --math-accuracy")
     parser.add_argument("--check-elf", action="store_true",
                         help="require a static non-PIE ELF without libc")
     args = parser.parse_args(argv)
     if not (args.fixture or args.profile or args.compile_runtime or
-            args.docs or args.goose_apps):
+            args.docs or args.math_accuracy or args.goose_apps):
         parser.error("one of --fixture, --profile, --compile-runtime, "
-                     "--docs, --goose-apps is required")
+                     "--docs, --math-accuracy, --goose-apps is required")
+    if args.math_accuracy and not args.out:
+        parser.error("--math-accuracy requires --out")
+    if args.out and not args.math_accuracy:
+        parser.error("--out is only used with --math-accuracy")
     if args.docs:
         try:
             return docs_case(args.package)
+        except RuntimeError as e:
+            return fail(str(e))
+    if args.math_accuracy:
+        try:
+            return math_accuracy_case(args.out)
         except RuntimeError as e:
             return fail(str(e))
     if args.profile or args.compile_runtime or args.goose_apps:

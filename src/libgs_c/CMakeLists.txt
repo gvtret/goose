@@ -59,6 +59,27 @@ add_library(libgs_c STATIC
     core/qsort.c
     core/strings.c
     math/core.c
+    math/musl/__cos.c
+    math/musl/__cosdf.c
+    math/musl/__math_divzero.c
+    math/musl/__math_divzerof.c
+    math/musl/__math_invalid.c
+    math/musl/__math_invalidf.c
+    math/musl/__math_oflow.c
+    math/musl/__math_oflowf.c
+    math/musl/__math_uflow.c
+    math/musl/__math_uflowf.c
+    math/musl/__math_xflow.c
+    math/musl/__math_xflowf.c
+    math/musl/__rem_pio2.c
+    math/musl/__rem_pio2_large.c
+    math/musl/__rem_pio2f.c
+    math/musl/__sin.c
+    math/musl/__sindf.c
+    math/musl/scalbn.c
+    math/musl/scalbnf.c
+    math/musl/sin.c
+    math/musl/sinf.c
     os/linux/dir.c
     os/linux/dlfcn.c
     os/linux/env.c
@@ -86,6 +107,11 @@ target_compile_options(libgs_c PRIVATE
 # internal.h is private to libgs_c, so its directory is not a public
 # include directory: the compiler gets it as a plain -I.
 target_include_directories(libgs_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+# The vendored musl sources include "<features.h>" (the local shim that
+# defines hidden) and "libm.h" by name; -I makes the angle include find
+# the shim before any compiler header directory.
+target_include_directories(libgs_c PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/math/musl")
 
 # crt0.o is built only from crt0.S: __gs_start_c and environ must live in
 # libgs_c.a so that the manifest lists them.
