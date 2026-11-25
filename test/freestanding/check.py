@@ -25,8 +25,12 @@ FIXTURES = [
     "t_dir", "t_time", "t_signal", "t_thread", "t_sync", "t_stackattr",
     "t_math",
 ]
-APPS = ["t_app_io", "t_app_threads"]
-APP_OUTPUT = {"t_app_io": "ok app-io\n", "t_app_threads": "ok app-threads\n"}
+APPS = ["t_app_io", "t_app_threads", "t_app_math"]
+APP_OUTPUT = {
+    "t_app_io": "ok app-io\n",
+    "t_app_threads": "ok app-threads\n",
+    "t_app_math": "ok app-math\n",
+}
 
 
 def fail(message):
