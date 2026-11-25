@@ -33,10 +33,87 @@ APP_OUTPUT = {
 }
 # Fixtures proving libc semantics, run in chroot like the apps.
 # Task 9 adds posix_selftest here.
-SELFTEST = ["t_forexit"]
+SELFTEST = ["posix_selftest", "t_forexit"]
 SELFTEST_OUTPUT = {
     "t_forexit": "",
 }
+
+# posix_selftest: the exact ok-line each covered symbol must print,
+# group -> lines. The set of ok-lines printed in chroot must equal the
+# union of these plus the final line; Task 10 extends the manifest with
+# symlink/readlink.
+POSIX_SYMBOLS = {
+    "memory": [
+        "ok memory: malloc",
+        "ok memory: calloc",
+        "ok memory: realloc",
+        "ok memory: free",
+        "ok memory: memcpy",
+        "ok memory: memmove",
+        "ok memory: memset",
+        "ok memory: memcmp",
+        "ok memory: memchr",
+    ],
+    "strings": [
+        "ok strings: strlen",
+        "ok strings: strcmp",
+        "ok strings: strncmp",
+        "ok strings: strcpy",
+        "ok strings: strncpy",
+        "ok strings: strcat",
+        "ok strings: strchr",
+        "ok strings: strrchr",
+        "ok strings: strstr",
+        "ok strings: strdup",
+        "ok strings: strerror",
+    ],
+    "stdio": [
+        "ok stdio: fopen",
+        "ok stdio: fdopen",
+        "ok stdio: fclose",
+        "ok stdio: fread",
+        "ok stdio: fwrite",
+        "ok stdio: fflush",
+        "ok stdio: ferror",
+        "ok stdio: fputc",
+        "ok stdio: fputs",
+        "ok stdio: fprintf",
+        "ok stdio: printf",
+        "ok stdio: snprintf",
+        "ok stdio: vsnprintf",
+        "ok stdio: setvbuf",
+        "ok stdio: flockfile",
+        "ok stdio: funlockfile",
+        "ok stdio: getc_unlocked",
+    ],
+    "files": [
+        "ok files: open",
+        "ok files: openat",
+        "ok files: close",
+        "ok files: read",
+        "ok files: write",
+        "ok files: lseek",
+        "ok files: fstat",
+        "ok files: stat",
+        "ok files: lstat",
+        "ok files: mkdir",
+        "ok files: unlink",
+        "ok files: rename",
+        "ok files: rmdir",
+        "ok files: fsync",
+        "ok files: fchmod",
+        "ok files: fcntl",
+    ],
+    "dirs": [
+        "ok dirs: opendir",
+        "ok dirs: readdir",
+        "ok dirs: closedir",
+    ],
+    "qsort": [
+        "ok qsort: qsort",
+    ],
+}
+POSIX_SELFTEST_FINAL = "ok posix selftest"
 
 
 def fail(message):
@@ -130,7 +207,8 @@ def check_markers(path):
         require(marker not in text, "glibc marker in binary: " + marker)
 
 
-def check_chroot(path, expected, tmp):
+def chroot_run(path, tmp):
+    """Copy the binary into an empty root and run it there."""
     root = os.path.join(tmp, "root")
     os.makedirs(root, exist_ok=True)
     name = os.path.basename(path)
@@ -141,10 +219,42 @@ def check_chroot(path, expected, tmp):
     if proc.returncode != 0 and ("Operation not permitted" in proc.stderr or
                                 "unshare" in proc.stderr):
         proc = run(["sudo", "chroot", root, "/" + name], timeout=60)
+    return proc
+
+
+def check_chroot(path, expected, tmp):
+    name = os.path.basename(path)
+    proc = chroot_run(path, tmp)
     require(proc.returncode == 0, "%s in chroot exited %d:\n%s%s"
             % (name, proc.returncode, proc.stdout, proc.stderr))
     require(proc.stdout == expected, "%s chroot stdout %r != %r"
             % (name, proc.stdout, expected))
+
+
+def check_posix_selftest(path, tmp):
+    """Run posix_selftest in chroot and compare its ok-lines as a set.
+
+    The comparison is symmetric: a missing symbol line and a stray or
+    misspelled ok-line both fail, so the POSIX_SYMBOLS literal cannot
+    drift from what the fixture actually prints. Exit 0 already proves
+    no FAIL line was printed; the final line rides in the expected set.
+    """
+    proc = chroot_run(path, tmp)
+    require(proc.returncode == 0,
+            "posix_selftest in chroot exited %d:\n%s%s"
+            % (proc.returncode, proc.stdout, proc.stderr))
+    actual = {line for line in proc.stdout.splitlines()
+              if line.startswith("ok ")}
+    expected = set()
+    for lines in POSIX_SYMBOLS.values():
+        expected.update(lines)
+    expected.add(POSIX_SELFTEST_FINAL)
+    missing = sorted(expected - actual)
+    extra = sorted(actual - expected)
+    require(not missing,
+            "posix_selftest missing ok-lines: " + ", ".join(missing))
+    require(not extra,
+            "posix_selftest unexpected ok-lines: " + ", ".join(extra))
 
 
 def check_strace(path, tmp):
@@ -210,8 +320,9 @@ def fixtures_check():
 def selftest_check(tmp):
     """Build the SELFTEST fixtures via run.py --exe and run them in chroot.
 
-    The byte-exact check_chroot comparison covers both requirements: the
-    expected stdout (empty for t_forexit) and exit code 0.
+    posix_selftest prints one ok-line per covered symbol and is compared
+    against POSIX_SYMBOLS as a set; the other entries compare byte-exact
+    against SELFTEST_OUTPUT. Both comparisons cover stdout and exit code.
     """
     for name in SELFTEST:
         exe = os.path.join(tmp, name)
@@ -219,7 +330,10 @@ def selftest_check(tmp):
                    timeout=300)
         require(proc.returncode == 0, "%s failed:\n%s%s"
                 % (name, proc.stdout, proc.stderr))
-        check_chroot(exe, SELFTEST_OUTPUT[name], tmp)
+        if name == "posix_selftest":
+            check_posix_selftest(exe, tmp)
+        else:
+            check_chroot(exe, SELFTEST_OUTPUT[name], tmp)
         print("PASS %s (chroot)" % name)
 
 
