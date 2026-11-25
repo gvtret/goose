@@ -1396,7 +1396,14 @@ int Main(int argc, char **argv) {
         return 0;
     }
     if (verb == "lsp") return RunLsp(exe, vector<string>(argv + firstarg, argv + argc));
-    if (verb == "format") return RunFormat(vector<string>(argv + firstarg, argv + argc));
+    // Formatting parses the file, and its check parses the result twice more,
+    // so its recursion reaches as deep as the program nests. Run it on the
+    // compiler stack like the other verbs: at 10000 nested blocks the parse
+    // overflows the main thread's stack even though `goose check` succeeds.
+    if (verb == "format")
+        return RunOnCompilerStack([&]() {
+            return RunFormat(vector<string>(argv + firstarg, argv + argc));
+        });
     string outname, headername, stdlibdir, shaderfile, shadersource, dumpfile;
     auto dump = false, dumpdocs = false, tokens = false, parseonly = false, specs = false;
     auto nocgen = false;
