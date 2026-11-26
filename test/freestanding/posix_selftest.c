@@ -229,6 +229,10 @@ static void test_stdio(void) {
     /* fdopen: wraps a raw descriptor; fclose flushes and closes it. */
     int fd = open("pst-fdopen.tmp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     FILE *ff = fd < 0 ? NULL : fdopen(fd, "w");
+    if (ff == NULL && fd >= 0) {
+        /* fdopen failed and took no ownership: close the raw fd. */
+        close(fd);
+    }
     int wrote = ff ? fputs("fd", ff) : -1;
     int closed = ff ? fclose(ff) : -1;
     char rb[2] = {0, 0};
@@ -292,10 +296,12 @@ static void cleanup(void) {
     unlink("pst-fbuf.tmp");
     unlink("pst-renamed.tmp");
     unlink("pst-unlink.tmp");
+    unlink("pst-file.tmp");
     unlink("pst-sym.lnk");
     unlink("pst-sym.target");
     unlink("pst.d/inner.tmp");
     rmdir("pst.d");
+    rmdir("pst-empty.d");
 }
 
 static void test_files(void) {
@@ -363,11 +369,15 @@ static void test_files(void) {
           (md == 0 || errno == EEXIST) &&
           stat("pst.d", &st) == 0 && S_ISDIR(st.st_mode));
 
-    /* rmdir: only an empty directory goes away. */
-    mkdir("pst-empty.d", 0755);
+    /* rmdir: only an empty directory goes away. The create keeps the
+     * same 0 || EEXIST tolerance as above and additionally checks via
+     * stat that the object really is a directory. */
+    int md2 = mkdir("pst-empty.d", 0755);
+    int empty_ok = (md2 == 0 || errno == EEXIST) &&
+                   stat("pst-empty.d", &st) == 0 && S_ISDIR(st.st_mode);
     int rm = rmdir("pst-empty.d");
     int gone2 = stat("pst-empty.d", &st);
-    check("files: rmdir", rm == 0 && gone2 == -1);
+    check("files: rmdir", empty_ok && rm == 0 && gone2 == -1);
 
     /* openat: opens relative to a real directory descriptor. */
     int dfd = open("pst.d", O_RDONLY | O_DIRECTORY);
@@ -609,7 +619,8 @@ static void test_syscalls(void) {
           missing_fd == -1 && errno == ENOENT);
 }
 
-static int signal_count;
+/* volatile int, not sig_atomic_t: libgs_c does not define the type. */
+static volatile int signal_count;
 
 static void count_handler(int sig) {
     (void)sig;
@@ -683,15 +694,20 @@ static void test_signals(void) {
           probe0 == 0 && sent == 0 && signal_count == 1);
 
     /* sigprocmask: the probe bit is really blocked while the probe set
-     * is installed, and the old mask comes back. */
-    sigset_t probe, oldmask, now;
+     * is installed, the old mask comes back, and a third probe with an
+     * empty set observes the restored mask: the USR1 bit reads clear. */
+    sigset_t probe, oldmask, now, empty, final;
     sigemptyset(&probe);
     sigaddset(&probe, SIGUSR1);
+    sigemptyset(&empty);
     int mask_set = sigprocmask(SIG_BLOCK, &probe, &oldmask);
     int mask_restored = sigprocmask(SIG_SETMASK, &oldmask, &now);
+    int mask_empty = sigprocmask(SIG_BLOCK, &empty, &final);
     check("signals: sigprocmask",
           mask_set == 0 && mask_restored == 0 &&
-          (now & (1UL << (SIGUSR1 - 1))) != 0);
+          (now & (1UL << (SIGUSR1 - 1))) != 0 &&
+          mask_empty == 0 &&
+          (final & (1UL << (SIGUSR1 - 1))) == 0);
 }
 
 /*
@@ -699,7 +715,7 @@ static void test_signals(void) {
  * written before it exits; the join or the deferred drain that follows
  * orders that write with the parent's read, so the hand-off values need
  * no lock. Flags the main thread polls while a worker still runs are
- * volatile ints.
+ * volatile ints - no atomics in libgs_c; the mutex orders the handshake.
  */
 
 static pthread_t join_worker_self;
@@ -708,7 +724,7 @@ static volatile int join_worker_returned;
 static pthread_key_t key_with_dtor;
 static int key_payload;
 static volatile int key_dtor_calls;
-static volatile const void *key_dtor_value;
+static void *key_dtor_value;
 
 /* An all-zero mutex equals PTHREAD_MUTEX_INITIALIZER. */
 static pthread_mutex_t mutex_hold;    /* held by the worker until asked */
@@ -727,6 +743,12 @@ static pthread_mutex_t mutex_bcast;
 static pthread_cond_t cond_bcast;
 static volatile int bcast_waiters;
 static volatile int bcast_awake;
+/* Set on the wait-assembly timeout: the workers leave without waiting,
+ * so the joins cannot hang and the ok-line fails through the flag. */
+static volatile int bcast_abort;
+
+static pthread_mutex_t mutex_detach;
+static volatile int detach_ready;
 
 static pthread_mutex_t mutex_time;
 static pthread_cond_t cond_mono;      /* initialized with CLOCK_MONOTONIC */
@@ -735,7 +757,8 @@ static void *join_worker(void *arg) {
     (void)arg;
     join_worker_self = pthread_self();
     pthread_exit((void *)0x5A5A);
-    /* Reached only if pthread_exit returned, which it must not. */
+    /* Belt-and-braces: pthread_exit is noreturn, yet the optimizer may
+     * drop this line even at -O0. */
     join_worker_returned = 1;
     return 0;
 }
@@ -793,6 +816,11 @@ static void *bcast_worker(void *arg) {
     (void)arg;
     pthread_mutex_lock(&mutex_bcast);
     bcast_waiters++;
+    if (bcast_abort) {
+        /* The parent gave up on the broadcast: leave without waiting. */
+        pthread_mutex_unlock(&mutex_bcast);
+        return 0;
+    }
     pthread_cond_wait(&cond_bcast, &mutex_bcast);
     bcast_awake++;
     pthread_mutex_unlock(&mutex_bcast);
@@ -808,9 +836,13 @@ static void *sleep_worker(void *arg) {
 
 static void *detach_worker(void *arg) {
     (void)arg;
-    /* Outlive the detach and the refused join, so both act on a running
-     * thread rather than on one that has already queued its stack. */
-    struct timespec delay = {0, 30000000L}; /* 30 ms */
+    /* Publish readiness under the mutex, then sleep long enough that
+     * the detach and the refused join land on a running thread, not on
+     * one that has already queued its stack. */
+    pthread_mutex_lock(&mutex_detach);
+    detach_ready = 1;
+    pthread_mutex_unlock(&mutex_detach);
+    struct timespec delay = {0, 200000000L}; /* 200 ms */
     nanosleep(&delay, 0);
     pthread_exit(0);
 }
@@ -887,8 +919,14 @@ static void test_threads(void) {
     int hc = pthread_create(&holder, 0, mutex_worker, 0);
     wait_for(&mutex_worker_holds);
     int probe = hc == 0 ? pthread_mutex_trylock(&mutex_hold) : -1;
+    /* The probe must fail with EBUSY while the worker holds the mutex.
+     * If it wrongly succeeded, the protocol is broken: fail the line and
+     * skip the lock below rather than self-deadlocking on a mutex main
+     * now holds, and leave without unlocking a lock the worker still
+     * believes it owns. On the normal EBUSY main holds no mutex here. */
+    int probe_busy = probe == EBUSY;
     mutex_release_request = 1;
-    int locked = hc == 0 && mutex_worker_holds
+    int locked = probe_busy && mutex_worker_holds
         ? pthread_mutex_lock(&mutex_hold) : -1;
     int relocked = locked == 0 ? pthread_mutex_unlock(&mutex_hold) : -1;
     int hjoined = hc == 0 ? pthread_join(holder, 0) : -1;
@@ -947,7 +985,11 @@ static void test_threads(void) {
           signalled == 0 && wake_unlock == 0 && cond_worker_woke == 1);
 
     /* broadcast: one call wakes all three sleepers, and the count is
-     * checked under the same mutex the workers increment under. */
+     * checked under the same mutex the workers increment under. If the
+     * three waiters never assemble within the one-second bound, the
+     * timeout path aborts them under the mutex instead of broadcasting:
+     * every worker leaves, the joins below complete, and the ok-line
+     * fails through the abort flag rather than hanging the run. */
     pthread_t waiters[3];
     int created_all = 1;
     for (int i = 0; i < 3; i++) {
@@ -957,6 +999,12 @@ static void test_threads(void) {
     }
     int bcast_ready = created_all
         ? wait_count_locked(&mutex_bcast, &bcast_waiters, 3) : 0;
+    if (created_all && !bcast_ready) {
+        pthread_mutex_lock(&mutex_bcast);
+        bcast_abort = 1;
+        pthread_cond_broadcast(&cond_bcast);
+        pthread_mutex_unlock(&mutex_bcast);
+    }
     int broadcast = bcast_ready ? pthread_cond_broadcast(&cond_bcast) : -1;
     int bcast_unlock = bcast_ready ? pthread_mutex_unlock(&mutex_bcast) : -1;
     int bcast_joined = 1;
@@ -967,7 +1015,7 @@ static void test_threads(void) {
     }
     check("threads: cond_broadcast",
           broadcast == 0 && bcast_unlock == 0 && created_all && bcast_joined &&
-          bcast_awake == 3);
+          bcast_awake == 3 && bcast_abort == 0);
 
     /* once: the initializer runs exactly once across the worker and the
      * main thread, and both callers report success. */
@@ -993,7 +1041,7 @@ static void test_threads(void) {
           kjoined == 0 && key_ret == (void *)1 && key_dtor_calls == 1 &&
           key_dtor_value == (void *)&key_payload);
     check("threads: getspecific",
-          pthread_getspecific(key_with_dtor) == NULL);
+          kc == 0 && pthread_getspecific(key_with_dtor) == NULL);
 
     int deleted = pthread_key_delete(key_with_dtor);
     int deleted_again = pthread_key_delete(key_with_dtor);
@@ -1054,13 +1102,29 @@ static void test_threads(void) {
     }
 
     /* detach: a joinable worker can be detached, and the detached thread
-     * is no longer joinable. */
+     * is no longer joinable. The handshake keeps the worker alive across
+     * both calls: main proceeds only after the worker has published
+     * detach_ready under the mutex and gone into a 200 ms sleep, so the
+     * detach and the join act on a running thread instead of racing its
+     * exit, scheduler-independent. */
     pthread_t detach_thread;
     size_t deferred_start = __gs_deferred_total();
     int dt = pthread_create(&detach_thread, 0, detach_worker, 0);
-    int detached = dt == 0 ? pthread_detach(detach_thread) : -1;
-    int detach_join = dt == 0 ? pthread_join(detach_thread, 0) : -1;
-    check("threads: detach", detached == 0 && detach_join == EINVAL);
+    int detach_wait = dt == 0
+        ? wait_count_locked(&mutex_detach, &detach_ready, 1) : 0;
+    int detach_unlock = detach_wait
+        ? pthread_mutex_unlock(&mutex_detach) : -1;
+    int detached = dt == 0 && detach_wait && detach_unlock == 0
+        ? pthread_detach(detach_thread) : -1;
+    int settled = -1;
+    if (detached == 0) {
+        struct timespec settle = {0, 5000000L}; /* 5 ms */
+        settled = nanosleep(&settle, 0);
+    }
+    int detach_join = detached == 0 ? pthread_join(detach_thread, 0) : -1;
+    check("threads: detach",
+          detach_wait == 1 && detach_unlock == 0 && detached == 0 &&
+          settled == 0 && detach_join == EINVAL);
 
     /* Three more workers are created detached through the attribute. */
     int spawn_ok = 1;
@@ -1092,6 +1156,7 @@ static void test_threads(void) {
           pthread_mutex_destroy(&mutex_hold) == 0 &&
           pthread_mutex_destroy(&mutex_wake) == 0 &&
           pthread_mutex_destroy(&mutex_bcast) == 0 &&
+          pthread_mutex_destroy(&mutex_detach) == 0 &&
           pthread_mutex_destroy(&mutex_time) == 0);
     check("threads: cond_destroy",
           pthread_cond_destroy(&cond_wake) == 0 &&

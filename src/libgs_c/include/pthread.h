@@ -7,11 +7,12 @@
 /*
  * A minimal pthread ABI for the freestanding library: pthread_t is the
  * pointer to the thread's control block, and the attributes carry the
- * requested stack size, the detach state and, once pthread_getattr_np
- * filled them, the address and the size of a running thread's stack.
- * There is no binary compatibility with another libc: the object
- * layouts below are libgs_c's own, and a statically initialized object
- * is all zeros.
+ * requested stack size and the detach state, which
+ * pthread_attr_getdetachstate hands back; once pthread_getattr_np has
+ * filled them, they also carry the address and the size of a running
+ * thread's stack. There is no binary compatibility with another libc:
+ * the object layouts below are libgs_c's own, and a statically
+ * initialized object is all zeros.
  */
 
 struct gs_tcb;
