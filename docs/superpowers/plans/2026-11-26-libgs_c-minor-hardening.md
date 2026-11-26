@@ -37,6 +37,7 @@
 - Create: `test/freestanding/mathcheck_selftest.py`
 - Create: `test/freestanding/math_case_counts.txt`
 - Modify: `test/freestanding/mathcheck.py` (`--record` пишет счётчики; `--check` сверяет; сортировка baseline; docstring)
+- Modify: `test/freestanding/math_cases.h` (переименование float-кейса, docstring бинарных таблиц)
 - Modify: `test/freestanding/check.py` (вызов самотеста до math-гейта)
 - Modify: `docs/design/freestanding_libgs_c_s3_remainder.md` (§4.2: одна фраза про недостижимость inf-полосы для width 64)
 
@@ -47,7 +48,7 @@
 - [ ] **Step 1: Написать падающий самотест**
 
 `mathcheck_selftest.py` вызывает `mathcheck.compare` на синтетических парах:
-`ref == max` (ours=max PASS, ours=inf FAIL); `ref = max + 0.5*ulp` (max и inf PASS); `ref = max + 0.5*ulp + eps` (только inf); `ref < 2^-1074` (0 и min PASS, 2*min FAIL, чужой знак FAIL); `ref = 2^-1074` (общая ветка, 0 = 1 ULP); NaN-класс; inf с неверным знаком. Плюс три пробы счётчиков (на текущем коде они FAIL - RED для Step 3): (а) `math_case_counts.txt` отсутствует -> `--check` ненулевой; (б) из /tmp-копии выходов удалены все строки одной REQUIRED-функции -> FAIL; (в) счётчик одной функции ниже записанного -> FAIL.
+`ref == max` (ours=max PASS, ours=inf FAIL); `ref = max + 0.5*ulp` (max и inf PASS); `ref = max + 0.5*ulp + eps` (только inf); `ref < 2^-1074` (0 и min PASS, 2*min FAIL, чужой знак FAIL); `ref = 2^-1074` (общая ветка, 0 = 1 ULP); NaN-класс; inf с неверным знаком. Плюс три пробы счётчиков: (а) на текущем коде `math_case_counts.txt` отсутствует -> `--check` FAIL (RED для Step 3); (б) регрессионная проба - из /tmp-копии выходов удалены все строки одной REQUIRED-функции -> FAIL (сейчас это ловит `require_functions`/корпусное сравнение; проба фиксирует покрытие); (в) счётчик одной функции ниже записанного -> FAIL (на текущем коде FAIL, т.к. файла нет).
 Синтетические пары подаются в `compare` напрямую как кортежи состояния (`("normal", sign, Fraction)`, `"zero"`, `"inf"`, `"nan"`), а не через `reference_entry`: пара hi+lo не может представить `2^-1075`. Запустить: `python3 test/freestanding/mathcheck_selftest.py`; Expected: граничные проверки PASS, проба счётчиков FAIL (текущий `--check` про неё не знает — это RED для Step 3).
 
 - [ ] **Step 2: Реализовать самотест**
@@ -56,7 +57,7 @@
 
 - [ ] **Step 3: Счётчики кейсов**
 
-В `measure()` собирать `{name: len(cases)}`; выделить `check_case_counts(measured, path)`. `--record` пишет `math_case_counts.txt` рядом с baseline (строки `<name> <count>`, сортировка по имени). `--check` вызывает `check_case_counts` и падает на трёх пробах из Step 1: файл отсутствует, REQUIRED-функция без строки, счётчик ниже записанного. Интеграционная RED-проба: удалить один кейс из `math_cases.h`, пересобрать выходы, `--record`+`--check` дают FAIL по счётчику.
+Счётчики собираются отдельно от ULP-максимумов: `measure()` возвращает `(measured, counts, problems)`, где `counts = {name: len(случаев функции)}`; оба потребителя (`check()` и `--record`) получают третий элемент. `check_case_counts(counts, path)` падает на трёх пробах из Step 1: файл отсутствует, REQUIRED-функция без строки, счётчик ниже записанного. `--record` пишет `math_case_counts.txt` (строки `<name> <count>`, сортировка по имени). Интеграционная RED-проба: `--record` на полном корпусе, затем удалить один кейс из `math_cases.h`, пересобрать выходы и вызвать только `--check` (без `--record`) - FAIL по счётчику; порядок важен, потому что `--record` переписывает счётчик вниз.
 
 - [ ] **Step 4: Порядок baseline и docstring**
 
@@ -89,13 +90,13 @@ Expected: self-test PASS (включая три пробы счётчиков); 
 
 - `setvbuf` (_IONBF): после `fputc('Z')` открыть файл вторым fd и прочитать байт **до** `fclose`; контраст `_IOFBF`: до `fflush` байта не видно.
 - `calloc`: `malloc(16*sizeof(unsigned))` -> заполнить `0xFF` -> `free` -> `calloc(16, sizeof(unsigned))` -> все нули.
-- `lstat`: проверить `pst-sym.lnk` (ссылка уже создаётся): `lstat` даёт `S_IFLNK`, `stat` - цель.
+- `lstat`: перенести проверку после создания `pst-sym.lnk` (сейчас `lstat` стоит раньше ссылки): `lstat` даёт `S_IFLNK`, `stat` - цель; `POSIX_SYMBOLS` не меняется.
 - `kill`: после `raise` сбросить `signal_count`, вызвать `kill(getpid(), SIGUSR1)` в однопоточном месте и требовать `signal_count == 1`.
 - `pthread_cond_wait`: рабочий возвращает код через `pthread_exit((void *)(long)rc)`; `join` проверяет `retval == 0`.
 - `pthread_attr_getdetachstate`: свежий `attr` читается как `PTHREAD_CREATE_JOINABLE` до `setdetachstate`.
 - `getppid`: `ppid > 0 || getpid() == 1`, плюс `ppid != getpid()` и повторный вызов даёт то же значение.
 - `syscall`: хвостовые аргументы `(long)0`, не `0`.
-- `sizeof`-тавтологии (`errno`, `environ`, `sigset_t`) заменить на runtime-свойства: `environ != NULL` и содержит запись с `GS_POSIX_MARKER=gs-posix`; `errno` через failing syscall: `open("pst-nosuch.tmp", O_RDONLY)` возвращает -1 и `errno == ENOENT`; `sigemptyset` + `sigismember` для `SIGUSR1`.
+- `sizeof`-тавтологии (`errno`, `environ`, `sigset_t`) заменить на runtime-свойства: `environ != NULL` и содержит запись с `GS_POSIX_MARKER=gs-posix`; `errno` через failing syscall: `open("pst-nosuch.tmp", O_RDONLY)` возвращает -1 и `errno == ENOENT`; `sigset_t`: заполнить сырые байты (`memset(&set, 0xff, sizeof set)` через `unsigned long`-прокладку), `sigemptyset(&set)` обнуляет - сравнение `memcmp` с нулевым набором; `sigismember` в libgs_c нет и не добавляется.
 
 - [ ] **Step 2: Проверить**
 
@@ -124,15 +125,12 @@ Expected: `run.py` печатает одну PASS-строку; счётчик 1
 
 - [ ] **Step 2: Detach-then-join окно**
 
-Рабочий ставит `detach_ready = 1` непосредственно перед длинным `nanosleep`; main под мьютексом ждёт `detach_ready` (таймаут 1 с), затем `pthread_detach`, затем короткий `nanosleep` и `join` с ожиданием `EINVAL`. Это исключает освобождение TCB до detach; сон рабочего удлиняется до 200 мс, чтобы окно не зависело от планировщика.
+Рабочий ставит `detach_ready = 1` под `mutex_detach` непосредственно перед длинным (200 мс) `nanosleep`; main ждёт флаг в цикле `lock -> check -> unlock -> nanosleep` (wait_count_locked-стиль, лимит 1 с), затем `pthread_detach`, затем короткий `nanosleep` и `join` с ожиданием `EINVAL`. Это исключает освобождение TCB до detach; сон рабочего удлиняется до 200 мс, чтобы окно не зависело от планировщика.
 
-- [ ] **Step 3: Watchdog pause-протокола**
+- [ ] **Step 3: Флаги и мелочи**
 
-`sigaction` для SIGALRM с флагом `pause_timed_out`; после установки обработчиков `alarm(2)`; если `pause()` вернулся по SIGALRM (`pause_timed_out`), печатать FAIL `pause protocol hung` вместо зависания; `alarm(0)` после успеха.
-
-- [ ] **Step 4: Флаги и мелочи**
-
-- Флаги, читаемые из обработчика, - `volatile sig_atomic_t`; кросс-поточные флаги - `volatile int` с комментарием «no atomics in libgs_c; the mutex orders the handshake»; опрос - через существующий паттерн `wait_for(volatile int *, timeout)`.
+- Флаги, читаемые из обработчика, - `volatile sig_atomic_t`; кросс-поточные флаги - `volatile int` с комментарием «no atomics in libgs_c; the mutex orders the handshake»; опрос - через существующий хелпер `wait_for(volatile int *flag)` с внутренним лимитом 1 с.
+- Watchdog для pause-протокола не вводится: `alarm`/`SIGALRM`/`SYS_alarm` в libgs_c нет, а добавлять их - изменение ABI вне плана; страховкой служат таймауты харнесса (`run_and_check` 60 с, chroot 60 с) и конверсия `TimeoutExpired` -> FAIL из Task 4.
 - Маска сигналов: третий `sigprocmask(SIG_BLOCK, &empty, &final)` и проверка `(final & SIGUSR1-bit) == 0` (восстановление наблюдаемо).
 - `key_dtor_value`: квалификатор `static void *` (volatile стоит не на том объекте).
 - `fdopen`-ветка: при `ff == NULL && fd >= 0` закрыть `fd`.
@@ -188,7 +186,7 @@ mkdir -p /tmp/gs-other && cp build/goose build/libgs_c.sym /tmp/gs-other/
 python3 test/freestanding/check.py --exe /tmp/gs-other/goose 2>&1 | grep -c "must be build/goose"
 ```
 
-Expected: PASS на штатном пути; нестандартный `--exe` отвергнут с внятным сообщением (валидация `--exe` в `main()` переносится выше проверки манифеста). Commit `test: harden the freestanding harness diagnostics`.
+Expected: PASS на штатном пути; нестандартный `--exe` отвергнут с внятным сообщением (валидация `--exe` в `main()` переносится выше проверки манифеста); `run.py --fixture` ловит `RuntimeError` хелпера таймаута и печатает FAIL. Commit `test: harden the freestanding harness diagnostics`.
 
 ---
 
