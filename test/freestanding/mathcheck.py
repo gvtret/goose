@@ -20,13 +20,13 @@ below 2^-1074 (2^-149 for float) hi + lo collapses onto the target grid
 and the oracle cannot resolve smaller steps; such cases pass only
 through the class and sign comparison of the underflow path.
 
-For width 64 the overflow band (max, max + ulp/2] never reaches the
-comparator: the emitter rounds the long double reference to nearest,
-so an interior band point prints hi=DBL_MAX with a finite positive lo,
-and the exact endpoint max + ulp/2 rounds up to an inf reference
-(hi=inf with an unusable lo).  Only the float grid represents the
-band exactly, and no corpus case falls in it, so the self-test probes
-the rule synthetically on both grids.  --record writes the
+For width 64 no corpus case falls in the overflow band (max, max +
+ulp/2]: the emitter rounds the long double reference to nearest, so
+an interior band point prints hi=DBL_MAX with a finite positive lo
+and does reach compare, and only the exact endpoint max + ulp/2
+rounds up to an inf reference (hi=inf with an unusable lo).  Only the
+float grid represents the band exactly, and the self-test probes the
+rule synthetically on both 64- and 32-bit grids.  --record writes the
 per-function maxima of the freestanding results into the baseline and
 the per-function case counts next to it; --check enforces measured
 <= baseline, requires a baseline entry for every measured function

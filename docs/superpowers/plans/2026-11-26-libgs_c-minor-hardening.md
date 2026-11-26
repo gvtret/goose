@@ -39,7 +39,7 @@
 - Modify: `test/freestanding/mathcheck.py` (`--record` пишет счётчики; `--check` сверяет; сортировка baseline; docstring)
 - Modify: `test/freestanding/math_cases.h` (переименование float-кейса, docstring бинарных таблиц)
 - Modify: `test/freestanding/check.py` (вызов самотеста до math-гейта)
-- Modify: `docs/design/freestanding_libgs_c_s3_remainder.md` (§4.2: одна фраза про недостижимость inf-полосы для width 64)
+- Modify: `docs/design/freestanding_libgs_c_s3_remainder.md` (§4.2: одна фраза про полосу для width 64 - `hi=DBL_MAX` внутри полосы, `hi=inf` только на точном конце)
 
 **Interfaces:**
 - Consumes: `mathcheck.compare(ours, reference, width, limit)`; выходы `run.py --math-accuracy`.
