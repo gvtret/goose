@@ -1,7 +1,9 @@
 # libgs_c: остаток S3 - posix_selftest и transcendental-математика
 
 Дата: 2026-11-25.
-Статус: проект на согласование, ревью системного эксперта учтено.
+Статус: реализовано (ветка `freestanding-libc`, план
+`2026-11-25-libgs_c-s3-remainder`, задачи 1-12 выполнены; приёмка -
+`python3 test/freestanding/check.py --exe build/goose`).
 Связанные документы: `docs/design/freestanding_libgs_c.md` (общий дизайн v1),
 `docs/superpowers/plans/2026-11-23-freestanding-libgs_c.md` (план S1-S3).
 

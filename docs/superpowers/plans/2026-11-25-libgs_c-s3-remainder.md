@@ -71,7 +71,7 @@ Line format produced by `t_mathaccel.c`:
 - `--record` обновляет baseline измеренными максимумами и печатает их по функциям.
 - `--check` требует запись в baseline для каждой функции из freestanding-вывода, падает при отсутствии записи или `measured > baseline`; проверяет glibc-сигнал не более 4 ULP и класс/знак `inf`/`NaN`/нулей.
 
-- [ ] **Step 1: Скачать и проверить musl**
+- [x] **Step 1: Скачать и проверить musl**
 
 ```bash
 cd /tmp
@@ -80,15 +80,15 @@ sha256sum musl-1.2.5.tar.gz   # a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90
 tar xzf musl-1.2.5.tar.gz
 ```
 
-- [ ] **Step 2: Написать падающий тест**
+- [x] **Step 2: Написать падающий тест**
 
 Создать `math_cases.h` с макросами `sin`/`sinf` (значения `0.0`, `-0.0`, `0.5`, `1.0`, `-1.0`, `3.14159...`, `1e100`, `1e300`, `-1e300`, `inf`, `nan`, субнормаль), `t_mathaccel.c` с тремя режимами (`GS_MATH_FREESTANDING` по умолчанию, `GS_MATH_GLIBC`, `GS_MATH_LONGDOUBLE`) и `mathcheck.py` с формулой ULP, baseline, glibc-сигналом и проверкой класса/знака.
 
-- [ ] **Step 3: Реализовать режим `run.py --math-accuracy`**
+- [x] **Step 3: Реализовать режим `run.py --math-accuracy`**
 
 Freestanding-вариант собирается существующими `CFLAGS`/`LDFLAGS` с `-DGS_MATH_FREESTANDING`; hosted-варианты - `cc -O2 -DGS_MATH_GLIBC` и `cc -O2 -DGS_MATH_LONGDOUBLE` с `-lm`, без `-nostdinc`. Режим падает, если любая сборка или запуск неуспешны, и пишет три `.txt` в `--out`.
 
-- [ ] **Step 4: Убедиться, что тест падает**
+- [x] **Step 4: Убедиться, что тест падает**
 
 ```bash
 python3 test/freestanding/run.py --math-accuracy --out /tmp/gs-math
@@ -96,7 +96,7 @@ python3 test/freestanding/run.py --math-accuracy --out /tmp/gs-math
 
 Expected: FAIL на линковке freestanding-варианта, `undefined reference to 'sin'` и `'sinf'`.
 
-- [ ] **Step 5: Добавить заголовки**
+- [x] **Step 5: Добавить заголовки**
 
 В `src/libgs_c/include/math.h` после `NAN`:
 
@@ -108,7 +108,7 @@ double scalbn(double x, int n);
 float scalbnf(float x, int n);
 ```
 
-- [ ] **Step 6: Адаптировать `libm.h` и шим `features.h`**
+- [x] **Step 6: Адаптировать `libm.h` и шим `features.h`**
 
 `src/libgs_c/math/musl/features.h`:
 
@@ -123,11 +123,11 @@ float scalbnf(float x, int n);
 
 В копии musl `libm.h`: удалить `#include <endian.h>`, `#include "fp_arch.h"`, все ветки `ldshape`, `fp_barrierl` и прототипы `long double`; добавить `#include <features.h>`; оставить `float_t`/`double_t`, `fp_barrier`, `fp_force_eval`, `eval_as_*`, `predict_*`, `WANT_ROUNDING 1`; локально отключить `-Wunused-but-set-variable` для `fp_force_eval*`.
 
-- [ ] **Step 7: Добавить исходники и include в CMake**
+- [x] **Step 7: Добавить исходники и include в CMake**
 
 В `src/libgs_c/CMakeLists.txt` добавить `target_include_directories(libgs_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/math/musl)` и перечислить `math/musl/sin.c`, `sinf.c`, `__sin.c`, `__cos.c`, `__sindf.c`, `__cosdf.c`, `__rem_pio2.c`, `__rem_pio2f.c`, `__rem_pio2_large.c`, `__math_invalid.c`, `__math_invalidf.c`, `__math_divzero.c`, `__math_divzerof.c`, `__math_oflow.c`, `__math_oflowf.c`, `__math_uflow.c`, `__math_uflowf.c`, `__math_xflow.c`, `__math_xflowf.c`, `scalbn.c`, `scalbnf.c`.
 
-- [ ] **Step 8: Собрать, записать baseline и проверить**
+- [x] **Step 8: Собрать, записать baseline и проверить**
 
 ```bash
 cmake --build build -j8
@@ -139,7 +139,7 @@ nm -u /tmp/gs-math/freestanding   # пусто
 
 Expected: `--record` печатает максимумы `sin`/`sinf`; `--check` PASS; класс/знак специальных значений PASS; glibc-сигнал <= 4 ULP; `nm -u` пуст.
 
-- [ ] **Step 9: Записать baseline и commit**
+- [x] **Step 9: Записать baseline и commit**
 
 `math_ulp_baseline.txt`: шапка с компилятором, флагами и датой, строки `sin <max>`, `sinf <max>`.
 
@@ -159,15 +159,15 @@ git commit -m "libc: vendor musl math scaffolding and sin"
 - Consumes: `libm.h`, `__rem_pio2*`, `__sin/__cos/__sindf/__cosdf`, `__math_*`, `scalbn` из Task 1.
 - Produces: 12 новых символов `cos/cosf/tan/tanf/asin/asinf/acos/acosf/atan/atanf/atan2/atan2f` (всего 14 тригонометрических с `sin`/`sinf`); все в `libgs_c.a`.
 
-- [ ] **Step 1: Расширить падающий тест**
+- [x] **Step 1: Расширить падающий тест**
 
 Добавить случаи `cos`, `tan`, `asin` (`±1`, значения у границы), `acos`, `atan`, `atan2(0,0)`, `atan2(±inf,±inf)`, большие аргументы и швы сокращения (`3π/4`, `5π/4`, `7π/4`, `9π/4`). Для `atan2` добавить в `math_cases.h` таблицу двухаргументных случаев и поддержку в `t_mathaccel.c`/`mathcheck.py`. Запустить `run.py --math-accuracy`; Expected: FAIL `undefined reference to 'cos'`.
 
-- [ ] **Step 2: Копировать файлы и добавить в CMake**
+- [x] **Step 2: Копировать файлы и добавить в CMake**
 
 Скопировать 14 файлов из `/tmp/musl-1.2.5/src/math` (12 функций и `__tan`/`__tandf`), перечислить в `CMakeLists.txt`.
 
-- [ ] **Step 3: Собрать и проверить**
+- [x] **Step 3: Собрать и проверить**
 
 ```bash
 cmake --build build -j8
@@ -178,7 +178,7 @@ python3 test/freestanding/mathcheck.py --out /tmp/gs-math --baseline test/freest
 
 Expected: все 14 символов PASS; `nm --format=posix build/libgs_c.a | awk '$2=="T"{print $1}'` содержит каждый.
 
-- [ ] **Step 4: Обновить baseline и commit**
+- [x] **Step 4: Обновить baseline и commit**
 
 Добавить строки максимумов; commit `libc: add the musl trigonometry`.
 
@@ -193,10 +193,10 @@ Expected: все 14 символов PASS; `nm --format=posix build/libgs_c.a | 
 - Consumes: все `__math_*` helpers из Task 1, `scalbn`; data-таблицы.
 - Produces: `exp/expf/exp2/exp2f/expm1/expm1f/log/logf/log2/log2f/log10/log10f/log1p/log1pf`.
 
-- [ ] **Step 1: Добавить падающие случаи** (`log(0)`, `log(-1)`, `exp(710)`, `exp(-745)`, `expm1` у нуля, `log1p(-1)`, `log2` степени двойки). Expected: FAIL на `undefined reference to 'exp'`.
-- [ ] **Step 2: Копировать 20 `.c` (14 функций и 6 data-таблиц) и 6 `.h`, добавить в CMake.**
-- [ ] **Step 3: Собрать, записать и проверить** (`run.py`, затем `mathcheck.py --record`, затем `--check`). Expected: все PASS, ULP <= 2.
-- [ ] **Step 4: Обновить baseline и commit** `libc: add the musl exp and log family`.
+- [x] **Step 1: Добавить падающие случаи** (`log(0)`, `log(-1)`, `exp(710)`, `exp(-745)`, `expm1` у нуля, `log1p(-1)`, `log2` степени двойки). Expected: FAIL на `undefined reference to 'exp'`.
+- [x] **Step 2: Копировать 20 `.c` (14 функций и 6 data-таблиц) и 6 `.h`, добавить в CMake.**
+- [x] **Step 3: Собрать, записать и проверить** (`run.py`, затем `mathcheck.py --record`, затем `--check`). Expected: все PASS, ULP <= 2.
+- [x] **Step 4: Обновить baseline и commit** `libc: add the musl exp and log family`.
 
 ### Task 4: pow, hypot, cbrt
 
@@ -208,10 +208,10 @@ Expected: все 14 символов PASS; `nm --format=posix build/libgs_c.a | 
 - Consumes: `exp_data` и `pow_data` для `pow`, `exp2f_data` и `powf_data` для `powf`; `__math_*` из Task 1.
 - Produces: `pow/powf/hypot/hypotf/cbrt/cbrtf`.
 
-- [ ] **Step 1: Случаи** `pow(0,0)`, `pow(2,10)`, `pow(-2,3)`, `pow(1e300,2)`, `pow(2,-1074)`, `hypot(3,4)`, `hypot(1e300,1e300)`, `cbrt(-8)`. Expected: FAIL `undefined reference to 'pow'`.
-- [ ] **Step 2: Копировать 8 `.c` и `.h`, добавить в CMake.**
-- [ ] **Step 3: Собрать, записать и проверить** (`--record`, затем `--check`). Expected: PASS; `pow`/`hypot`/`cbrt` ULP <= 2.
-- [ ] **Step 4: Baseline и commit** `libc: add musl pow, hypot and cbrt`.
+- [x] **Step 1: Случаи** `pow(0,0)`, `pow(2,10)`, `pow(-2,3)`, `pow(1e300,2)`, `pow(2,-1074)`, `hypot(3,4)`, `hypot(1e300,1e300)`, `cbrt(-8)`. Expected: FAIL `undefined reference to 'pow'`.
+- [x] **Step 2: Копировать 8 `.c` и `.h`, добавить в CMake.**
+- [x] **Step 3: Собрать, записать и проверить** (`--record`, затем `--check`). Expected: PASS; `pow`/`hypot`/`cbrt` ULP <= 2.
+- [x] **Step 4: Baseline и commit** `libc: add musl pow, hypot and cbrt`.
 
 ### Task 5: Гиперболические, замыкание 40 символов
 
@@ -224,10 +224,10 @@ Expected: все 14 символов PASS; `nm --format=posix build/libgs_c.a | 
 - Consumes: `exp`, `expm1`, `__math_*`.
 - Produces: `sinh/sinhf/cosh/coshf/tanh/tanhf`; all 40 runtime symbols defined.
 
-- [ ] **Step 1: Случаи** `sinh(1)`, `sinh(710)`, `cosh(1)`, `cosh(710)`, `tanh(1)`, `tanh(0.1)`, `tanh(0.2)`, `tanh(0.2345)`, `tanh(0.2554)` (зона документированной ошибки musl). Expected: FAIL `undefined reference to 'tanh'`.
-- [ ] **Step 2: Копировать 8 файлов, добавить в CMake.**
-- [ ] **Step 3: Собрать и проверить.** Expected: `tanh`/`tanhf` <= 3, остальные <= 2; `mathcheck.py` PASS.
-- [ ] **Step 4: Проверить замыкание**
+- [x] **Step 1: Случаи** `sinh(1)`, `sinh(710)`, `cosh(1)`, `cosh(710)`, `tanh(1)`, `tanh(0.1)`, `tanh(0.2)`, `tanh(0.2345)`, `tanh(0.2554)` (зона документированной ошибки musl). Expected: FAIL `undefined reference to 'tanh'`.
+- [x] **Step 2: Копировать 8 файлов, добавить в CMake.**
+- [x] **Step 3: Собрать и проверить.** Expected: `tanh`/`tanhf` <= 3, остальные <= 2; `mathcheck.py` PASS.
+- [x] **Step 4: Проверить замыкание**
 
 ```bash
 nm --format=posix build/libgs_c.a | awk '$2=="T"{print $1}' | sort -u > /tmp/gs-syms
@@ -239,7 +239,7 @@ done
 
 Expected: пусто.
 
-- [ ] **Step 5: Baseline (`--record`, затем `--check`) и commit** `libc: complete the musl transcendental set`.
+- [x] **Step 5: Baseline (`--record`, затем `--check`) и commit** `libc: complete the musl transcendental set`.
 
 ### Task 6: goose-приложение с математикой
 
@@ -252,7 +252,7 @@ Expected: пусто.
 - Consumes: `stdlib/math.goose`; runtime `gs_sin...`; libgs_c math из Tasks 1-5.
 - Produces: приложение, печатающее `ok app-math\n`.
 
-- [ ] **Step 1: Написать приложение (ожидаемо падающее)**
+- [x] **Step 1: Написать приложение (ожидаемо падающее)**
 
 ```goose
 import std;
@@ -275,11 +275,11 @@ fn main() {
 
 Запустить `goose build --freestanding test/freestanding/t_app_math.goose`; Expected: PASS after Task 5 (до Task 5 - FAIL `undefined reference to 'sin'`).
 
-- [ ] **Step 2: Добавить в harness**
+- [x] **Step 2: Добавить в harness**
 
 `run.py`: `GOOSE_EXPECTED["t_app_math"] = "ok app-math\n"`; `check.py`: `APPS` и `APP_OUTPUT` включают `t_app_math`.
 
-- [ ] **Step 3: Проверить**
+- [x] **Step 3: Проверить**
 
 ```bash
 python3 test/freestanding/run.py --goose-apps
@@ -288,7 +288,7 @@ python3 test/freestanding/check.py --exe build/goose
 
 Expected: `PASS t_app_math: ok app-math`; ELF/манифест/chroot/strace PASS.
 
-- [ ] **Step 4: Commit** `test: add the freestanding math application`.
+- [x] **Step 4: Commit** `test: add the freestanding math application`.
 
 ### Task 7: Лицензии, провенанс, упаковка
 
@@ -305,7 +305,7 @@ Expected: `PASS t_app_math: ok app-math`; ELF/манифест/chroot/strace PAS
 - Consumes: 71 вендоренных файла.
 - Produces: релизный пакет с `licenses/musl/{COPYRIGHT,NOTICE}`; документация о допуске, `errno`, baseline-only.
 
-- [ ] **Step 1: Написать падающий тест упаковки**
+- [x] **Step 1: Написать падающий тест упаковки**
 
 Расширить `run.py --docs --package DIR`: требовать `licenses/musl/COPYRIGHT` и `licenses/musl/NOTICE`. Собрать пакет и запустить:
 
@@ -316,19 +316,19 @@ python3 test/freestanding/run.py --docs --package /tmp/gs-pkg
 
 Expected: FAIL `release package lacks licenses/musl/NOTICE`.
 
-- [ ] **Step 2: Создать файлы лицензий**
+- [x] **Step 2: Создать файлы лицензий**
 
 `COPYRIGHT` - дословный MIT-текст musl; `NOTICE` - уведомления Sun (31 файл) и Arm (18 файлов), извлечённые из заголовков; `README` - провенанс, версия, sha256, список 71 файла и адаптаций.
 
-- [ ] **Step 3: Расширить упаковку**
+- [x] **Step 3: Расширить упаковку**
 
 `LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|RELICENSING)", re.IGNORECASE)`.
 
-- [ ] **Step 4: Документация**
+- [x] **Step 4: Документация**
 
 Обновить четыре документа: провенанс (31 Sun + 18 Arm + 22 MIT-only), 2 ULP/3 для `tanh`, 4 ULP glibc-сигнал, `errno` не ставится, baseline-only без `-mfma`/`-march=native`, функции и таблица 6.
 
-- [ ] **Step 5: Проверить и commit**
+- [x] **Step 5: Проверить и commit**
 
 ```bash
 rm -rf /tmp/gs-pkg && python3 scripts/package_release.py --build build --out /tmp/gs-pkg
@@ -352,7 +352,7 @@ Expected: PASS, `licenses/musl/COPYRIGHT` и `NOTICE` на месте. Commit `d
 - `run.py --fixture X --exe OUT`: собирает и запускает фикстуру, требует код 0 и `EXPECTED`, оставляет `OUT`.
 - `check.py` получает `run_fixture(name, out)` и `check_chroot_lines(path, expected_lines)`.
 
-- [ ] **Step 1: Написать `t_forexit.c`**
+- [x] **Step 1: Написать `t_forexit.c`**
 
 ```c
 #include <stdio.h>
@@ -366,11 +366,11 @@ int main(void) {
 
 `EXPECTED["t_forexit"] = ""`; при возврате `_Exit` `return` сбросит буфер и stdout станет непустым.
 
-- [ ] **Step 2: Расширить `run.py`**
+- [x] **Step 2: Расширить `run.py`**
 
 Добавить `--exe` к режиму `--fixture`; при `--exe` не удалять каталог сборки; `EXPECTED` с пустой строкой уже поддержан.
 
-- [ ] **Step 3: Проверить падающий/проходящий тест**
+- [x] **Step 3: Проверить падающий/проходящий тест**
 
 ```bash
 python3 test/freestanding/run.py --fixture t_forexit --exe /tmp/gs-forexit
@@ -378,7 +378,7 @@ python3 test/freestanding/run.py --fixture t_forexit --exe /tmp/gs-forexit
 
 Expected: PASS, stdout пуст, код 0; затем `check.py` прогоняет его в chroot.
 
-- [ ] **Step 4: Commit** `test: prove _Exit does not flush`.
+- [x] **Step 4: Commit** `test: prove _Exit does not flush`.
 
 ### Task 9: selftest - память, строки, stdio, файлы, каталоги
 
@@ -391,19 +391,19 @@ Expected: PASS, stdout пуст, код 0; затем `check.py` прогоня�
 - Consumes: `run.py --fixture --exe`, `check_chroot_lines` из Task 8.
 - Produces: `posix_selftest` печатает `ok <группа>: <символ>`; код 1 при `FAIL`.
 
-- [ ] **Step 1: Каркас selftest**
+- [x] **Step 1: Каркас selftest**
 
 `static int failures;`, `check(name, condition)`, группы `memory/strings/stdio/files/dirs/qsort`, одна осмысленная проверка на символ: `malloc/calloc/realloc/free`, `memcpy/memmove/memset/memcmp/memchr`, все строковые, `fopen/fdopen/fclose/fread/fwrite/fflush/ferror/fputc/fputs/fprintf/printf/snprintf/vsnprintf/setvbuf/flockfile/funlockfile/getc_unlocked`, `open/openat/close/read/write/lseek/fstat/stat/lstat/mkdir/unlink/rename/rmdir/fsync/fchmod/fcntl`, `opendir/readdir/closedir`, `qsort`.
 
-- [ ] **Step 2: Запустить падающий тест**
+- [x] **Step 2: Запустить падающий тест**
 
 Добавить ожидаемые строки для этих групп в `POSIX_SYMBOLS`, запустить selftest до реализации; Expected: FAIL на отсутствующих `ok`-строках.
 
-- [ ] **Step 3: Дописать проверки и `POSIX_SYMBOLS`**
+- [x] **Step 3: Дописать проверки и `POSIX_SYMBOLS`**
 
 `POSIX_SYMBOLS` - словарь группа -> точные строки; `check.py` сравнивает set(полученных `ok`-строк) с ожидаемым, падает на пропуске/лишней.
 
-- [ ] **Step 4: Проверить**
+- [x] **Step 4: Проверить**
 
 ```bash
 python3 test/freestanding/run.py --fixture posix_selftest --exe /tmp/gs-posix
@@ -412,7 +412,7 @@ python3 test/freestanding/check.py --exe build/goose
 
 Expected: PASS, chroot, набор строк совпал.
 
-- [ ] **Step 5: Commit** `test: add the posix selftest core groups`.
+- [x] **Step 5: Commit** `test: add the posix selftest core groups`.
 
 ### Task 10: selftest - время, окружение, процесс, syscalls, сигналы
 
@@ -426,24 +426,24 @@ Expected: PASS, chroot, набор строк совпал.
 - Consumes: `syscall`, signals, time, process.
 - Produces: группы `time/process/syscalls/signals` покрыты.
 
-- [ ] **Step 1: Failing checks** - добавить ожидаемые строки и проверки, запустить; Expected: FAIL на отсутствующих строках.
-- [ ] **Step 2: `SYS_symlink` и `readlink`**
+- [x] **Step 1: Failing checks** - добавить ожидаемые строки и проверки, запустить; Expected: FAIL на отсутствующих строках.
+- [x] **Step 2: `SYS_symlink` и `readlink`**
 
 Добавить `SYS_symlink 88`; в selftest создать ссылку `syscall(SYS_symlink, target, link, 0, 0, 0, 0)` (шесть аргументов), проверить `readlink`.
 
-- [ ] **Step 3: `pause` без гонки**
+- [x] **Step 3: `pause` без гонки**
 
 Заблокировать SIGUSR1 до `pthread_create`, разблокировать и вызвать `pause()`; рабочий шлёт `kill(getpid(), SIGUSR1)` в цикле 5-10 мс до `done`.
 
-- [ ] **Step 4: `getenv` маркер**
+- [x] **Step 4: `getenv` маркер**
 
 `check.py` ставит `GS_POSIX_MARKER=gs-posix`; при sudo-fallback передаёт `sudo env GS_POSIX_MARKER=gs-posix chroot ...`.
 
-- [ ] **Step 5: `E*`, `SA_RESTORER`, типы**
+- [x] **Step 5: `E*`, `SA_RESTORER`, типы**
 
 `_Static_assert(EAGAIN == 11)`, `_Static_assert(EINVAL == 22)`, `_Static_assert(SA_RESTORER == 0x04000000)`; `sigset_t`/`errno`/`environ` по одной проверке.
 
-- [ ] **Step 6: Проверить и commit** `libc: add SYS_symlink for the selftest` с телом, называющим новые проверки.
+- [x] **Step 6: Проверить и commit** `libc: add SYS_symlink for the selftest` с телом, называющим новые проверки.
 
 ### Task 11: selftest - потоки, ключи, отложенное освобождение
 
@@ -457,20 +457,20 @@ Expected: PASS, chroot, набор строк совпал.
 - Produces: `int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate)` (0 или EINVAL).
 - Selftest: create/join/self/exit/equal/detach, attr list, mutex/cond/condattr, once, keys with destructor, deferred.
 
-- [ ] **Step 1: Failing test** - добавить ожидаемые строки; Expected: FAIL `pthread_attr_getdetachstate` undefined.
-- [ ] **Step 2: Реализовать `getdetachstate`**
+- [x] **Step 1: Failing test** - добавить ожидаемые строки; Expected: FAIL `pthread_attr_getdetachstate` undefined.
+- [x] **Step 2: Реализовать `getdetachstate`**
 
 `const pthread_attr_t *attr, int *state`; NULL/EINVAL при неверном указателе; вернуть сохранённое поле.
 
-- [ ] **Step 3: Key-деструктор**
+- [x] **Step 3: Key-деструктор**
 
 Detached или join-поток с `pthread_exit`: деструктор получает значение; другой поток `getspecific` видит NULL.
 
-- [ ] **Step 4: Deferred**
+- [x] **Step 4: Deferred**
 
 Создавать detached-потоки, ждать `__gs_deferred_total()` до начального+N, вызвать `__gs_deferred_drain()`, проверить `count()==0`.
 
-- [ ] **Step 5: Проверить и commit** `libc: add pthread_attr_getdetachstate` с телом, называющим новые проверки.
+- [x] **Step 5: Проверить и commit** `libc: add pthread_attr_getdetachstate` с телом, называющим новые проверки.
 
 ### Task 12: Полная интеграция, CI и финальная приёмка
 
@@ -484,11 +484,11 @@ Detached или join-поток с `pthread_exit`: деструктор полу
 - Consumes: all previous tasks.
 - Produces: one `check.py` gate that covers math, selftest, apps, profile and runtime compilation.
 
-- [ ] **Step 1: Включить проверки в `check.py`**
+- [x] **Step 1: Включить проверки в `check.py`**
 
 `math_accuracy_case()` и `profile_case()`/`compile_runtime_case()` вызываются из `main()` и запускают `run.py --math-accuracy`, `--profile`, `--compile-runtime`; приложения остаются на существующем пути `APPS` в `check.py`, без повторного `goose_apps_case()`; `--docs --package` остаётся отдельной pre-merge проверкой.
 
-- [ ] **Step 2: Финальный прогон**
+- [x] **Step 2: Финальный прогон**
 
 ```bash
 cmake --build build -j8
@@ -501,7 +501,7 @@ python3 test/run_tests.py --exe build/goose --profile baseline --cc native -j8
 
 Expected: `PASS freestanding acceptance`, `PASS --docs`, hosted-набор без новых провалов. Известный pre-existing `FAIL format` остаётся на этой ветке; он исправлен в отдельной ветке `format-deep-blocks` и не считается регрессией плана.
 
-- [ ] **Step 3: Обновить только статус плана и commit** `docs: complete the libgs_c S3 remainder` (четыре документа уже обновлены в Task 7).
+- [x] **Step 3: Обновить только статус плана и commit** `docs: complete the libgs_c S3 remainder` (четыре документа уже обновлены в Task 7).
 
 ---
 
