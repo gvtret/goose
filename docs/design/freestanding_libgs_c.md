@@ -2,7 +2,8 @@
 
 Дата: 2026-11-23, обновлено 2026-11-25.
 Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64); transcendental-математика закрыта остатком S3
-(`docs/design/freestanding_libgs_c_s3_remainder.md`) musl-слоем `math/musl`, остаётся сводный `posix_selftest`;
+(`docs/design/freestanding_libgs_c_s3_remainder.md`) musl-слоем `math/musl`, сводный `posix_selftest` добавлен
+(114 символов таблицы 6, запуск в chroot и сверка набора ok-строк в `check.py`);
 приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S4 (ARM/aarch64, macOS/Windows, bare-metal) - отдельные планы.
 
 ## 1. Зачем
@@ -31,8 +32,8 @@ Goose позиционируется как самостоятельный яз�
 3. Runtime goose собирается против заголовков `libgs_c` и вызывает
    её символы; поведение hosted-сборок не меняется.
 4. Тестовые приложения без единой системной библиотеки: C-приложение
-   на `libgs_c` (максимальное покрытие POSIX) и goose-приложение
-   (память, ввод-вывод, потоки через язык).
+   на `libgs_c` (максимальное покрытие POSIX) и три goose-приложения
+   (память и ввод-вывод, потоки, математика runtime).
 5. Герметичная приёмка: `readelf/nm/ldd` плюс запуск в окружении, где
    libc физически нет.
 6. Hosted-режим, JIT, `--shared` и существующие тесты остаются
@@ -369,13 +370,15 @@ locale, полную реализацию `dlopen` (в v1 только загл�
 
 ### 7.1 Приложения
 
-- Полного `posix_selftest.c` на ветке нет: покрытие раздела 6 идёт по
-  секциям фикстурами `t_*.c` (память, файлы, stdio, printf, каталоги,
-  время, сигналы, потоки, синхронизация, атрибуты стека, математика),
-  так принимаются S1-S3. Каждая проверка печатает `ok <имя>` или
-  `FAIL <имя>`; код выхода 1 при любом провале. Сводное приложение на
-  все вызовы таблицы 6 остаётся за S3+ (план остатка S3:
-  `docs/superpowers/plans/2026-11-25-libgs_c-s3-remainder.md`).
+- `test/freestanding/posix_selftest.c` - сводное C-приложение на
+  таблицу 6 (114 символов): память, строки, stdio, файлы, каталоги,
+  qsort, время, процесс, syscalls, сигналы, потоки и синхронизация, без
+  математики. Каждая проверка печатает `ok <группа>: <символ>` или
+  `FAIL <группа>: <символ>`; код выхода 1 при любом провале. `check.py`
+  запускает его в chroot и сверяет набор ok-строк с `POSIX_SYMBOLS`.
+  Покрытие по секциям дополняют фикстуры `t_*.c` (память, файлы, stdio,
+  printf, каталоги, время, сигналы, потоки, синхронизация, атрибуты
+  стека, математика).
 - `test/freestanding/t_app_io.goose` - goose-приложение: память,
   строки, файловый ввод-вывод. Собирается
   `goose build --freestanding test/freestanding/t_app_io.goose`.
@@ -453,15 +456,14 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 |---|---|---|---|
 | S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_c | C-smoke без libc, ELF-проверки, запуск в chroot | выполнено |
 | S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot | выполнено |
-| S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, CI-job, документация; остаётся полный `posix_selftest`; transcendental-математика - отдельным планом остатка S3 | обе программы и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено, кроме `posix_selftest` |
+| S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, сводный `posix_selftest`, CI-job, документация; transcendental-математика - отдельным планом остатка S3 | три goose-приложения, `posix_selftest` и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено |
 | S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну | не начато, отдельные планы |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка
-POSIX-поверхности v1 идёт в S3 через фикстуры и `check.py`;
-transcendental-математика закрыта остатком S3
-(`docs/design/freestanding_libgs_c_s3_remainder.md`), сводный
-`posix_selftest` остаётся следующим этапом.
+POSIX-поверхности v1 идёт в S3 через `posix_selftest`, фикстуры и
+`check.py`; transcendental-математика закрыта остатком S3
+(`docs/design/freestanding_libgs_c_s3_remainder.md`).
 
 ## 9. Риски и меры
 

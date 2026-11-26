@@ -70,7 +70,8 @@ optimization credits in their headers: 13 carry "Conversion to float
 by Ian Lance Taylor, Cygnus Support", 10 carry "Optimized by Bruce D.
 Evans". Those attribution lines and musl's `origin:` notes are
 covered by musl's COPYRIGHT, so NOTICE stays limited to the Sun and
-Arm notices.
+Arm notices, except the two `Optimized by Bruce D. Evans.` lines that
+sit inside the Sun blocks verbatim.
 
 Adaptations
 -----------

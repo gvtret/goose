@@ -7907,5 +7907,6 @@ tarball sha256, file list and adaptations) and carries `COPYRIGHT`, the
 musl MIT text, and `NOTICE`, the Sun Microsystems and Arm Limited notices
 the vendored files carry; a release package ships both as
 `licenses/musl/`. The consolidated `posix_selftest` of the design's
-table 6 is still ahead: the surface is accepted per section by the
-`t_*` fixtures.
+table 6 is part of the acceptance suite: it covers 114 of the table's
+symbols, and `check.py` runs it in chroot and compares its ok-lines as
+a set; the per-section `t_*` fixtures remain.
