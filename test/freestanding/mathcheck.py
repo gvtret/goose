@@ -20,10 +20,13 @@ below 2^-1074 (2^-149 for float) hi + lo collapses onto the target grid
 and the oracle cannot resolve smaller steps; such cases pass only
 through the class and sign comparison of the underflow path.
 
---record writes the
-per-function maxima of the freestanding results into the baseline; --check
-enforces measured <= baseline, requires a baseline entry for every
-measured function, keeps the glibc signal within 4 ULP, and compares class
+For width 64 the overflow band (max, max + ulp/2] is unreachable: the
+reference prints hi=inf for anything above DBL_MAX, so the band rule
+remains for float.  --record writes the per-function maxima of the
+freestanding results into the baseline and the per-function case counts
+next to it; --check enforces measured <= baseline, requires a baseline
+entry for every measured function and a case count not below the
+recorded one, keeps the glibc signal within 4 ULP, and compares class
 and sign for inf, NaN and zeros instead of bits.
 """
 
@@ -287,7 +290,7 @@ def record(path, measured):
     with open(path, "w") as stream:
         for line in comments:
             stream.write(line + "\n")
-        for name in order:
+        for name in sorted(order):
             text = (baseline_bound(measured[name]) if name in measured
                     else baseline_bound(old[name]))
             stream.write("%s %s\n" % (name, text))
@@ -296,14 +299,20 @@ def record(path, measured):
 
 
 def measure(results, references, limit):
-    """Return ({name: max ULP}, [problems])."""
-    measured, problems = {}, []
+    """Return ({name: max ULP}, {name: case count}, [problems]).
+
+    The counts are collected separately from the maxima: every case of
+    a function in results counts, problems or not, so --check can
+    refuse a corpus that shrank below what was recorded.
+    """
+    measured, counts, problems = {}, {}, []
     for key in sorted(results):
+        name, case = key
+        counts[name] = counts.get(name, 0) + 1
         if key not in references:
             problems.append("%s %s: no reference case" % key)
             continue
         reference, width = references[key]
-        name, case = key
         ours = decode(results[key][0], width)
         ulp, problem = compare(ours, reference, width, limit)
         if problem:
@@ -313,7 +322,51 @@ def measure(results, references, limit):
         # baseline entry and PASS line, so the first case always records.
         if name not in measured or ulp > measured[name]:
             measured[name] = ulp
-    return measured, problems
+    return measured, counts, problems
+
+
+def case_counts_path(baseline_path):
+    """The counts file lives next to the baseline it was recorded with."""
+    return os.path.join(os.path.dirname(baseline_path),
+                        "math_case_counts.txt")
+
+
+def write_case_counts(path, counts):
+    with open(path, "w") as stream:
+        for name in sorted(counts):
+            stream.write("%s %d\n" % (name, counts[name]))
+
+
+def check_case_counts(counts, path):
+    """The corpus cannot shrink below what was recorded: a missing counts
+    file, a required function without a line and a measured count below
+    the recorded one all fail; growth is a corpus extension and passes."""
+    if not os.path.exists(path):
+        raise RuntimeError("missing case counts: " + path)
+    recorded = {}
+    with open(path) as stream:
+        for number, line in enumerate(stream, 1):
+            text = line.strip()
+            if not text:
+                continue
+            fields = text.split()
+            if len(fields) != 2 or not fields[1].isdigit():
+                raise RuntimeError("%s:%d: expected '<function> <count>'"
+                                   % (path, number))
+            recorded[fields[0]] = int(fields[1])
+    problems = []
+    for name in sorted(REQUIRED):
+        if name not in counts:
+            problems.append("%s: no measured cases" % name)
+        elif name not in recorded:
+            problems.append("%s: no recorded case count" % name)
+        elif counts[name] < recorded[name]:
+            problems.append("%s: %d cases, below the recorded %d"
+                            % (name, counts[name], recorded[name]))
+    if problems:
+        raise RuntimeError("case counts failed:\n  " + "\n  ".join(problems))
+    print("PASS case counts: %d cases across %d functions"
+          % (sum(counts.values()), len(counts)))
 
 
 def check(out, baseline_path):
@@ -357,10 +410,11 @@ def check(out, baseline_path):
                            width_of(key[0]))
 
     baseline, _, _ = read_baseline(baseline_path)
-    measured, problems = measure(freestanding, references,
-                                 limit=None)
+    measured, counts, problems = measure(freestanding, references,
+                                         limit=None)
     require_functions(measured, "measured output")
     require_functions(baseline, "baseline")
+    check_case_counts(counts, case_counts_path(baseline_path))
     for name, value in measured.items():
         limit = LIMITS.get(name, Fraction(2))
         if value > limit:
@@ -380,7 +434,7 @@ def check(out, baseline_path):
 
     # The glibc signal: a second implementation may disagree by a few ULP,
     # anything beyond 4 ULP is reported even if the reference check passed.
-    signals, problems = measure(hosted, references, limit=SIGNAL_LIMIT)
+    signals, _, problems = measure(hosted, references, limit=SIGNAL_LIMIT)
     if problems:
         raise RuntimeError("glibc signal failed:\n  " + "\n  ".join(problems))
     for name in sorted(signals):
@@ -420,11 +474,13 @@ def main(argv):
                 references[key] = (reference_entry(high, low,
                                                    width_of(key[0])),
                                    width_of(key[0]))
-            measured, problems = measure(freestanding, references, limit=None)
+            measured, counts, problems = measure(freestanding, references,
+                                                 limit=None)
             if problems:
                 raise RuntimeError("cannot record:\n  " + "\n  ".join(problems))
             require_functions(measured, "measured output")
             record(args.baseline, measured)
+            write_case_counts(case_counts_path(args.baseline), counts)
             return 0
         check(args.out, args.baseline)
         return 0

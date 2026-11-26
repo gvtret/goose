@@ -95,12 +95,13 @@
     X(tanh_zone_3, 0.2345f) \
     X(tanh_zone_4, 0.2554f)
 
-/* Two-argument cases for atan2, pow and hypot (and their f variants):
- * X(case_name, y, x).  The harness keys a result by (function, case
- * name), so the binary cases share the corpus with the unary ones
- * without further plumbing.  The arguments are exactly representable in
- * long double, which the oracle needs; INFINITY and NAN classify by
- * kind. */
+/* Two-argument cases for atan2(y, x), pow(base, exp) and hypot(a, b)
+ * (and their f variants): X(case_name, first, second).  The harness
+ * keys a result by (function, case name), so the binary cases share
+ * the corpus with the unary ones without further plumbing, and the
+ * argument order follows each function's own signature.  The
+ * arguments are exactly representable in long double, which the
+ * oracle needs; INFINITY and NAN classify by kind. */
 
 #define GS_MATH_BINARY_DOUBLE_CASES(X) \
     X(zero_zero, 0.0, 0.0) \
@@ -174,6 +175,6 @@
     X(huge_two, 1e38f, 2.0f) \
     X(two_neg_149, 2.0f, -149.0f) \
     X(three_four, 3.0f, 4.0f) \
-    X(dbmax_dbmax, 0x1.fffffep+127f, 0x1.fffffep+127f)
+    X(fltmax_fltmax, 0x1.fffffep+127f, 0x1.fffffep+127f)
 
 #endif

@@ -470,6 +470,16 @@ def compile_runtime_check():
     print(proc.stdout, end="")
 
 
+def mathcheck_selftest_check():
+    """The comparator's boundary rules and the case-count gate, probed
+    on synthetic pairs before the full corpus run below."""
+    proc = run([sys.executable,
+                os.path.join(HERE, "mathcheck_selftest.py")], timeout=300)
+    require(proc.returncode == 0,
+            "mathcheck self-test failed:\n%s%s" % (proc.stdout, proc.stderr))
+    print(proc.stdout, end="")
+
+
 def math_accuracy_check(tmp):
     """The math gate: run.py builds the three accuracy variants,
     mathcheck.py compares them with the recorded ULP baseline."""
@@ -512,6 +522,7 @@ def main(argv):
             stack_reserve_check(goose, tmp)
             print("PASS stack reserve")
             selftest_check(tmp)
+            mathcheck_selftest_check()
             math_accuracy_check(tmp)
         print("PASS freestanding acceptance")
         return 0
