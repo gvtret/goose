@@ -193,7 +193,10 @@ unshare -r -m -p -f chroot root /prog   # runs with only prog in the root
 
 `test/freestanding/run.py --fixture NAME --check-elf` runs these checks on
 one fixture, and `test/freestanding/check.py` does them plus a
-`strace`/`chroot` run for the acceptance applications.
+`strace`/`chroot` run for the acceptance applications. `check.py`'s
+freestanding gates accept only `--exe build/goose`: `run.py` drives them
+with that compiler, and the math gate also reads `build/libgs_c.a` and
+`build/crt0.o`.
 
 The profile's limits are deliberate:
 
@@ -211,7 +214,10 @@ The profile's limits are deliberate:
   `test/freestanding/math_ulp_baseline.txt`; the baseline records every
   measured function, including `pow`/`powf` at a sub-ULP maximum
   (0.44/0.21, within the 2 ULP limit), and `scalbn`/`scalbnf` are not
-  part of the accuracy corpus. The math functions do not set `errno`,
+  part of the accuracy corpus. Next to the baseline,
+  `test/freestanding/math_case_counts.txt` records the case count of
+  every function, and `--check` refuses a corpus that shrank below it.
+  The math functions do not set `errno`,
   and the code runs musl's non-FMA branches: the build is baseline-only,
   without `-mfma` or `-march=native`.
 - A C sidecar, or any other C built into the program, must use
