@@ -9,7 +9,7 @@
 #   -fdata-sections -ffp-contract=off
 # No -mfma and no -march=native: the baseline x86-64 non-FMA branches.
 # Format: <function> <max ULP>, rounded up to 0.01.
-# Recorded: 2026-11-25
+# Recorded: 2026-11-26
 sin 0.48
 sinf 0.49
 acos 0.49
@@ -41,12 +41,12 @@ logf 0.50
 cbrt 0.49
 cbrtf 0.49
 hypot 0.39
-hypotf 0.37
+hypotf 0.42
 cosh 0.96
 coshf 0.95
 sinh 0.98
 sinhf 0.99
 tanh 0.51
 tanhf 0.73
-pow 0.00
-powf 0.00
+pow 0.44
+powf 0.21

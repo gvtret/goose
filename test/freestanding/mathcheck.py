@@ -5,7 +5,8 @@
 
   DIR/freestanding.txt  libgs_c results, linked without the system libc
   DIR/hosted.txt        glibc results, the regression signal
-  DIR/longdouble.txt    the sinl reference, printed as hi/lo double bits
+  DIR/longdouble.txt    the matching <function>l reference (atan2l for
+                        atan2), printed as hi/lo double bits
 
 The metric and the thresholds follow
 docs/design/freestanding_libgs_c_s3_remainder.md: the step is
@@ -42,6 +43,26 @@ FLT_MAX = (2 - Fraction(1, 1 << 23)) * (1 << 127)
 # The documented tolerance per function; tanh is the one exception.
 LIMITS = {"tanh": Fraction(3), "tanhf": Fraction(3)}
 SIGNAL_LIMIT = Fraction(4)
+
+# The whole v1 math surface. A missing function means the corpus or the
+# harness shrank without a decision, so both --record and --check refuse
+# a result that does not measure every one of them with at least one case.
+REQUIRED = frozenset([
+    "sin", "sinf", "cos", "cosf", "tan", "tanf",
+    "asin", "asinf", "acos", "acosf", "atan", "atanf", "atan2", "atan2f",
+    "exp", "expf", "exp2", "exp2f", "expm1", "expm1f",
+    "log", "logf", "log2", "log2f", "log10", "log10f", "log1p", "log1pf",
+    "pow", "powf", "hypot", "hypotf", "cbrt", "cbrtf",
+    "sinh", "sinhf", "cosh", "coshf", "tanh", "tanhf",
+])
+
+
+def require_functions(names, source):
+    """Fail when a required function has no measured case or no entry."""
+    missing = sorted(REQUIRED - set(names))
+    if missing:
+        raise RuntimeError("%s lacks required functions: %s"
+                           % (source, ", ".join(missing)))
 
 
 def fail(message):
@@ -288,9 +309,8 @@ def measure(results, references, limit):
         if problem:
             problems.append("%s %s: %s" % (name, case, problem))
             continue
-        # A bit-exact function measures 0 ULP on every case; it still
-        # needs its baseline entry and PASS line, so the first case
-        # always records.
+        # A function whose corpus maximum is 0 ULP still needs its
+        # baseline entry and PASS line, so the first case always records.
         if name not in measured or ulp > measured[name]:
             measured[name] = ulp
     return measured, problems
@@ -339,6 +359,8 @@ def check(out, baseline_path):
     baseline, _, _ = read_baseline(baseline_path)
     measured, problems = measure(freestanding, references,
                                  limit=None)
+    require_functions(measured, "measured output")
+    require_functions(baseline, "baseline")
     for name, value in measured.items():
         limit = LIMITS.get(name, Fraction(2))
         if value > limit:
@@ -401,6 +423,7 @@ def main(argv):
             measured, problems = measure(freestanding, references, limit=None)
             if problems:
                 raise RuntimeError("cannot record:\n  " + "\n  ".join(problems))
+            require_functions(measured, "measured output")
             record(args.baseline, measured)
             return 0
         check(args.out, args.baseline)

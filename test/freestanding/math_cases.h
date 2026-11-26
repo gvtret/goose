@@ -130,6 +130,9 @@
     X(nan_one, NAN, 1.0) \
     X(one_nan, 1.0, NAN) \
     X(two_ten, 2.0, 10.0) \
+    X(two_half, 2.0, 0.5) \
+    X(neg_two_half, -2.0, 0.5) \
+    X(tiny_tiny, 0x1p-1074, 0x1p-1074) \
     X(neg_two_three, -2.0, 3.0) \
     X(huge_two, 1e300, 2.0) \
     X(two_neg_1074, 2.0, -1074.0) \
@@ -164,6 +167,9 @@
     X(nan_one, NAN, 1.0f) \
     X(one_nan, 1.0f, NAN) \
     X(two_ten, 2.0f, 10.0f) \
+    X(two_half, 2.0f, 0.5f) \
+    X(neg_two_half, -2.0f, 0.5f) \
+    X(tiny_tiny, 0x1p-149f, 0x1p-149f) \
     X(neg_two_three, -2.0f, 3.0f) \
     X(huge_two, 1e38f, 2.0f) \
     X(two_neg_149, 2.0f, -149.0f) \
