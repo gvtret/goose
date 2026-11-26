@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- Только Linux x86-64; freestanding-флаги и линковка не меняются; библиотека `libgs_c` и её ABI в этом плане не правятся.
-- `posix_selftest` остаётся 114 символов и тем же набором `POSIX_SYMBOLS`; новые проверки не добавляют и не убирают ok-строки.
+- Только Linux x86-64; freestanding-флаги и линковка не меняются; логика и ABI библиотеки не правятся (допустимы только комментарии и диагностика сборки).
+- `posix_selftest` остаётся 114 символов и тем же набором `POSIX_SYMBOLS`; новые проверки не добавляют и не убирают ok-строки; новый временный файл `_IOFBF`-пробы добавляется в `cleanup()`.
 - `mathcheck.py`: порог 2 ULP, `tanh`/`tanhf` 3, glibc-сигнал 4; метрика ULP не меняется.
 - Все результаты математики - только битами; baseline остаётся источником истины.
 - Код и комментарии английские, документация русская (кроме файлов, которые уже английские по конвенции репозитория).
@@ -47,7 +47,8 @@
 - [ ] **Step 1: Написать падающий самотест**
 
 `mathcheck_selftest.py` вызывает `mathcheck.compare` на синтетических парах:
-`ref == max` (ours=max PASS, ours=inf FAIL); `ref = max + 0.5*ulp` (max и inf PASS); `ref = max + 0.5*ulp + eps` (только inf); `ref < 2^-1074` (0 и min PASS, 2*min FAIL, чужой знак FAIL); `ref = 2^-1074` (общая ветка, 0 = 1 ULP); NaN-класс; inf с неверным знаком. Плюс проба счётчиков: при отсутствии `math_case_counts.txt` вызов `mathcheck.py --check` должен завершиться ненулевым кодом. Запустить: `python3 test/freestanding/mathcheck_selftest.py`; Expected: граничные проверки PASS, проба счётчиков FAIL (текущий `--check` про неё не знает — это RED для Step 3).
+`ref == max` (ours=max PASS, ours=inf FAIL); `ref = max + 0.5*ulp` (max и inf PASS); `ref = max + 0.5*ulp + eps` (только inf); `ref < 2^-1074` (0 и min PASS, 2*min FAIL, чужой знак FAIL); `ref = 2^-1074` (общая ветка, 0 = 1 ULP); NaN-класс; inf с неверным знаком. Плюс три пробы счётчиков (на текущем коде они FAIL - RED для Step 3): (а) `math_case_counts.txt` отсутствует -> `--check` ненулевой; (б) из /tmp-копии выходов удалены все строки одной REQUIRED-функции -> FAIL; (в) счётчик одной функции ниже записанного -> FAIL.
+Синтетические пары подаются в `compare` напрямую как кортежи состояния (`("normal", sign, Fraction)`, `"zero"`, `"inf"`, `"nan"`), а не через `reference_entry`: пара hi+lo не может представить `2^-1075`. Запустить: `python3 test/freestanding/mathcheck_selftest.py`; Expected: граничные проверки PASS, проба счётчиков FAIL (текущий `--check` про неё не знает — это RED для Step 3).
 
 - [ ] **Step 2: Реализовать самотест**
 
@@ -55,11 +56,11 @@
 
 - [ ] **Step 3: Счётчики кейсов**
 
-В `measure()` собирать `{name: len(cases)}`. `--record` пишет `math_case_counts.txt` рядом с baseline (строки `<name> <count>`, сортировка по имени). `--check` падает, если файла нет, если для `REQUIRED`-функции нет строки, или счётчик меньше записанного. Проверить, что удаление одного кейса из `math_cases.h`/выходов даёт FAIL.
+В `measure()` собирать `{name: len(cases)}`; выделить `check_case_counts(measured, path)`. `--record` пишет `math_case_counts.txt` рядом с baseline (строки `<name> <count>`, сортировка по имени). `--check` вызывает `check_case_counts` и падает на трёх пробах из Step 1: файл отсутствует, REQUIRED-функция без строки, счётчик ниже записанного. Интеграционная RED-проба: удалить один кейс из `math_cases.h`, пересобрать выходы, `--record`+`--check` дают FAIL по счётчику.
 
 - [ ] **Step 4: Порядок baseline и docstring**
 
-`record()` пишет имена в `sorted(order)` после комментариев; повторный `--record` идемпотентен. В docstring `mathcheck.py` убрать разорванную строку и добавить: «для width 64 полоса `(max, max+ulp/2]` недостижима: эталон печатает hi=inf выше DBL_MAX; правило остаётся для float».
+`record()` пишет имена в `sorted(order)` после комментариев; повторный `--record` идемпотентен. Переименование float-кейса `dbmax_dbmax` -> `fltmax_fltmax` (имена таблиц независимы); docstring-комментарий бинарных таблиц: `atan2(y, x)`, `pow(base, exp)`, `hypot(a, b)`. В docstring `mathcheck.py` убрать разорванную строку и добавить: «для width 64 полоса `(max, max+ulp/2]` недостижима: эталон печатает hi=inf выше DBL_MAX; правило остаётся для float».
 
 - [ ] **Step 5: Проверить и commit**
 
@@ -71,7 +72,7 @@ python3 test/freestanding/mathcheck.py --out /tmp/gs-math-min --baseline test/fr
 python3 test/freestanding/check.py --exe build/goose
 ```
 
-Expected: self-test PASS; `--check` PASS; baseline отсортирован, счётчики записаны; `check.py` зелёный. Commit `test: harden the math gate and its baseline`.
+Expected: self-test PASS (включая три пробы счётчиков); `--check` PASS; baseline отсортирован, счётчики записаны; `git diff` по baseline пересмотрен вручную (корпусное расширение не двигает максимумы молча); `check.py` зелёный. Commit `test: harden the math gate and its baseline`.
 
 ---
 
@@ -92,9 +93,9 @@ Expected: self-test PASS; `--check` PASS; baseline отсортирован, с�
 - `kill`: после `raise` сбросить `signal_count`, вызвать `kill(getpid(), SIGUSR1)` в однопоточном месте и требовать `signal_count == 1`.
 - `pthread_cond_wait`: рабочий возвращает код через `pthread_exit((void *)(long)rc)`; `join` проверяет `retval == 0`.
 - `pthread_attr_getdetachstate`: свежий `attr` читается как `PTHREAD_CREATE_JOINABLE` до `setdetachstate`.
-- `getppid`: `ppid > 0 || getpid() == 1` (0 допустим только для PID 1 namespace).
+- `getppid`: `ppid > 0 || getpid() == 1`, плюс `ppid != getpid()` и повторный вызов даёт то же значение.
 - `syscall`: хвостовые аргументы `(long)0`, не `0`.
-- `sizeof`-тавтологии (`errno`, `environ`, `sigset_t`) заменить на runtime-свойства: `environ != NULL` и содержит `GS_POSIX_MARKER`; `errno = 0; errno` читается обратно; `sigemptyset` + `sigismember` для `SIGUSR1`.
+- `sizeof`-тавтологии (`errno`, `environ`, `sigset_t`) заменить на runtime-свойства: `environ != NULL` и содержит запись с `GS_POSIX_MARKER=gs-posix`; `errno` через failing syscall: `open("pst-nosuch.tmp", O_RDONLY)` возвращает -1 и `errno == ENOENT`; `sigemptyset` + `sigismember` для `SIGUSR1`.
 
 - [ ] **Step 2: Проверить**
 
@@ -103,7 +104,7 @@ python3 test/freestanding/run.py --fixture posix_selftest --exe /tmp/gs-posix-mi
 python3 test/freestanding/check.py --exe build/goose
 ```
 
-Expected: 115 строк (114 + финальная), `POSIX_SYMBOLS` без изменений; chroot PASS. Commit `test: strengthen the posix selftest properties`.
+Expected: `run.py` печатает одну PASS-строку; счётчик 114 уникальных ok-строк берётся из `check.py`; `POSIX_SYMBOLS` без изменений; chroot PASS. Commit `test: strengthen the posix selftest properties`.
 
 ---
 
@@ -123,16 +124,23 @@ Expected: 115 строк (114 + финальная), `POSIX_SYMBOLS` без из
 
 - [ ] **Step 2: Detach-then-join окно**
 
-Рабочий ставит `detach_ready = 1` непосредственно перед длинным `nanosleep`; main под мьютексом ждёт `detach_ready` (таймаут 1 с), затем `pthread_detach`, затем короткий `nanosleep` и `join` с ожиданием `EINVAL`. Это исключает освобождение TCB до detach.
+Рабочий ставит `detach_ready = 1` непосредственно перед длинным `nanosleep`; main под мьютексом ждёт `detach_ready` (таймаут 1 с), затем `pthread_detach`, затем короткий `nanosleep` и `join` с ожиданием `EINVAL`. Это исключает освобождение TCB до detach; сон рабочего удлиняется до 200 мс, чтобы окно не зависело от планировщика.
 
-- [ ] **Step 3: Флаги и мелочи**
+- [ ] **Step 3: Watchdog pause-протокола**
 
-- Флаги, читаемые из обработчика, - `volatile sig_atomic_t`; кросс-поточные флаги - `volatile int` с комментарием «no atomics in libgs_c; the mutex orders the handshake».
+`sigaction` для SIGALRM с флагом `pause_timed_out`; после установки обработчиков `alarm(2)`; если `pause()` вернулся по SIGALRM (`pause_timed_out`), печатать FAIL `pause protocol hung` вместо зависания; `alarm(0)` после успеха.
+
+- [ ] **Step 4: Флаги и мелочи**
+
+- Флаги, читаемые из обработчика, - `volatile sig_atomic_t`; кросс-поточные флаги - `volatile int` с комментарием «no atomics in libgs_c; the mutex orders the handshake»; опрос - через существующий паттерн `wait_for(volatile int *, timeout)`.
+- Маска сигналов: третий `sigprocmask(SIG_BLOCK, &empty, &final)` и проверка `(final & SIGUSR1-bit) == 0` (восстановление наблюдаемо).
+- `key_dtor_value`: квалификатор `static void *` (volatile стоит не на том объекте).
+- `fdopen`-ветка: при `ff == NULL && fd >= 0` закрыть `fd`.
 - `pthread_attr_getdetachstate` в `pthread.h`: добавить в блочный комментарий, что геттер отдаёт сохранённое состояние.
-- `trylock`: при успешном пробном захвате main разблокирует мьютекс до join.
+- `trylock`: если пробный захват ошибочно удался, печатать FAIL и выйти из ветки без unlock чужого мьютекса; при штатном `EBUSY` main не держит мьютекс.
 - `pthread_key_*`: `getspecific`-строка выполняется только при `key_create == 0` (`kc == 0 && ...`).
-- `cleanup()`: добавить `rmdir("pst-empty.d")` и `unlink("pst-file.tmp")`; `mkdir("pst-empty.d")` проверять по коду возврата.
-- Удалить `join_worker_returned` после `pthread_exit` (noreturn) или пометить его как запасной при `-O0`.
+- `cleanup()`: добавить `rmdir("pst-empty.d")` и `unlink("pst-file.tmp")`; `mkdir("pst-empty.d")` сохраняет допуск `0 || EEXIST`, но дополнительно проверяет `S_ISDIR` по `stat`.
+- `join_worker_returned` после `pthread_exit` оставить с комментарием «belt-and-braces: noreturn, оптимизатор может выкинуть при -O0».
 
 - [ ] **Step 4: Стресс-проверка**
 
@@ -161,7 +169,7 @@ Expected: 100/100 PASS, полный гейт зелёный. Commit `test: remo
 
 - [ ] **Step 2: Таймауты**
 
-`run.py`: обернуть `subprocess.run` в `run_and_check`, `goose_apps_case`, `run_fixture` и math-варианты: `try/except subprocess.TimeoutExpired` -> `RuntimeError("<stem> timed out after 60s")` / `fail(...)`.
+Все точки `subprocess.run` в `run.py` и `check.py` прогоняются через один хелпер с таймаутом и `except subprocess.TimeoutExpired -> RuntimeError("<what> timed out after Ns")`: `run_and_check`, `run_fixture`/`build`, `goose_apps_case`, math-варианты, `docs_case`, а в `check.py` - `run()` (chroot 60 с, profile/runtime 1200 с, math 1800/300 с). `check.py` уже импортирует `run.py`, хелпер живёт в `run.py` и переиспользуется.
 
 - [ ] **Step 3: Покрытие приложений и stdout**
 
@@ -169,18 +177,18 @@ Expected: 100/100 PASS, полный гейт зелёный. Commit `test: remo
 
 - [ ] **Step 4: Комментарии и мёртвые ветки `run.py`**
 
-`env.setdefault("GS_POSIX_MARKER", "gs-posix")` вместо безусловной записи; комментарий про наследование становится верным. `run_fixture`: `parent = os.path.dirname(target)` без `or "."`. Убрать комментарий про «build directory» в export-режиме, заменить на «build to the exact path OUT and keep the binary».
+`GS_POSIX_MARKER` остаётся безусловной записью (фикстура требует ровно `gs-posix`, унаследованное чужое значение сломало бы её); комментарий переписывается: «the harness plants the marker, overriding an inherited value». `run_fixture`: `parent = os.path.dirname(target)` без `or "."`. Убрать комментарий про «build directory» в export-режиме, заменить на «build to the exact path OUT and keep the binary».
 
 - [ ] **Step 5: Проверить и commit**
 
 ```bash
 python3 test/freestanding/run.py --fixture t_forexit --exe /tmp/gs-fexit
 python3 test/freestanding/check.py --exe build/goose
-mkdir -p /tmp/gs-other && cp build/goose /tmp/gs-other/goose
-python3 test/freestanding/check.py --exe /tmp/gs-other/goose 2>&1 | head -3   # ожидаемый отказ
+mkdir -p /tmp/gs-other && cp build/goose build/libgs_c.sym /tmp/gs-other/
+python3 test/freestanding/check.py --exe /tmp/gs-other/goose 2>&1 | grep -c "must be build/goose"
 ```
 
-Expected: PASS на штатном пути; нестандартный `--exe` отвергнут с внятным сообщением. Commit `test: harden the freestanding harness diagnostics`.
+Expected: PASS на штатном пути; нестандартный `--exe` отвергнут с внятным сообщением (валидация `--exe` в `main()` переносится выше проверки манифеста). Commit `test: harden the freestanding harness diagnostics`.
 
 ---
 
@@ -198,11 +206,11 @@ Expected: PASS на штатном пути; нестандартный `--exe` 
 
 - [ ] **Step 1: CMake-проверка**
 
-`cmake/libgs_c_sym_check.cmake` получает `-DSYM=... -DARCHIVE=...`; `if(NOT EXISTS SYM)` -> `message(FATAL_ERROR "libgs_c.sym is missing; rebuild libgs_c")`; `if(ARCHIVE IS_NEWER_THAN SYM)` -> FATAL_ERROR с тем же советом. В `CMakeLists.txt`: `add_custom_target(libgs_c-sym-check ALL COMMAND ${CMAKE_COMMAND} -DSYM=... -DARCHIVE=... -P ...)`. Проверить: удалить `build/libgs_c.sym`, `cmake --build build` падает с сообщением; полная сборка восстанавливает файл.
+`cmake/libgs_c_sym_check.cmake` получает `-DSYM=${CMAKE_BINARY_DIR}/libgs_c.sym` и `-DARCHIVE=$<TARGET_FILE:libgs_c>`; логика: `if(NOT EXISTS "${SYM}")` -> `message(FATAL_ERROR "libgs_c.sym is missing; run: rm <ARCHIVE> && cmake --build build")`; `if(NOT "${SYM}" IS_NEWER_THAN "${ARCHIVE}")` -> FATAL_ERROR "libgs_c.sym is stale; ..." (равные таймстампы tolerated: IS_NEWER_THAN истинно при равенстве). В `CMakeLists.txt`: `add_custom_target(libgs_c-sym-check ALL COMMAND ${CMAKE_COMMAND} -DSYM=... -DARCHIVE=$<TARGET_FILE:libgs_c> -P ...)` плюс `add_dependencies(libgs_c-sym-check libgs_c)`; комментарий исправить: манифест читает только `check.py`. Проверки: удалить `build/libgs_c.sym` при актуальном архиве -> `cmake --build build` падает с сообщением; восстановление - `rm build/libgs_c.a && cmake --build build` (POST_BUILD перегенерирует и архив, и манифест); «полная сборка восстанавливает файл» не заявляется.
 
 - [ ] **Step 2: release.yml**
 
-На Linux-release job после `package_release.py` добавить `python test/freestanding/run.py --docs --package dist/<RELEASE_NAME>` (только там, где собирается `libgs_c`). Проверить локально на свежем пакете.
+На Linux-release job после `package_release.py` добавить шаг с `if: runner.os == 'Linux'` и командой `python test/freestanding/run.py --docs --package "$PWD/dist/${{ env.RELEASE_NAME }}"` - абсолютный путь обязателен: `docs_case` запускает packaged goose с `cwd=tempdir`, и относительный путь ломает `subprocess`. Проверить локально на свежем пакете: относительный путь -> отказ, абсолютный -> PASS.
 
 - [ ] **Step 3: CI timeout и commit**
 
@@ -245,4 +253,4 @@ Expected: `PASS freestanding acceptance`, `--docs` PASS, hosted без новы�
 - Spec coverage: каждый отложенный Minor группы 1 имеет задачу: math-границы/счётчики (Task 1), свойства selftest (Task 2), hang-пути (Task 3), харнесс (Task 4), манифест/релиз/CI (Task 5), документы (Task 6).
 - Каждая задача имеет падающий/проверяемый тест, команду и commit.
 - Имена согласованы: `mathcheck_selftest.py`, `math_case_counts.txt`, `libgs_c-sym-check`, `--exe`-ограничение.
-- Вне плана остаются: `format-deep-blocks`, S4, release-подпись, untracked-каталоги, per-case ULP-максимумы.
+- Вне плана остаются (осознанно, с причиной): `format-deep-blocks`; S4 и target-as-data; подпись релиза; untracked-каталоги; per-case ULP-максимумы (только счётчики кейсов); добавление `FD_CLOEXEC` в `fcntl.h` и содержание `strerror`; `Counter`-дедупликация ok-строк; переименование бинарных аргументов в коде (только комментарий); `count()==0` против неявного drain (брификсный протокол).
