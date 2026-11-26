@@ -291,6 +291,9 @@ def docs_case(package_dir):
         print("PASS --docs: documentation describes the freestanding profile")
         return 0
     package = Path(package_dir)
+    require(package.is_absolute(),
+            "--package must be absolute: docs_case runs the packaged "
+            "goose with cwd=tempdir")
     for rel in ("libgs_c/libgs_c.a", "libgs_c/crt0.o", "libgs_c/include/stdio.h",
                 "licenses/musl/COPYRIGHT", "licenses/musl/NOTICE"):
         require((package / rel).exists(), "release package lacks " + rel)
