@@ -13,7 +13,13 @@ docs/design/freestanding_libgs_c_s3_remainder.md: the step is
 float), and the error is |ours - ref| / step with ref taken as the exact
 rational value hi + lo.  Cases are keyed by (function, case name) only;
 the binary atan2/atan2f cases therefore need no extra plumbing here, and
-the long double oracle is the matching <function>l.  --record writes the
+the long double oracle is the matching <function>l (atan2l for atan2).
+The hi/lo pair carries the 64-bit mantissa of the long double result, so
+below 2^-1074 (2^-149 for float) hi + lo collapses onto the target grid
+and the oracle cannot resolve smaller steps; such cases pass only
+through the class and sign comparison of the underflow path.
+
+--record writes the
 per-function maxima of the freestanding results into the baseline; --check
 enforces measured <= baseline, requires a baseline entry for every
 measured function, keeps the glibc signal within 4 ULP, and compares class
@@ -282,7 +288,10 @@ def measure(results, references, limit):
         if problem:
             problems.append("%s %s: %s" % (name, case, problem))
             continue
-        if ulp > measured.get(name, Fraction(0)):
+        # A bit-exact function measures 0 ULP on every case; it still
+        # needs its baseline entry and PASS line, so the first case
+        # always records.
+        if name not in measured or ulp > measured[name]:
             measured[name] = ulp
     return measured, problems
 

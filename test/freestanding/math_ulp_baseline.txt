@@ -48,3 +48,5 @@ sinh 0.98
 sinhf 0.99
 tanh 0.51
 tanhf 0.73
+pow 0.00
+powf 0.00

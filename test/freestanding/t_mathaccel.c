@@ -1,12 +1,16 @@
 /* Three-way accuracy probe for the freestanding math functions.
  *
- * Build modes:
- *   GS_MATH_FREESTANDING (default, -DGS_MATH_FREESTANDING): call sin and
- *     sinf from libgs_c, linked without the system libc;
- *   GS_MATH_GLIBC (-DGS_MATH_GLIBC, hosted -lm): call the glibc sin and
- *     sinf as a regression signal against a second implementation;
- *   GS_MATH_LONGDOUBLE (-DGS_MATH_LONGDOUBLE, hosted -lm): call sinl and
- *     print the reference as two doubles, hi and lo, so mathcheck.py can
+ * The fixture covers all 40 libgs_c math symbols: sin, cos, tan, asin,
+ * acos, atan, atan2, exp, exp2, expm1, log, log2, log10, log1p, pow,
+ * hypot, cbrt, sinh, cosh and tanh, each with its f variant.  Build
+ * modes:
+ *   GS_MATH_FREESTANDING (default, -DGS_MATH_FREESTANDING): call the
+ *     freestanding functions from libgs_c, linked without the system libc;
+ *   GS_MATH_GLIBC (-DGS_MATH_GLIBC, hosted -lm): call the glibc functions
+ *     as a regression signal against a second implementation;
+ *   GS_MATH_LONGDOUBLE (-DGS_MATH_LONGDOUBLE, hosted -lm): call the
+ *     matching <function>l oracle (atan2l for atan2) and print the
+ *     reference as two doubles, hi and lo, so mathcheck.py can
  *     rebuild the exact value as a rational sum.
  *
  * Results travel as bits only: the freestanding printf does not format
@@ -19,8 +23,7 @@
  *
  * atan2, pow and hypot (and their f variants) take two arguments; their
  * cases come from the binary tables and print in the same shape, keyed
- * by (function, case) alone.  sinh, cosh and tanh (and their f variants)
- * close the 40-symbol runtime set; tanh and tanhf are documented at
+ * by (function, case) alone.  tanh and tanhf are documented at
  * 3 ULP, every other function at 2.
  */
 
