@@ -207,13 +207,13 @@ The profile's limits are deliberate:
   (`src/libgs_c/math/musl`): the 40 transcendental functions the runtime
   calls plus `scalbn`/`scalbnf`. Accuracy is held within 2 ULP of a
   long-double reference (3 for `tanh`/`tanhf`), enforced against the
-  recorded baseline for every function in the corpus (`pow`/`powf`
-  measure 0 ULP on the committed corpus) in
+  recorded baseline for every function in the corpus in
   `test/freestanding/math_ulp_baseline.txt`; the baseline records every
-  measured function, and `scalbn`/`scalbnf` are not part of the accuracy
-  corpus. The math functions do not set `errno`, and the code runs
-  musl's non-FMA branches: the build is baseline-only, without `-mfma`
-  or `-march=native`.
+  measured function, including `pow`/`powf` at a sub-ULP maximum
+  (0.44/0.21, within the 2 ULP limit), and `scalbn`/`scalbnf` are not
+  part of the accuracy corpus. The math functions do not set `errno`,
+  and the code runs musl's non-FMA branches: the build is baseline-only,
+  without `-mfma` or `-march=native`.
 - A C sidecar, or any other C built into the program, must use
   `src/libgs_c/include`: the profile compiles with `-nostdinc` and those
   headers, so source that includes system headers does not build, and

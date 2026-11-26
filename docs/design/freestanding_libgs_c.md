@@ -1,6 +1,6 @@
 # libgs_c: freestanding-библиотека для goose (дизайн)
 
-Дата: 2026-11-23, обновлено 2026-11-25.
+Дата: 2026-11-23, обновлено 2026-11-26.
 Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64); transcendental-математика закрыта остатком S3
 (`docs/design/freestanding_libgs_c_s3_remainder.md`) musl-слоем `math/musl`, сводный `posix_selftest` добавлен
 (114 символов таблицы 6, запуск в chroot и сверка набора ok-строк в `check.py`);
