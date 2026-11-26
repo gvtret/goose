@@ -2,14 +2,17 @@
 """Boundary self-test for the mathcheck.py comparator and its case counts.
 
 The boundary checks feed mathcheck.compare directly with state tuples
-((class, sign, Fraction) or ("inf", sign, None) and friends); no hi/lo
-pair through reference_entry, which cannot represent the half-way
-values these rules are about, such as max + ulp/2 or 2^-1075.
+((class, sign, Fraction) or ("inf", sign, None) and friends).  The
+emitter cannot produce a hi/lo pair for the exact band endpoint
+max + ulp/2 (it rounds that to inf), and 2^-1075 is not representable
+as a double at all; state tuples sidestep both limits and test the
+rules themselves.
 
 The counts probes drive mathcheck.py --check over synthetic outputs and
 require the exit code the gate contract promises: a missing
-math_case_counts.txt, a REQUIRED function with no recorded line, and a
-measured count below the recorded one must all fail.
+math_case_counts.txt, a REQUIRED function with no measured case, a
+counts line removed from the file, and a measured count below the
+recorded one must all fail; growth is a corpus extension and passes.
 """
 
 import os
@@ -178,31 +181,61 @@ def write_counts(path, count):
 
 
 def run_check(out, baseline):
-    return subprocess.run(
-        [sys.executable, MATHCHECK, "--out", out,
-         "--baseline", baseline, "--check"],
-        capture_output=True, text=True)
+    """Run --check; a hang is a self-test FAIL, not a traceback."""
+    try:
+        return subprocess.run(
+            [sys.executable, MATHCHECK, "--out", out,
+             "--baseline", baseline, "--check"],
+            capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        text = exc.stdout or ""
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", "replace")
+        return subprocess.CompletedProcess(
+            [], 124, text + "\nmathcheck --check timed out after 60 s", "")
 
 
 def counts_probes():
-    """--check must refuse a missing counts file, a pruned REQUIRED
-    function and a measured count below the recorded corpus."""
+    """--check must accept growth and refuse a missing counts file, a
+    pruned REQUIRED function, a missing counts line and a measured
+    count below the recorded corpus."""
     with tempfile.TemporaryDirectory(prefix="gs-mathself-") as tmp:
         outputs = os.path.join(tmp, "out")
         os.makedirs(outputs)
         synthetic_outputs(outputs)
         baseline = synthetic_baseline(tmp)
+        counts = os.path.join(os.path.dirname(baseline),
+                              "math_case_counts.txt")
 
-        # (a) no math_case_counts.txt next to the baseline: --check
-        # refuses to pass a gate it cannot fully evaluate.
+        # (a) growth passes: every function is measured twice and
+        # recorded once, a corpus extension the gate must accept.
+        write_counts(counts, 1)
         proc = run_check(outputs, baseline)
-        check("counts-file-missing", proc.returncode == 1,
+        check("count-growth", proc.returncode == 0 and
+              "PASS case counts" in proc.stdout,
+              "exit %d, expected 0: %s" % (proc.returncode,
+                                           proc.stderr.strip()))
+
+        # (b) the exact recorded count also passes.
+        write_counts(counts, 2)
+        proc = run_check(outputs, baseline)
+        check("count-exact", proc.returncode == 0 and
+              "PASS case counts" in proc.stdout,
+              "exit %d, expected 0: %s" % (proc.returncode,
+                                           proc.stderr.strip()))
+
+        # (c) no math_case_counts.txt next to the baseline: --check
+        # refuses to pass a gate it cannot fully evaluate.
+        os.remove(counts)
+        proc = run_check(outputs, baseline)
+        check("counts-file-missing", proc.returncode == 1 and
+              "missing case counts" in proc.stderr,
               "exit %d, expected 1: %s" % (proc.returncode,
                                            proc.stderr.strip()))
 
-        # (б) every line of one REQUIRED function removed from the
-        # outputs: the corpus comparison and require_functions must
-        # refuse regardless of the counts file.
+        # (d) every line of one REQUIRED function removed from the
+        # outputs: the counts gate must see no measured case for it.
+        write_counts(counts, 2)
         pruned = os.path.join(tmp, "pruned")
         os.makedirs(pruned)
         for filename in ("freestanding.txt", "hosted.txt",
@@ -213,16 +246,34 @@ def counts_probes():
             with open(os.path.join(pruned, filename), "w") as stream:
                 stream.writelines(lines)
         proc = run_check(pruned, baseline)
-        check("required-function-pruned", proc.returncode == 1,
+        check("required-function-pruned", proc.returncode == 1 and
+              "case counts failed" in proc.stderr and
+              "no measured cases" in proc.stderr,
               "exit %d, expected 1: %s" % (proc.returncode,
                                            proc.stderr.strip()))
 
-        # (в) a recorded count above the measured corpus: --check
-        # refuses, the corpus cannot shrink below what was recorded.
-        write_counts(os.path.join(os.path.dirname(baseline),
-                                  "math_case_counts.txt"), 3)
+        # (e) one counts line removed: --check refuses an incomplete
+        # counts file, so an unrelated failure cannot stand in for it.
+        write_counts(counts, 2)
+        with open(counts) as stream:
+            lines = [line for line in stream
+                     if not line.startswith("sin ")]
+        with open(counts, "w") as stream:
+            stream.writelines(lines)
         proc = run_check(outputs, baseline)
-        check("count-below-recorded", proc.returncode == 1,
+        check("counts-line-missing", proc.returncode == 1 and
+              "case counts failed" in proc.stderr and
+              "no recorded case count" in proc.stderr,
+              "exit %d, expected 1: %s" % (proc.returncode,
+                                           proc.stderr.strip()))
+
+        # (f) a recorded count above the measured corpus: --check
+        # refuses, the corpus cannot shrink below what was recorded.
+        write_counts(counts, 3)
+        proc = run_check(outputs, baseline)
+        check("count-below-recorded", proc.returncode == 1 and
+              "case counts failed" in proc.stderr and
+              "below the recorded" in proc.stderr,
               "exit %d, expected 1: %s" % (proc.returncode,
                                            proc.stderr.strip()))
 
