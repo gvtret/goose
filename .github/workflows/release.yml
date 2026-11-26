@@ -92,6 +92,15 @@ jobs:
       - name: Package
         run: python scripts/package_release.py --build build --config Release --out dist/${{ env.RELEASE_NAME }}
 
+      # Gate the freestanding side of the Linux package before it is
+      # archived: libgs_c, its manifest-time artifacts and the musl
+      # licenses, plus a --dry-run of the packaged compiler. The absolute
+      # path is required: docs_case runs the packaged goose with
+      # cwd=tempdir, which breaks a relative --package path.
+      - name: Check the freestanding package
+        if: runner.os == 'Linux'
+        run: python test/freestanding/run.py --docs --package "$PWD/dist/${{ env.RELEASE_NAME }}"
+
       # The compiler knows where its build put the standard library, TinyCC's
       # runtime and the packages; with that gone it has to find them beside
       # itself, as an unpacked release does.

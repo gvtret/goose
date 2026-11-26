@@ -175,10 +175,11 @@ add_custom_command(
     COMMENT "Building crt0.o")
 add_custom_target(libgs_c-crt0 ALL DEPENDS "${GS_CRT0}")
 
-# libgs_c.sym lists the public symbols the compiler and the packaging look
-# at. The pipeline needs a shell: CMake does not run pipes itself. The
-# generation is a POST_BUILD step of the archive itself: any build that
-# rewrites libgs_c.a - the default full build and a targeted
+# libgs_c.sym lists the public symbols of the archive; only
+# test/freestanding/check.py reads the manifest. The pipeline needs a
+# shell: CMake does not run pipes itself. The generation is a POST_BUILD
+# step of the archive itself: any build that rewrites libgs_c.a - the
+# default full build and a targeted
 # `cmake --build build --target libgs_c` alike - refreshes the manifest
 # right after the archive, so the manifest can never lag a fresh library
 # (the former ALL custom target did not run on targeted builds).
@@ -186,3 +187,17 @@ add_custom_command(TARGET libgs_c POST_BUILD
     COMMAND sh -c "nm -g --defined-only ${CMAKE_BINARY_DIR}/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${CMAKE_BINARY_DIR}/libgs_c.sym"
     VERBATIM
     COMMENT "Writing libgs_c.sym")
+
+# Nothing regenerates the manifest when the archive is up to date and the
+# file was deleted by hand, so an ALL target runs the check script on
+# every build and fails with the recovery command on a missing or stale
+# manifest (equal timestamps pass). A dependency, not a POST_BUILD hook:
+# the check must also run when the archive itself was not rebuilt.
+add_custom_target(libgs_c-sym-check ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DSYM=${CMAKE_BINARY_DIR}/libgs_c.sym
+        -DARCHIVE=$<TARGET_FILE:libgs_c>
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_sym_check.cmake"
+    VERBATIM
+    COMMENT "Checking libgs_c.sym")
+add_dependencies(libgs_c-sym-check libgs_c)
