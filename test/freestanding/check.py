@@ -8,15 +8,15 @@ checks the stack-reserve behavior. It also drives run.py's --profile,
 --compile-runtime and --math-accuracy modes (the latter against
 mathcheck.py and the recorded ULP baseline), so one command covers the
 whole freestanding profile; --docs --package stays a separate pre-merge
-check. The profile and runtime modes use build/goose, the same compiler
-the default --exe points at.
+check. The gates accept only --exe build/goose: run.py drives them with
+build/goose, and the math gate also depends on build/libgs_c.a and
+build/crt0.o.
 """
 
 import argparse
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -34,19 +34,12 @@ FIXTURES = [
 ]
 # The application list and their expected stdout live in run.py's
 # GOOSE_EXPECTED; deriving them here keeps the two harnesses from
-# drifting apart. Every t_app_*.goose must have an entry there, so a
-# new application without an expected line fails loudly instead of
-# silently skipping the ELF, manifest, chroot and strace checks below.
+# drifting apart. Every t_app_*.goose must have an entry there; main()
+# fails via require if one is missing, so a new application without an
+# expected line fails loudly instead of silently skipping the ELF,
+# manifest, chroot and strace checks below.
 APPS = sorted(fixture_run.GOOSE_EXPECTED)
 APP_OUTPUT = fixture_run.GOOSE_EXPECTED
-UNCOVERED_APPS = sorted(
-    f[:-6] for f in os.listdir(HERE)
-    if f.startswith("t_app_") and f.endswith(".goose")
-    and f[:-6] not in APP_OUTPUT)
-if UNCOVERED_APPS:
-    raise RuntimeError(
-        "t_app_*.goose without a run.py GOOSE_EXPECTED entry: "
-        + ", ".join(UNCOVERED_APPS))
 # Fixtures proving libc semantics, run in chroot like the apps.
 SELFTEST = ["posix_selftest", "t_forexit"]
 SELFTEST_OUTPUT = {
@@ -203,8 +196,10 @@ def fail(message):
 
 
 def run(cmd, cwd=None, env=None, timeout=600):
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True,
-                          text=True, timeout=timeout)
+    """fixture_run.run_cmd: a timeout raises RuntimeError, not
+    TimeoutExpired, so the gates print FAIL instead of a traceback."""
+    return fixture_run.run_cmd(cmd, timeout=timeout, cwd=cwd, env=env,
+                               capture_output=True, text=True)
 
 
 def require(condition, message):
@@ -488,6 +483,7 @@ def math_accuracy_check(tmp):
                timeout=1800)
     require(proc.returncode == 0,
             "--math-accuracy failed:\n%s%s" % (proc.stdout, proc.stderr))
+    print(proc.stdout, end="")
     proc = run([sys.executable, os.path.join(HERE, "mathcheck.py"),
                 "--out", out, "--baseline",
                 os.path.join(HERE, "math_ulp_baseline.txt"), "--check"],
@@ -502,14 +498,26 @@ def main(argv):
     parser.add_argument("--exe", default=os.path.join(BUILD, "goose"),
                         help="the goose compiler (default build/goose)")
     args = parser.parse_args(argv)
-    goose = os.path.abspath(args.exe)
-    if not os.path.isfile(goose):
-        return fail("missing compiler: " + goose)
-    build = os.path.dirname(goose)
-    sym = os.path.join(build, "libgs_c.sym")
-    if not os.path.isfile(sym):
-        return fail("missing manifest: " + sym)
     try:
+        require(os.path.abspath(args.exe) == os.path.join(BUILD, "goose"),
+                "--exe must be build/goose for the freestanding gates; "
+                "run.py drives the profile, runtime and math gates with "
+                "build/goose, and the math gate also depends on "
+                "build/libgs_c.a and build/crt0.o")
+        goose = os.path.abspath(args.exe)
+        if not os.path.isfile(goose):
+            return fail("missing compiler: " + goose)
+        build = os.path.dirname(goose)
+        sym = os.path.join(build, "libgs_c.sym")
+        if not os.path.isfile(sym):
+            return fail("missing manifest: " + sym)
+        uncovered = sorted(
+            f[:-6] for f in os.listdir(HERE)
+            if f.startswith("t_app_") and f.endswith(".goose")
+            and f[:-6] not in APP_OUTPUT)
+        require(not uncovered,
+                "t_app_*.goose without a run.py GOOSE_EXPECTED entry: "
+                + ", ".join(uncovered))
         profile_check()
         compile_runtime_check()
         fixtures_check()

@@ -81,12 +81,24 @@ def fail(message):
     return 1
 
 
+def run_cmd(cmd, timeout=60, what=None, **kwargs):
+    """subprocess.run with a timeout; a hang raises RuntimeError
+    ("<what> timed out after Ns") instead of TimeoutExpired, so callers
+    print FAIL rather than a traceback."""
+    try:
+        return subprocess.run(cmd, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        if what is None:
+            what = " ".join(os.path.basename(str(part)) for part in cmd[:2])
+        raise RuntimeError("%s timed out after %ds" % (what, timeout)) from None
+
+
 def include_flags():
     """The compiler's internal headers (stddef.h, stdarg.h) and ours."""
     global _include_flags
     if _include_flags is None:
-        proc = subprocess.run([CC, "-print-file-name=include"],
-                              capture_output=True, text=True)
+        proc = run_cmd([CC, "-print-file-name=include"], timeout=60,
+                       capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.isdir(proc.stdout.strip()):
             raise SystemExit("FAIL: cannot find the internal include "
                              "directory of " + CC)
@@ -107,7 +119,8 @@ def build(exe, name):
     cmd = ([CC] + CFLAGS + include_flags() + LDFLAGS +
            [src, os.path.join(BUILD, "crt0.o"),
             os.path.join(BUILD, "libgs_c.a"), "-o", exe])
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
+                   what="cc build of " + name)
     if proc.returncode != 0:
         return "cc failed:\n" + proc.stdout + proc.stderr
     return None
@@ -115,20 +128,20 @@ def build(exe, name):
 
 def elf_check(exe):
     """A freestanding program: no dynamic loader and no shared libraries."""
-    proc = subprocess.run(["readelf", "-l", "--wide", exe],
-                          capture_output=True, text=True)
+    proc = run_cmd(["readelf", "-l", "--wide", exe],
+                   capture_output=True, text=True)
     if proc.returncode != 0:
         return "readelf -l failed: " + proc.stderr.strip()
     if "INTERP" in proc.stdout:
         return "ELF has an INTERP program header"
-    proc = subprocess.run(["readelf", "-d", "--wide", exe],
-                          capture_output=True, text=True)
+    proc = run_cmd(["readelf", "-d", "--wide", exe],
+                   capture_output=True, text=True)
     if proc.returncode != 0:
         return "readelf -d failed: " + proc.stderr.strip()
     if "NEEDED" in proc.stdout:
         return "ELF has a NEEDED entry"
-    proc = subprocess.run(["readelf", "-h", "--wide", exe],
-                          capture_output=True, text=True)
+    proc = run_cmd(["readelf", "-h", "--wide", exe],
+                   capture_output=True, text=True)
     if proc.returncode != 0:
         return "readelf -h failed: " + proc.stderr.strip()
     if "EXEC" not in proc.stdout:
@@ -138,12 +151,12 @@ def elf_check(exe):
 
 def run_and_check(exe, cwd, name):
     """Run a built fixture and enforce exit 0 and EXPECTED[name]."""
-    # GS_POSIX_MARKER: the environment probe posix_selftest expects;
-    # inherited runs keep their own value, direct runs get the default.
+    # GS_POSIX_MARKER: the environment probe posix_selftest expects; the
+    # harness plants the marker, overriding an inherited value.
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    proc = subprocess.run([exe], cwd=cwd, env=env, capture_output=True,
-                          text=True, timeout=60)
+    proc = run_cmd([exe], timeout=60, cwd=cwd, env=env,
+                   capture_output=True, text=True, what=name + " run")
     if proc.returncode != 0:
         return fail("%s exited %d: stdout=%r stderr=%r"
                     % (name, proc.returncode, proc.stdout, proc.stderr))
@@ -163,13 +176,10 @@ def run_fixture(name, check_elf, exe=None):
     if not os.path.exists(src):
         return fail("no such fixture: " + src)
     if exe:
-        # Export mode: build to the exact path OUT and keep both the
-        # binary and the build directory, so check.py can run the
-        # binary in a chroot afterwards.
+        # Export mode: build to the exact path OUT and keep the binary.
         target = os.path.abspath(exe)
         parent = os.path.dirname(target)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
+        os.makedirs(parent, exist_ok=True)
         error = build(target, name)
         if error:
             return fail(error)
@@ -178,7 +188,7 @@ def run_fixture(name, check_elf, exe=None):
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
-        return run_and_check(target, parent or ".", name)
+        return run_and_check(target, parent, name)
     with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
         exe_path = os.path.join(tmp, name)
         error = build(exe_path, name)
@@ -209,8 +219,9 @@ def profile_case(goose):
         env["GOOSE_HOME"] = os.path.join(tmp, "home")
 
         def goose_run(args):
-            proc = subprocess.run([goose] + args, cwd=tmp, env=env,
-                                  capture_output=True, text=True, timeout=600)
+            proc = run_cmd([goose] + args, timeout=600, cwd=tmp, env=env,
+                           capture_output=True, text=True,
+                           what="goose %s" % args[0])
             return proc.returncode, proc.stdout + proc.stderr
 
         def write(name, text):
@@ -289,9 +300,10 @@ def docs_case(package_dir):
             f.write("fn main() {}\n")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("GOOSE_LIBC_")}
-        proc = subprocess.run([str(package / "goose"), "build", "--freestanding",
-                               "--dry-run", probe], cwd=tmp, env=env,
-                              capture_output=True, text=True, timeout=60)
+        proc = run_cmd([str(package / "goose"), "build", "--freestanding",
+                        "--dry-run", probe], timeout=60, cwd=tmp, env=env,
+                       capture_output=True, text=True,
+                       what="packaged goose --freestanding")
         require(proc.returncode == 0,
                 "packaged goose --freestanding failed:\n" +
                 proc.stdout + proc.stderr)
@@ -319,17 +331,19 @@ def goose_apps_case(goose, name):
             if not os.path.exists(src):
                 raise RuntimeError("no such application: " + src)
             exe = os.path.join(tmp, stem)
-            proc = subprocess.run([goose, "build", "--freestanding",
-                                   "-o", exe, src], cwd=tmp, env=env,
-                                  capture_output=True, text=True, timeout=600)
+            proc = run_cmd([goose, "build", "--freestanding",
+                            "-o", exe, src], timeout=600, cwd=tmp, env=env,
+                           capture_output=True, text=True,
+                           what="goose build " + stem)
             if proc.returncode != 0:
                 raise RuntimeError("goose build %s failed:\n" % stem +
                                    proc.stdout + proc.stderr)
             error = elf_check(exe)
             if error:
                 raise RuntimeError(error)
-            proc = subprocess.run([exe], cwd=tmp, env=env, capture_output=True,
-                                  text=True, timeout=60)
+            proc = run_cmd([exe], timeout=60, cwd=tmp, env=env,
+                           capture_output=True, text=True,
+                           what=stem + " run")
             if proc.returncode != 0:
                 raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
                                    % (stem, proc.returncode, proc.stdout,
@@ -348,14 +362,15 @@ def compile_runtime_case(goose):
            "__stack_chk_fail", "__udivti3", "__umodti3")
     with tempfile.TemporaryDirectory(prefix="gs-runtime-") as tmp:
         src = os.path.join(tmp, "runtime.c")
-        proc = subprocess.run([goose, "--emit-runtime", src],
-                              capture_output=True, text=True, timeout=600)
+        proc = run_cmd([goose, "--emit-runtime", src], timeout=600,
+                       capture_output=True, text=True,
+                       what="goose --emit-runtime")
         if proc.returncode != 0:
             raise RuntimeError("goose --emit-runtime failed:\n" +
                                proc.stdout + proc.stderr)
         lib = os.path.join(BUILD, "libgs_c.a")
-        proc = subprocess.run(["nm", "-g", "--defined-only", lib],
-                              capture_output=True, text=True)
+        proc = run_cmd(["nm", "-g", "--defined-only", lib], timeout=60,
+                       capture_output=True, text=True)
         for helper in ("__popcountdi2", "__popcountsi2"):
             if proc.returncode != 0 or helper not in proc.stdout:
                 raise RuntimeError("libgs_c.a does not provide " + helper)
@@ -363,12 +378,13 @@ def compile_runtime_case(goose):
             obj = os.path.join(tmp, "runtime%s.o" % opt.replace("-", ""))
             cmd = ([CC] + CFLAGS + [opt] + include_flags() +
                    ["-c", src, "-o", obj])
-            proc = subprocess.run(cmd, capture_output=True, text=True)
+            proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
+                           what="cc runtime " + opt)
             if proc.returncode != 0:
                 raise RuntimeError("cc %s failed:\n" % opt +
                                    proc.stdout + proc.stderr)
-            proc = subprocess.run(["nm", "-u", obj],
-                                  capture_output=True, text=True)
+            proc = run_cmd(["nm", "-u", obj], timeout=60,
+                           capture_output=True, text=True)
             if proc.returncode != 0:
                 raise RuntimeError("nm -u failed: " + proc.stderr.strip())
             for name in bad:
@@ -407,13 +423,14 @@ def math_accuracy_case(out_dir):
                         "-o", os.path.join(out, "longdouble")]),
     ]
     for stem, cmd in variants:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
+                       what="cc " + stem + " build")
         if proc.returncode != 0:
             raise RuntimeError("%s build failed:\n%s%s"
                                % (stem, proc.stdout, proc.stderr))
         exe = os.path.join(out, stem)
-        proc = subprocess.run([exe], cwd=out, capture_output=True,
-                              text=True, timeout=120)
+        proc = run_cmd([exe], timeout=120, cwd=out, capture_output=True,
+                       text=True, what=stem + " run")
         if proc.returncode != 0:
             raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
                                % (stem, proc.returncode, proc.stdout,
@@ -485,7 +502,10 @@ def main(argv):
             return goose_apps_case(goose, args.fixture)
         except RuntimeError as e:
             return fail(str(e))
-    return run_fixture(args.fixture, args.check_elf, args.exe)
+    try:
+        return run_fixture(args.fixture, args.check_elf, args.exe)
+    except RuntimeError as e:
+        return fail(str(e))
 
 
 if __name__ == "__main__":
