@@ -4,7 +4,12 @@
 Builds the goose applications with --freestanding, checks each artifact is a
 static non-PIE executable with no system libraries, compares its defined
 symbols against libgs_c.sym, runs it in a chroot with only the program, and
-checks the stack-reserve behavior.
+checks the stack-reserve behavior. It also drives run.py's --profile,
+--compile-runtime and --math-accuracy modes (the latter against
+mathcheck.py and the recorded ULP baseline), so one command covers the
+whole freestanding profile; --docs --package stays a separate pre-merge
+check. The profile and runtime modes use build/goose, the same compiler
+the default --exe points at.
 """
 
 import argparse
@@ -14,6 +19,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+import run as fixture_run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -25,14 +32,22 @@ FIXTURES = [
     "t_dir", "t_time", "t_signal", "t_thread", "t_sync", "t_stackattr",
     "t_math",
 ]
-APPS = ["t_app_io", "t_app_threads", "t_app_math"]
-APP_OUTPUT = {
-    "t_app_io": "ok app-io\n",
-    "t_app_threads": "ok app-threads\n",
-    "t_app_math": "ok app-math\n",
-}
+# The application list and their expected stdout live in run.py's
+# GOOSE_EXPECTED; deriving them here keeps the two harnesses from
+# drifting apart. Every t_app_*.goose must have an entry there, so a
+# new application without an expected line fails loudly instead of
+# silently skipping the ELF, manifest, chroot and strace checks below.
+APPS = sorted(fixture_run.GOOSE_EXPECTED)
+APP_OUTPUT = fixture_run.GOOSE_EXPECTED
+UNCOVERED_APPS = sorted(
+    f[:-6] for f in os.listdir(HERE)
+    if f.startswith("t_app_") and f.endswith(".goose")
+    and f[:-6] not in APP_OUTPUT)
+if UNCOVERED_APPS:
+    raise RuntimeError(
+        "t_app_*.goose without a run.py GOOSE_EXPECTED entry: "
+        + ", ".join(UNCOVERED_APPS))
 # Fixtures proving libc semantics, run in chroot like the apps.
-# Task 9 adds posix_selftest here.
 SELFTEST = ["posix_selftest", "t_forexit"]
 SELFTEST_OUTPUT = {
     "t_forexit": "",
@@ -439,6 +454,39 @@ def stack_reserve_check(goose, tmp):
             "300T was not rejected:\n" + proc.stdout + proc.stderr)
 
 
+def profile_check():
+    """run.py --profile: the freestanding flags and every refusal."""
+    proc = run([sys.executable, RUN, "--profile"], timeout=1200)
+    require(proc.returncode == 0,
+            "--profile failed:\n%s%s" % (proc.stdout, proc.stderr))
+    print(proc.stdout, end="")
+
+
+def compile_runtime_check():
+    """run.py --compile-runtime: the runtime compiles against our headers."""
+    proc = run([sys.executable, RUN, "--compile-runtime"], timeout=1200)
+    require(proc.returncode == 0,
+            "--compile-runtime failed:\n%s%s" % (proc.stdout, proc.stderr))
+    print(proc.stdout, end="")
+
+
+def math_accuracy_check(tmp):
+    """The math gate: run.py builds the three accuracy variants,
+    mathcheck.py compares them with the recorded ULP baseline."""
+    out = os.path.join(tmp, "math")
+    proc = run([sys.executable, RUN, "--math-accuracy", "--out", out],
+               timeout=1800)
+    require(proc.returncode == 0,
+            "--math-accuracy failed:\n%s%s" % (proc.stdout, proc.stderr))
+    proc = run([sys.executable, os.path.join(HERE, "mathcheck.py"),
+                "--out", out, "--baseline",
+                os.path.join(HERE, "math_ulp_baseline.txt"), "--check"],
+               timeout=300)
+    require(proc.returncode == 0,
+            "math accuracy check failed:\n%s%s" % (proc.stdout, proc.stderr))
+    print(proc.stdout, end="")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", default=os.path.join(BUILD, "goose"),
@@ -452,6 +500,8 @@ def main(argv):
     if not os.path.isfile(sym):
         return fail("missing manifest: " + sym)
     try:
+        profile_check()
+        compile_runtime_check()
         fixtures_check()
         with tempfile.TemporaryDirectory(prefix="gs-check-") as tmp:
             dry_run_check(goose, tmp)
@@ -462,6 +512,7 @@ def main(argv):
             stack_reserve_check(goose, tmp)
             print("PASS stack reserve")
             selftest_check(tmp)
+            math_accuracy_check(tmp)
         print("PASS freestanding acceptance")
         return 0
     except RuntimeError as e:
