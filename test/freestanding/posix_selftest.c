@@ -56,9 +56,15 @@ static void test_memory(void) {
     free(p);
     check("memory: malloc", ok);
 
-    /* calloc: everything zeroed. */
+    /* calloc: everything zeroed, even when the allocator hands back a
+     * block it just saw fully dirty. */
+    unsigned *dirty = malloc(16 * sizeof(unsigned));
+    if (dirty) {
+        memset(dirty, 0xFF, 16 * sizeof(unsigned));
+    }
+    free(dirty);
     unsigned *z = calloc(16, sizeof(unsigned));
-    ok = z != NULL;
+    ok = dirty != NULL && z != NULL;
     if (ok) {
         for (int i = 0; i < 16 && ok; i++) {
             ok = z[i] == 0;
@@ -235,19 +241,38 @@ static void test_stdio(void) {
           ff != NULL && wrote >= 0 && closed == 0 &&
           rn == 2 && rb[0] == 'f' && rb[1] == 'd');
 
-    /* setvbuf: an unbuffered stream writes through immediately. */
+    /* setvbuf: _IONBF writes through immediately, so the byte is on
+     * disk before fclose; _IOFBF keeps it in the buffer, so the file
+     * is still empty until fflush. Both probes read through a second,
+     * raw descriptor while the writer stream is still open. */
     FILE *sf = fopen("pst-vbuf.tmp", "w");
     int sv = sf ? setvbuf(sf, NULL, _IONBF, 0) : -1;
     int pc = sf ? fputc('Z', sf) : -1;
+    char early = 0;
+    int efd = pc == 'Z' ? open("pst-vbuf.tmp", O_RDONLY) : -1;
+    ssize_t ern = efd >= 0 ? read(efd, &early, 1) : -1;
+    int eclose = efd >= 0 ? close(efd) : -1;
     int sc = sf ? fclose(sf) : -1;
-    char vc = 0;
-    FILE *sr = fopen("pst-vbuf.tmp", "r");
-    size_t vn = sr ? fread(&vc, 1, 1, sr) : 0;
-    if (sr) {
-        fclose(sr);
-    }
+
+    FILE *bf = fopen("pst-fbuf.tmp", "w");
+    int bv = bf ? setvbuf(bf, NULL, _IOFBF, 0) : -1;
+    int bpc = bf ? fputc('Z', bf) : -1;
+    char hidden = 0;
+    int hfd = bpc == 'Z' ? open("pst-fbuf.tmp", O_RDONLY) : -1;
+    ssize_t hrn = hfd >= 0 ? read(hfd, &hidden, 1) : -1;
+    int hclose = hfd >= 0 ? close(hfd) : -1;
+    int hff = bf ? fflush(bf) : -1;
+    char flushed = 0;
+    int ffd = hff == 0 ? open("pst-fbuf.tmp", O_RDONLY) : -1;
+    ssize_t frn = ffd >= 0 ? read(ffd, &flushed, 1) : -1;
+    int fclose_fd = ffd >= 0 ? close(ffd) : -1;
+    int bsc = bf ? fclose(bf) : -1;
     check("stdio: setvbuf",
-          sv == 0 && pc == 'Z' && sc == 0 && vn == 1 && vc == 'Z');
+          sv == 0 && pc == 'Z' && ern == 1 && early == 'Z' &&
+          eclose == 0 && sc == 0 &&
+          bv == 0 && bpc == 'Z' && hrn == 0 && hidden == 0 &&
+          hclose == 0 && hff == 0 && frn == 1 && flushed == 'Z' &&
+          fclose_fd == 0 && bsc == 0);
 
     char sb[32];
     int sn = snprintf(sb, sizeof sb, "%d/%s", 123, "ab");
@@ -264,6 +289,7 @@ static void cleanup(void) {
     unlink("pst-io.tmp");
     unlink("pst-fdopen.tmp");
     unlink("pst-vbuf.tmp");
+    unlink("pst-fbuf.tmp");
     unlink("pst-renamed.tmp");
     unlink("pst-unlink.tmp");
     unlink("pst-sym.lnk");
@@ -294,12 +320,6 @@ static void test_files(void) {
     int ss = stat("pst-file.tmp", &st);
     check("files: stat",
           ss == 0 && st.st_size == 6 && S_ISREG(st.st_mode));
-
-    /* lstat on a regular file must report the file itself; the symlink
-     * it can also describe arrives below. */
-    int ls = lstat("pst-file.tmp", &st);
-    check("files: lstat",
-          ls == 0 && st.st_size == 6 && S_ISREG(st.st_mode));
 
     /* fchmod: the mode lands and fstat observes it (umask-proof). */
     int fc = fd >= 0 ? fchmod(fd, 0640) : -1;
@@ -373,6 +393,16 @@ static void test_files(void) {
     check("files: readlink",
           sl == 0 && rl == (ssize_t)strlen("pst-sym.target") &&
           memcmp(link_target, "pst-sym.target", (size_t)rl) == 0);
+
+    /* lstat describes the link itself (S_IFLNK); stat resolves it to
+     * the regular target, a different inode. */
+    struct stat lst;
+    int ls = lstat("pst-sym.lnk", &lst);
+    int ts = ls == 0 ? stat("pst-sym.lnk", &st) : -1;
+    check("files: lstat",
+          ls == 0 && S_ISLNK(lst.st_mode) &&
+          ts == 0 && S_ISREG(st.st_mode) &&
+          st.st_ino != lst.st_ino);
 }
 
 static void test_dirs(void) {
@@ -443,11 +473,12 @@ static void test_process(void) {
     pid_t pid = getpid();
     check("process: getpid", pid > 0 && getpid() == pid);
 
-    /* getppid: never this process; the kernel reports 0 for a parent
-     * outside the PID namespace, which the chroot run creates. */
+    /* getppid: the parent pid is real (the kernel reports 0 only for a
+     * parent outside the PID namespace, which the chroot run creates),
+     * never this process, and stable across calls. */
     pid_t ppid = getppid();
     check("process: getppid",
-          ppid >= 0 && ppid != pid && getppid() == ppid);
+          (ppid > 0 || pid == 1) && ppid != pid && getppid() == ppid);
 
     /* getenv: the harness plants GS_POSIX_MARKER in the run
      * environment, including the sudo fallback that resets it. */
@@ -468,8 +499,7 @@ static void test_process(void) {
         }
     }
     check("process: environ",
-          environ != NULL && count > 0 && seen_marker &&
-          sizeof(environ) == sizeof(char **));
+          environ != NULL && count > 0 && seen_marker);
 
     /* sysconf: page size and the online CPU count are positive. */
     check("process: sysconf",
@@ -543,8 +573,9 @@ static void *pause_worker(void *arg) {
 
 static void test_syscalls(void) {
     /* syscall: the generic six-argument wrapper reaches the same pid
-     * the getpid wrapper does. */
-    long raw_pid = syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
+     * the getpid wrapper does; trailing arguments are passed as long. */
+    long raw_pid = syscall(SYS_getpid, (long)0, (long)0, (long)0,
+                           (long)0, (long)0, (long)0);
     check("syscalls: syscall", raw_pid > 0 && raw_pid == (long)getpid());
 
     /* pause: block SIGUSR1 before pthread_create, then unblock and
@@ -567,11 +598,15 @@ static void test_syscalls(void) {
     pause_done = 1;
     void *retval = 0;
     int joined = created == 0 ? pthread_join(worker, &retval) : -1;
+    /* errno: a failing open reports the exact errno (ENOENT), not just
+     * any error. */
+    errno = 0;
+    int missing_fd = open("pst-nosuch.tmp", O_RDONLY);
     check("syscalls: pause",
           blocked == 0 && installed == 0 && created == 0 &&
           unblocked == 0 && pr == -1 && pause_errno == EINTR &&
           pause_hits >= 1 && joined == 0 &&
-          sizeof(errno) == sizeof(int));
+          missing_fd == -1 && errno == ENOENT);
 }
 
 static int signal_count;
@@ -582,11 +617,19 @@ static void count_handler(int sig) {
 }
 
 static void test_signals(void) {
-    /* sigemptyset: the empty set is the zero word of the right width. */
-    sigset_t empty;
+    /* sigemptyset: a set whose raw bytes are all 0xff, filled through
+     * an unsigned long overlay, comes back all-zero bytes. */
+    union {
+        sigset_t set;
+        unsigned long words[sizeof(sigset_t) / sizeof(unsigned long)];
+    } dirty;
+    sigset_t blank;
+    memset(dirty.words, 0xff, sizeof dirty.words);
+    memset(&blank, 0, sizeof blank);
+    int emptied = sigemptyset(&dirty.set);
     check("signals: sigemptyset",
-          sigemptyset(&empty) == 0 && empty == 0 &&
-          sizeof(sigset_t) == sizeof(unsigned long));
+          emptied == 0 &&
+          memcmp(&dirty.set, &blank, sizeof dirty.set) == 0);
 
     /* sigaddset: SIGUSR1 lands on its own bit, 1 << (signo - 1). */
     sigset_t set;
@@ -630,8 +673,14 @@ static void test_signals(void) {
     int raised = raise(SIGUSR1);
     check("signals: raise", raised == 0 && signal_count == 1);
 
-    /* kill: signal 0 probes the process without delivering anything. */
-    check("signals: kill", kill(getpid(), 0) == 0);
+    /* kill: signal 0 probes the process without delivering anything;
+     * a real SIGUSR1 to our own pid (single-threaded here) runs the
+     * handler exactly once. */
+    int probe0 = kill(getpid(), 0);
+    signal_count = 0;
+    int sent = kill(getpid(), SIGUSR1);
+    check("signals: kill",
+          probe0 == 0 && sent == 0 && signal_count == 1);
 
     /* sigprocmask: the probe bit is really blocked while the probe set
      * is installed, and the old mask comes back. */
@@ -730,12 +779,14 @@ static void *mutex_worker(void *arg) {
 
 static void *cond_worker(void *arg) {
     (void)arg;
+    int rc = -1;
     pthread_mutex_lock(&mutex_wake);
     cond_worker_waiting = 1;
-    pthread_cond_wait(&cond_wake, &mutex_wake);
+    rc = pthread_cond_wait(&cond_wake, &mutex_wake);
     cond_worker_woke = 1;
     pthread_mutex_unlock(&mutex_wake);
-    return 0;
+    /* The exit status carries the wait's return code to the joiner. */
+    pthread_exit((void *)(long)rc);
 }
 
 static void *bcast_worker(void *arg) {
@@ -888,8 +939,10 @@ static void test_threads(void) {
         ? wait_count_locked(&mutex_wake, &cond_worker_waiting, 1) : 0;
     int signalled = wake_ready ? pthread_cond_signal(&cond_wake) : -1;
     int wake_unlock = wake_ready ? pthread_mutex_unlock(&mutex_wake) : -1;
-    int wjoined = wake_ready ? pthread_join(wake_waiter, 0) : -1;
-    check("threads: cond_wait", wjoined == 0 && cond_worker_woke == 1);
+    void *wake_ret = (void *)-1;
+    int wjoined = wake_ready ? pthread_join(wake_waiter, &wake_ret) : -1;
+    check("threads: cond_wait",
+          wjoined == 0 && wake_ret == (void *)0 && cond_worker_woke == 1);
     check("threads: cond_signal",
           signalled == 0 && wake_unlock == 0 && cond_worker_woke == 1);
 
@@ -946,10 +999,17 @@ static void test_threads(void) {
     int deleted_again = pthread_key_delete(key_with_dtor);
     check("threads: key_delete", deleted == 0 && deleted_again == EINVAL);
 
-    /* attributes: set/get round trip, NULL pointers rejected, and
-     * getattr_np describes a live thread's stack. */
+    /* attributes: a fresh attr reads as joinable; set/get round trip,
+     * NULL pointers rejected, and getattr_np describes a live thread's
+     * stack. */
     pthread_attr_t attr;
-    check("threads: attr_init", pthread_attr_init(&attr) == 0);
+    int ai = pthread_attr_init(&attr);
+    int fresh_state = -1;
+    int fresh_get = ai == 0
+        ? pthread_attr_getdetachstate(&attr, &fresh_state) : -1;
+    check("threads: attr_init",
+          ai == 0 && fresh_get == 0 &&
+          fresh_state == PTHREAD_CREATE_JOINABLE);
 
     int set_detach = pthread_attr_setdetachstate(&attr,
                                                  PTHREAD_CREATE_DETACHED);
