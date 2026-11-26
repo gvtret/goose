@@ -778,6 +778,26 @@ static int wait_for(volatile int *flag) {
     return *flag;
 }
 
+/* Wait for the waiter count to reach want, returning with the mutex held
+ * so the signal or broadcast cannot race the waiter. A signal delivered
+ * while the caller does not hold the mutex can land between the waiter's
+ * predicate write and its sequence read, and would then be lost; the
+ * count itself is written under the same mutex, so a caller holding the
+ * mutex sees a committed waiter only after its sequence read. */
+static int wait_count_locked(pthread_mutex_t *mutex, volatile int *count,
+                             int want) {
+    for (int i = 0; i < 500; i++) {
+        pthread_mutex_lock(mutex);
+        if (*count >= want) {
+            return 1;
+        }
+        pthread_mutex_unlock(mutex);
+        struct timespec tick = {0, 2000000L}; /* 2 ms */
+        nanosleep(&tick, 0);
+    }
+    return 0;
+}
+
 static void test_threads(void) {
     /* create/join/self/exit/equal over one worker. */
     pthread_t worker = 0;
@@ -860,16 +880,21 @@ static void test_threads(void) {
           timed_out == ETIMEDOUT && time_unlock == 0 &&
           elapsed_ms >= 55 && elapsed_ms < 5000);
 
-    /* wait/signal: the signalled waiter wakes and reacquires the mutex. */
+    /* wait/signal: the signaller holds the waiter's mutex, so the wakeup
+     * cannot fall between the predicate write and the sequence read. */
     pthread_t wake_waiter;
     int wc = pthread_create(&wake_waiter, 0, cond_worker, 0);
-    wait_for(&cond_worker_waiting);
-    int signalled = wc == 0 ? pthread_cond_signal(&cond_wake) : -1;
-    int wjoined = wc == 0 ? pthread_join(wake_waiter, 0) : -1;
+    int wake_ready = wc == 0
+        ? wait_count_locked(&mutex_wake, &cond_worker_waiting, 1) : 0;
+    int signalled = wake_ready ? pthread_cond_signal(&cond_wake) : -1;
+    int wake_unlock = wake_ready ? pthread_mutex_unlock(&mutex_wake) : -1;
+    int wjoined = wake_ready ? pthread_join(wake_waiter, 0) : -1;
     check("threads: cond_wait", wjoined == 0 && cond_worker_woke == 1);
-    check("threads: cond_signal", signalled == 0 && cond_worker_woke == 1);
+    check("threads: cond_signal",
+          signalled == 0 && wake_unlock == 0 && cond_worker_woke == 1);
 
-    /* broadcast: one call wakes all three sleepers. */
+    /* broadcast: one call wakes all three sleepers, and the count is
+     * checked under the same mutex the workers increment under. */
     pthread_t waiters[3];
     int created_all = 1;
     for (int i = 0; i < 3; i++) {
@@ -877,18 +902,19 @@ static void test_threads(void) {
             created_all = 0;
         }
     }
-    for (int i = 0; i < 500 && bcast_waiters < 3; i++) {
-        struct timespec tick = {0, 2000000L};
-        nanosleep(&tick, 0);
-    }
-    int broadcast = created_all ? pthread_cond_broadcast(&cond_bcast) : -1;
+    int bcast_ready = created_all
+        ? wait_count_locked(&mutex_bcast, &bcast_waiters, 3) : 0;
+    int broadcast = bcast_ready ? pthread_cond_broadcast(&cond_bcast) : -1;
+    int bcast_unlock = bcast_ready ? pthread_mutex_unlock(&mutex_bcast) : -1;
+    int bcast_joined = 1;
     for (int i = 0; created_all && i < 3; i++) {
         if (pthread_join(waiters[i], 0) != 0) {
-            created_all = 0;
+            bcast_joined = 0;
         }
     }
     check("threads: cond_broadcast",
-          broadcast == 0 && created_all && bcast_awake == 3);
+          broadcast == 0 && bcast_unlock == 0 && created_all && bcast_joined &&
+          bcast_awake == 3);
 
     /* once: the initializer runs exactly once across the worker and the
      * main thread, and both callers report success. */
