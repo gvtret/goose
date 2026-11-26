@@ -176,9 +176,13 @@ add_custom_command(
 add_custom_target(libgs_c-crt0 ALL DEPENDS "${GS_CRT0}")
 
 # libgs_c.sym lists the public symbols the compiler and the packaging look
-# at. The pipeline needs a shell: CMake does not run pipes itself.
-add_custom_target(libgs_c-sym ALL
+# at. The pipeline needs a shell: CMake does not run pipes itself. The
+# generation is a POST_BUILD step of the archive itself: any build that
+# rewrites libgs_c.a - the default full build and a targeted
+# `cmake --build build --target libgs_c` alike - refreshes the manifest
+# right after the archive, so the manifest can never lag a fresh library
+# (the former ALL custom target did not run on targeted builds).
+add_custom_command(TARGET libgs_c POST_BUILD
     COMMAND sh -c "nm -g --defined-only ${CMAKE_BINARY_DIR}/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${CMAKE_BINARY_DIR}/libgs_c.sym"
-    DEPENDS libgs_c
     VERBATIM
     COMMENT "Writing libgs_c.sym")
