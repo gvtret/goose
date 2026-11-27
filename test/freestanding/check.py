@@ -253,6 +253,18 @@ def check_elf(path):
     require(proc.returncode == 0 and not proc.stdout.strip(),
             "undefined symbols remain:\n" + proc.stdout)
 
+    # The dynamic-symbol table must not name glibc, and the entry must not
+    # call into a libc start helper (a hidden static libc would still show
+    # up as a call from _start's caller chain).
+    # Static binaries are "not a dynamic object" for objdump (exit 1, empty
+    # table), so only the table contents are asserted, not the exit code.
+    proc = run(["objdump", "-T", path])
+    require("GLIBC_" not in proc.stdout,
+            "objdump -T names a glibc symbol:\n" + proc.stdout)
+    proc = run(["objdump", "-d", path])
+    require(proc.returncode == 0 and "__libc_start_main" not in proc.stdout,
+            "disassembly references __libc_start_main")
+
 
 def defined_symbols(path):
     proc = run(["nm", "-g", "--defined-only", path])
