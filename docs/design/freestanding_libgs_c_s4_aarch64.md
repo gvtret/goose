@@ -101,8 +101,14 @@
 
 ### 4.1 Цель как данные
 
-Новый `src/targets.h`: `struct TargetSpec` и таблица известных целей.
-Поля (одна точка правды, версия схемы - константа `kTARGET_SCHEMA = 1`):
+Единый источник - `src/targets.json` (машиночитаемый, с
+`schema_version: 1`). На configure из него генерируются `targets.h`
+(`struct TargetSpec` для C++), `targets.cmake` (для сборки библиотек) и
+`targets.py` (для `run.py`/`check.py`); тест приёмки сверяет три
+представления между собой. Причина: C++-таблица не читается ни CMake, ни
+Python, а ручное "дублирование минимума" уже на первом же флаге
+(`-mno-outline-atomics`, см. 4.10) ломает x86-сборку, если угадать
+место. Поля:
 
 | Поле | Смысл |
 |---|---|
@@ -110,9 +116,8 @@
 | `arch` | `x86_64`/`aarch64` - выбор `arch/<arch>/`, syscall-заголовка |
 | `os` | `linux`/`none` |
 | `default_cc` | `cc` (host) / `aarch64-linux-gnu-gcc` |
-| `cflags` | дополнительные флаги (например, `-fcf-protection=none` только x86) |
-| `link_flags` | `-no-pie` и т.п.; для bare - `-Wl,-T,<ld>` |
-| `crt0` | исходник crt0 и имя объекта |
+| `cflags`/`link_flags` | пер-целевые флаги: `-fcf-protection=none` только x86 (на aarch64 принимается, но бессмыслен), `-mno-outline-atomics` только aarch64 |
+| `crt0` | исходник crt0 и имя объекта; для bare - `-Wl,-T,<ld>` |
 | `lib_sources` | `full` (весь libgs_c) или `core` (bare-подмножество) |
 | `qemu` | команда запуска (`qemu-aarch64`) или пусто |
 | `machine` | ожидаемая строка `Machine` для ELF-проверки |
@@ -142,16 +147,28 @@ clang/gcc/cc), иначе `aarch64-linux-gnu-gcc` недоступен. Соот
 ломаются); для чужих целей плоская форма не принимается - иначе `crt0.o`
 другой архитектуры просочился бы молча.
 Кэш рантайма включает `target` в ключ. Пакеты релиза - по цели:
-`libgs_c/<target>/...`; в этом этапе release.yml по-прежнему собирает
+`libgs_c/<target>/...`; release.yml в этом этапе по-прежнему собирает
 только x86-64-пакеты, aarch64 доступен из build-дерева и CI.
+`GOOSE_LIBC_CRT0`/`GOOSE_LIBC_INCLUDE` не должны иметь приоритета над
+проверкой цели: `check.py`/драйвер сверяют `readelf -h` объекта (и
+`ar t`/machine архива), иначе явный env-путь вернёт тот самый тихий
+чужой `crt0.o`, который запрещает анти-цель.
+Формулировка "x86-путь не меняется" означает "не меняется по составу
+проверок": пути переезжают в `build/libgs_c/x86_64-linux/`, и `run.py`,
+`check.py`, `package_release.py`, `docs_case` обновляются в той же задаче.
 
-CMake: цель `libgs_c` собирается для host-цели (как сейчас), плюс
-`libgs_c_aarch64` (кросс-компилятор из `-DGS_AARCH64_CC`, по умолчанию
-`aarch64-linux-gnu-gcc`) и `libgs_c_aarch64_none`; если кросс-компилятора
-нет, цели пропускаются с сообщением, x86-сборка не ломается. Исходники
-arch выбираются по цели; `GS_C_CFLAGS` получает arch-специфичные
-добавления из таблицы (CMake дублирует минимум: arch-каталог и syscall-
-заголовок).
+CMake: в одном проекте один `CMAKE_C_COMPILER`, поэтому
+`add_library(libgs_c_aarch64 ...)` с чужим компилятором невозможен.
+Кросс-архивы собираются per-target custom-командами (каждый `.c`/`.S`
+через `${GS_AARCH64_CC}` с его же `-print-file-name=include`, свой `ar`,
+свой `nm` для манифеста) либо отдельным CMake-проектом через
+ExternalProject; дизайн фиксирует первую схему как более простую и
+наблюдаемую. Если кросс-компилятора нет - цель пропускается с
+сообщением, x86-сборка не ломается.
+`arch/x86_64/start.c` переезжает в arch-нейтральное место
+(`core/start.c`): `__gs_start_c`, `environ`, `__gs_auxv` не зависят от
+архитектуры, и вторая копия нарушила бы анти-цель "без дублей". В
+`arch/<arch>/` остаются только `.S`-файлы.
 
 ### 4.3 Syscall-слой
 
@@ -169,10 +186,17 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 - `open` -> `openat(AT_FDCWD, path, flags, mode)`;
 - `stat`/`lstat` -> `fstatat(AT_FDCWD, path, buf, 0|AT_SYMLINK_NOFOLLOW)`;
   `fstat` -> `fstatat(fd, "", buf, AT_EMPTY_PATH)`;
-- `fchmod` -> `fchmodat`, `mkdir` -> `mkdirat`, `unlink` -> `unlinkat`,
-  `symlink` -> `symlinkat`, `readlink` -> `readlinkat`, `rename` ->
-  `renameat`, `access` (если нужен) -> `faccessat`;
-- `arch_prctl` отсутствует: TP ставится `msr tpidr_el0`;
+- `mkdir` -> `mkdirat`, `unlink` -> `unlinkat`, `symlink` ->
+  `symlinkat`, `readlink` -> `readlinkat`, `rename` -> `renameat`,
+  `access` -> `faccessat`; `stat`/`lstat`/`fstat` идут через `fstatat`
+  (номер 79, это то же, что x86 `newfstatat`);
+- `fchmod` -> `fchmodat2(fd, "", mode, AT_EMPTY_PATH)` (номер 452):
+  `fchmodat` работает только с путём, проба `fchmodat(fd, "", ...)`
+  даёт `ENOENT`. Требует ядро >= 6.7; локально проверено на 6.18.58
+  (WSL2) с qemu 10.1 -rc 0 и режим стал `0600`. CI обязан сначала
+  прозондировать 452 и падать с внятным сообщением, а не тихонько
+  исключать проверку;
+- `arch_prctl` отсутствует: TP ставится `msr tpidr_el0` (см. 4.4);
 - `pause` отсутствует: реализуется через `rt_sigsuspend` с текущей маской
   (блокируется до сигнала, контракт `-1/EINTR` сохраняется);
 - `clone` - номер 220, порядок аргументов aarch64
@@ -188,42 +212,85 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 - x86-64 сохраняет variant 2: TCB сразу за выровненным блоком, TP=%fs
   указывает в TCB, поля по отрицательным смещениям.
-- aarch64 - смещения диктует линкер: проба 2026-11-28
-  (`__thread int a; __thread char b[32];`, `-ftls-model=local-exec`)
-  даёт `mrs x0, tpidr_el0` и `add x0, #0` / `add x0, #16`, то есть
-  TLS-данные лежат ВЫШЕ TP по положительным смещениям. Значит TP
-  указывает на начало TLS-блока, а не на TCB (в отличие от текста
-  первоначального проекта). Layout: `[TCB-поля][self-cell]
-  [выровненный TLS-блок] = TP`; указатель TCB - в `TP - 16`, поля TCB
-  ниже self-cell; `__gs_tcb_self()` читает `TP - 16`. Порядок и размеры
-  полей LP64 сохраняются, смещения per-arch и закрыты `_Static_assert`.
+- aarch64 - вариант 1, и смещения берём из СВЯЗАННОГО бинаря (объектник
+  вводит в заблуждение). Проба 2026-11-28 (`__thread int a; __thread
+  char b[32]; __thread long c;`, `-ftls-model=local-exec`): в `.o`
+  смещения `#0`/`#10`/`#30`, в linked ELF - `add #0x10`, `#0x20`,
+  `#0x40`; символы TLS стоят на 0x0/0x10/0x30 от `_TLS_MODULE_BASE_`.
+  GNU ld и lld (clang-22) дают одинаковый зазор: TLS-образ начинается
+  с `TP + 16`, первые 16 байт - ABI-заголовок варианта 1.
+- Layout aarch64: `TP` = начало 16-байтного ABI-заголовка; в `TP + 0`
+  пишем указатель на `struct gs_tcb` (как `%fs:0` на x86), TLS-образ -
+  `TP + 16` (`p_filesz` из `p_vaddr`, до `align_up(p_memsz, p_align)`
+  нули), `struct gs_tcb` - сразу за образом: `TP + 16 +
+  align_up(p_memsz, max(p_align,16))`. `TP` выбирается так, чтобы
+  `TP + 16` был выровнен на `p_align` (проба с `aligned(32)` даёт
+  `p_align = 0x20`, и выровнен должен быть именно образ, а не `TP`).
+  Размеры `__gs_tls_init`/`__gs_tls_tcb_new` растут на 16, `tcb->
+  tls_block` означает базу отображения, а не образ; поля TCB получают
+  per-arch смещения под `_Static_assert`.
 - x86-64 остаётся как есть: TCB сразу после выровненного блока, TP=%fs
-  внутри TCB, TLS-переменные по отрицательным смещениям, поля TCB по
-  положительным.
+  внутри TCB (`%fs:0` - self), TLS-переменные по отрицательным
+  смещениям, поля TCB по положительным.
+- `clone` с `CLONE_SETTLS` на aarch64 получает именно `TP`, а не
+  `struct gs_tcb` (на x86 variant 2 это допустимо, здесь - нет).
+- В дочернем потоке после `svc` `x0 = 0`, а стек уже установлен ядром
+  (`newsp`): `thread_start.S` НЕ делает `mov sp, x0` (проба: поток
+  падал). SP берётся как есть, `x0` используется только как маркер
+  возврата clone.
 - `tcb.h`: смещения и `static_assert` под `#if arch`; функции
   `__gs_tls_init` (main) и `__gs_tls_new` (worker) per-arch: x86 -
   `arch_prctl(ARCH_SET_FS)`, aarch64 - копия PT_TLS и `msr tpidr_el0`
   (либо tls-аргумент `clone`); worker: clone с TLS-указателем (x86 -
   5-й аргумент `%r8`, aarch64 - 4-й `x3`), стартовый asm читает
   TLS-указатель из сохранённого слота.
-- `thread_start.S` aarch64: SP из x0 (аргумент clone), TP из TLS-указателя,
-  вызов `pthread_exit`-обёртки, финальный `exit`; выравнивание 16 байт.
+- `thread_start.S` aarch64: SP уже выставлен ядром, TLS уже в
+  `tpidr_el0` (аргумент `clone`), дальше - вызов обёртки `pthread_exit`
+  и финальный `exit`; выравнивание 16 байт.
 
 ### 4.5 Сигналы, setjmp, atomics, математика, ABI-структуры
 
-- `include/signal.h`: `SA_RESTORER` только для x86-64; `sigaction` без
-  restorer на aarch64; `sigreturn.S` только x86; `sigaltstack`/`raise`/
-  `kill`/`sigprocmask` общие.
-- `setjmp`: `jmp_buf` per-arch (x86 - 8 слотов; aarch64 - x19-x30, sp,
-  d8-d15, 22 слота по 8 байт), `setjmp.S` per-arch; `longjmp` общий C.
-- atomics: `core/lock.h` - `pause` на x86, `yield` (`yield` instruction)
-  на aarch64; `__atomic_*` общие.
+- `include/signal.h`: `SA_RESTORER` и `sigreturn.S` - только x86-64;
+  `sigaltstack`/`raise`/`kill`/`sigprocmask` общие (номера и семантика
+  проверены под qemu).
+- Внутренняя kernel-структура `sigaction` per-arch: x86-64 - 32 байта
+  `{handler, mask@8, flags@16, restorer@24}`, aarch64 - 24 байта
+  `{handler, flags@8, mask@16}` и `sigsetsize = 8`. Публичный
+  `struct sigaction` остаётся общим, но конверсия на aarch64 игнорирует
+  `sa_restorer`. `_Static_assert` на размеры; `posix_selftest.c:33` -
+  под `#if defined(__x86_64__)`.
+- Осознанное расхождение эмулятора: под qemu-aarch64 10.1 обработчик из
+  24-байтной структуры устанавливается и вызывается, но её `sa_mask`
+  не применяется (проба: во время обработчика блокирован только
+  доставленный сигнал, observed = 0x200; вариант с `mask@24` даёт 7,
+  потому что QEMU разбирает свой `target_sigaction` со slot restorer).
+  Библиотека следует реальному ядру arm64; поэтому aarch64-прогон
+  `posix_selftest` проверяет установку/доставку, блокирующие семантики
+  сверяются через `sigprocmask`, а CI печатает строку известного
+  расхождения qemu вместо молчаливого прохождения.
+- `setjmp`: `jmp_buf` per-arch (x86 - 8 слотов; aarch64 - 22 слота:
+  `x19-x28, x29, x30, sp, d8-d15`) с `_Static_assert(sizeof(jmp_buf) ==
+  22*8)`. И `_setjmp`, и `_longjmp` - asm в `arch/aarch64/setjmp.S`
+  (SP и callee-saved из C не восстановить); общим остаётся только
+  обёртка `longjmp(env, val) -> _longjmp`. Совместимость с glibc
+  `jmp_buf` не заявляется.
+- atomics: `core/lock.h` - `pause` на x86, `yield` на aarch64 (проба:
+  aarch64-ассемблер не знает `pause` - `unknown mnemonic 'pause'`);
+  вызовы `__atomic_*` общие, но линковка без libgcc требует отдельной
+  меры (4.10).
 - математика: `sqrt`/`sqrtf` через `sqrtsd`/`sqrtss` (x86) и `fsqrt`
   (aarch64) в `math/core.c` под `#if`.
 - `struct stat`: x86-64 - текущий layout (144, `st_size`=48); aarch64 -
   asm-generic layout (128; поля по `asm-generic/stat.h`), с
   `_Static_assert` на размер и смещения; `include/sys/stat.h` под `#if`.
-- `O_DIRECTORY`: x86 `00200000`, aarch64 `040000`; `fcntl.h` под `#if`.
+- `O_DIRECTORY`: значения различаются и это не выдумка: musl
+  `arch/aarch64/bits/fcntl.h` даёт `O_DIRECTORY 040000` / `O_DIRECT
+  0200000`, а `arch/generic` - наоборот (`0200000`/`040000`); x86-64
+  использует generic. Проба под qemu 2026-11-28: `openat(regular,
+  O_RDONLY|0x4000)` -> `ENOTDIR`, а `0x10000` -> успех, то есть на
+  aarch64 `O_DIRECTORY = 040000`. `include/fcntl.h` под `#if` с
+  `_Static_assert` на оба значения; `/usr/include/asm-generic/fcntl.h`
+  на хосте как ориентор использовать нельзя.
 - `struct sigaction`, `sigset_t`, `struct dirent`, `FILE`, `pthread_*` -
   общие (LP64 и asm-generic совместимы по используемым полям).
 
@@ -231,25 +298,34 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 - Профиль: `os=none`, `lib_sources=core`, `qemu=` пусто, `features` -
   только память/строки/ядро математики.
-- `arch/aarch64-none/{crt0.S,link.ld}`: `_start` ставит SP из
-  `_stack_top`, обнуляет `.bss` по `__bss_start`/`_end`, вызывает
-  `main(argc=0,argv=NULL)`, после возврата - вечный `wfi`-цикл.
-  `link.ld`: сегменты разделены (`.text`/`.rodata` - RX, `.data`/`.bss` -
-  RW, стек 64 KiB отдельным RW-участком), чтобы не получить предупрежденное
-  пробой `LOAD segment with RWX permissions`; линковка с
-  `-Wl,--build-id=none`.
-- Сборка: `core`-подмножество (`core/strings.c`, `math/core.c`,
-  `core/errno.c`? errno требует TLS - для bare `errno` статическая
-  переменная через отдельный конфиг), без `os/linux`, `stdio`, `thread`,
-  `malloc`. Список фиксируется в профиле (`core_sources`).
+- `arch/aarch64-none/{crt0.S,link.ld}`: `_start` ставит 16-выровненный
+  SP из `_stack_top`, копирует `.data` из LMA в VMA (`__data_start`/
+  `__data_end`/`__data_load_start` - без этого инициализированные
+  глобалы остаются мусором), обнуляет `.bss` по `__bss_start`/`_end`,
+  вызывает `bl main`, после возврата - вечный `wfi`. `link.ld`: `PHDRS`
+  с RX (`.text`/`.rodata`) и RW (`.data`/`.bss`/стек 64 KiB), без
+  RWX-сегмента (проба без `PHDRS` даёт `LOAD segment with RWX
+  permissions`); линковка с `-Wl,--build-id=none`.
+- Сборка: `core`-подмножество с явным списком в профиле
+  (`core/strings.c`, `core/builtins.c`, `core/qsort.c`, `math/core.c`)
+  без `os/linux`, `stdio`, `thread`, `malloc`. `core/strings.c`
+  содержит `strdup` на `malloc` - под `--gc-sections` он вычищается
+  (проба: `nm -u` пуст), но это проверяется, а не предполагается.
+  `errno` для bare - статическая переменная: `core/errno.c` сейчас
+  `__thread`, поэтому нужна per-target конфигурация (или отдельный
+  `errno_bare.c`). `math/core.c` без `#if` не собирается (`sqrtsd` -
+  `unknown mnemonic`), то есть 4.5 обязателен и для bare.
 - Публичный `include/` общий; bare-программа не использует OS-заголовки.
 - Приёмка: фикстура `t_bare.c` (memcpy/strlen/sqrt) собирается
   `aarch64-linux-gnu-gcc -ffreestanding -nostdlib -static -no-pie -Wl,-T
   arch/aarch64-none/link.ld -Wl,-e,_start ...`; проверки: `file` ->
   aarch64 static, `readelf -h` Machine AArch64 + Entry `_start`,
-  `llvm-objdump -d` без `svc #0` и без вызовов вне объекта, `nm -u` пуст,
-  `readelf -l` без RWX-сегмента. Запуск не производится (нет целевой
-  машины).
+  `llvm-objdump -d`: есть `bl main`, нет `svc #0`, нет `__aarch64_*`/
+  `__udivti3`/`__umodti3`/`__multi3`, `nm -u` пуст, `readelf -l` без
+  RWX, `readelf -S` содержит `.data`/`.bss`, `readelf -h` Entry равен
+  `_start`. Запуск не производится (нет целевой машины): статические
+  проверки обязаны быть сильными, иначе скелет сертифицирует неверный
+  crt0.
 
 ### 4.7 Харнесс
 
@@ -280,18 +356,38 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 - `ulimit -v`/`--stack-reserve`: статический aarch64-бинарь под
   `ulimit -v 262144` выполняется (проба вернула код 7). Goose-резерв
   2 GiB `MAP_NORESERVE` может не ужиться с лимитом и отображениями
-  qemu: гейт измеряет фактический резерв цели и, если 256 MB не хватает,
-  профиль понижает `budget`/`gap` через `-DGS_STACK_*` с печатью
-  значений - проверка `--stack-reserve 64K` обязана остаться значимой.
-- `check.py --exe build/goose` и текущий x86-путь не меняются.
-- Проверка ELF-машины - обязательная часть приёмки (`Machine: AArch64`
-  для aarch64, `Advanced Micro Devices X86-64` для x86).
+  qemu: понижать `GS_STACK_*` не нужно - `gs_reserve_region` уже умеет
+  делить регион пополам (проба под 256 MB: 2 GiB/1 GiB/512/256/128 MB
+  падают, 64 MB проходит, `t_stack_reserve` с массивом 80 KB работает).
+  Гейт печатает фактический резерв цели и требует, чтобы default-прогон
+  прошёл, а `--stack-reserve 64K` - падал с текстом переполнения; если
+  CI не укладывается, увеличивают `ulimit`, а не тихонько меняют
+  семантику резерва.
+- `Machine` проверяется ОБЯЗАТЕЛЬНО на каждом артефакте цели: 13 C-
+  фикстур, `posix_selftest`, `t_forexit`, freestanding-вариант math,
+  все `t_app_*`, bare-скелет. Сейчас `check_elf`/`run.py.elf_check`
+  машину не смотрят вовсе, и x86-артефакт (например, из-за неверного
+  `CC` в окружении) прошёл бы зелёным - это обесценивает весь job.
+- `check_manifest` для aarch64 должен допускать линкерные символы этой
+  цели (`__bss_end__`, `__end__`, `_bss_end__` - появляются в пробе),
+  иначе манифест падает на безобидном.
+- Любое отсутствие инструмента в aarch64-job (`strace`, qemu,
+  `llvm-objdump`) - FAIL, а не тихий `skip`: иначе проверки исчезают из
+  приёмки незаметно.
+- `check.py --exe build/goose` сохраняет смысл, но пути переезжают на
+  `build/libgs_c/x86_64-linux/` вместе с обновлением `run.py`,
+  `package_release.py` и `docs_case`.
 
 ### 4.8 CI
 
 Новый job `freestanding-aarch64` на `ubuntu-latest`:
-`apt-get install gcc-aarch64-linux-gnu qemu-user llvm`, configure/build
-x86-компилятора и кросс-архива, `check.py --target aarch64-linux`.
+`apt-get install gcc-aarch64-linux-gnu qemu-user qemu-user-static llvm
+strace`, smoke-шаг (qemu запускает hello, `unshare` доступен, `452` не
+`ENOSYS`), затем configure/build x86-компилятора и кросс-архива, и
+`check.py --target aarch64-linux`. Версии в CI отличаются от локальных
+(gcc 15.2/qemu 10.1 локально против gcc 13/qemu 8.2 на раннере), поэтому
+все флаги и вызовы (`-mno-outline-atomics`, `fchmodat2`, `llvm-objdump`,
+static qemu) проверяются в самом job, а не переносятся с ноутбука.
 Существующий `freestanding` job не меняется (x86-64). `timeout-minutes:
 45`. Bare-скелет проверяется в том же job (сборка + ELF), без запуска.
 
@@ -308,6 +404,33 @@ x86-компилятора и кросс-архива, `check.py --target aarch6
   release.yml не обязан собирать aarch64 в этом этапе.
 - `libgs_c.sym` - per-target.
 
+### 4.10 Линковка aarch64 без libgcc
+
+Проверено на реальном `--emit-runtime` (5464 строки) кросс-gcc 15.2:
+
+| Сборка | Неопределённые libgcc-символы |
+|---|---|
+| `-O2`, флаги профиля как есть | `__aarch64_ldadd4_acq_rel`, `__aarch64_ldadd8_acq_rel` |
+| `-O2 -mno-outline-atomics` | нет |
+| `-O0 -mno-outline-atomics` | `__udivti3`, `__umodti3` |
+
+Отсюда два обязательных решения:
+
+- `-mno-outline-atomics` входит в per-target флаги CMake, `build.h`,
+  `run.py` и bare-сборки; глобально добавить нельзя - x86 gcc его не
+  знает (`unrecognized command-line option`).
+- `gs_div128_u64` (`src/runtime/runtime.h:746`) имеет не-x86 ветку на
+  `unsigned __int128`, что при `-O0` даёт `__udivti3`/`__umodti3`.
+  Для aarch64 добавляется ветка с собственной последовательностью
+  `udiv`/`msub` (либо собственный `__udivti3`/`__umodti3` в
+  `core/builtins.c`, что явное отступление от «не линкуем libgcc» и
+  оформляется как наше решение, а не как чужая библиотека). Это же
+  первое место, где правило v1 «runtime не патчится» официально
+  снимается для S4.
+- Приёмка обязана гонять `nm -u` на собранном cross-объекте runtime при
+  `-O0` и `-O2` и запрещать `__aarch64_*`, `__udivti3`, `__umodti3`,
+  `__multi3` (в `run.py` такой список уже есть для двух имён).
+
 ## 5. Приёмка
 
 | Требование | Доказательство |
@@ -316,8 +439,14 @@ x86-компилятора и кросс-архива, `check.py --target aarch6
 | x86-64 не регрессировал | текущий `check.py --exe build/goose` (134 PASS), hosted `run_tests.py` зелёный, артефакты в `build/libgs_c/x86_64-linux` |
 | aarch64-linux полный | `check.py --target aarch64-linux`: 13 C-фикстур, math 40 функций/1485 кейсов ×3 (freestanding под qemu), `posix_selftest` 114 символов в chroot с qemu, 3 goose-приложения, ELF `Machine: AArch64`, `nm -u` пуст, манифест |
 | Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/fstatat/...` обёртки; `pause` через `rt_sigsuspend`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
-| TLS/TCB | `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread |
-| TLS aarch64 | смещения из пробы (0 и 16 от TP) совпадают с layout; `t_tls` и `posix_selftest` под qemu | `t_bare.c` собирается для `aarch64-none`, ELF Machine AArch64, `_start` entry, `llvm-objdump -d` без `svc #0`, `nm -u` пуст; запуск не требуется |
+| TLS/TCB aarch64 | в СВЯЗАННОМ бинаре смещения `+16/+32/+64` (проба), `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread; `_Static_assert` на смещения; `clone` получает TP |
+| Линковка без libgcc | `nm -u` cross-объекта runtime при `-O0` и `-O2` не содержит `__aarch64_*`, `__udivti3`, `__umodti3`, `__multi3`; `-mno-outline-atomics` присутствует в целевых флагах и отсутствует в x86 |
+| ABI сигналов | kernel `struct sigaction` 24 байта на aarch64 (`_Static_assert`), обработчик и `sigprocmask` проверены под qemu; строка известного расхождения qemu по `sa_mask` напечатана |
+| `fchmod` | `fchmodat2` (452) работает в CI (smoke-проба против `ENOSYS`), `files: fchmod` проходит |
+| `O_DIRECTORY` | `_Static_assert` на `040000` для aarch64 и `00200000` для x86; `dirs`-группа под qemu проходит |
+| `setjmp` | `_longjmp` в asm, `t_signal` проходит под qemu (SP и callee-saved восстановлены) |
+| Bare-скелет | `t_bare.c` собирается для `aarch64-none`: `Machine: AArch64`, Entry `_start`, `bl main` в дизассемблере, нет `svc #0` и libgcc-хелперов, `nm -u` пуст, `readelf -l` без RWX; запуск не требуется |
+| `Machine` обязательна | отказ, если любой артефакт цели имеет чужую `Machine`; отказ, если `strace`/qemu/`llvm-objdump` отсутствуют, а не `skip` |
 | CI | job `freestanding-aarch64` зелёный; x86 job без изменений |
 | Документация | `--target`, раскладка, пределы; планы/статусы |
 
@@ -330,6 +459,8 @@ x86-компилятора и кросс-архива, `check.py --target aarch6
 | Неверный порядок аргументов clone | отдельный `clone`-тест (TLS worker, `pthread_self`, join) до остальных потоков |
 | TCB layout/смещения | `_Static_assert` на смещения per-arch; `t_tls` seed-тест |
 | `struct stat`/`O_DIRECTORY` расходятся | `_Static_assert` на размер/смещения; файловые фикстуры под qemu |
+| `sa_mask`: qemu-user разбирает свою структуру sigaction | библиотека следует ядру arm64; приёмка проверяет установку/доставку, блокировки - через `sigprocmask`, расхождение печатается явно |
+| Старые gcc/qemu в CI | smoke проверяет `-mno-outline-atomics`, `fchmodat2`, `llvm-objdump`, статический qemu; версия фиксируется в отчёте |
 | qemu в CI отсутствует, медленный или динамический | `qemu-user` + `qemu-user-static`, иначе bind-монтирование qemu и его loader в root; отдельный job со своим таймаутом; smoke первым |
 | Кросс-gcc нет в окружении | CMake пропускает aarch64-цели с сообщением; x86-сборка не ломается; CI ставит пакет |
 | Bare-скелет тянет OS-функции | профиль `core_sources` без os/stdio/thread; `nm -u` пуст; disasm без syscall |
@@ -342,5 +473,7 @@ x86-компилятора и кросс-архива, `check.py --target aarch6
 - Точные смещения `struct stat` aarch64 и набор `_Static_assert`.
 - Формат имён каталогов кэша/манифеста per-target.
 - Разбиение задач на фазы A/B/C и порядок фикстур.
+- Точная строка/формат сообщения об известном расхождении qemu по
+  `sa_mask` и где её печатать (отчёт `check.py`).
 - Решение по strace для qemu (трассировать qemu с фильтром или отключить
   с явной печатью).
