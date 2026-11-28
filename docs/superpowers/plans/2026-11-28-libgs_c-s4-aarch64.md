@@ -211,7 +211,16 @@ Commit: `driver: select the freestanding target from a profile table`
 
 **Interfaces:**
 - Consumes: `GS_TARGET_<NAME>_*` из `cmake/targets.cmake` (`<NAME>` - имя цели с `-` -> `_`: `GS_TARGET_AARCH64_LINUX_CC`). Хост-цель остаётся на `add_library(libgs_c STATIC ...)` (`src/libgs_c/CMakeLists.txt:50`, `OUTPUT_NAME gs_c` на 150-152) и на `libgs_c-crt0` (168-176): custom-команды заменяют только кросс-сборку, иначе `$<TARGET_FILE:libgs_c>` в `libgs_c-sym-check` (196-203) и `--target libgs_c` перестают работать.
-- Produces: функция `gs_build_libc_for_target(<target> <cc> <src-list> <out-dir>)`, создающая `libgs_c.a`, `crt0.o` и `libgs_c.sym` custom-командами (`-c` на каждый `.c/.S` своим компилятором, `ar qc`, `ranlib`, `nm | awk | sort`). `<src-list>` - то же значение `lib_sources`, что лежит в `src/targets.json` и в `cmake/targets.cmake` (`GS_TARGET_<NAME>_LIB_SOURCES`): единственный список источников цели, и для x86-64, и для aarch64, и для bare - второй копии в CMakeLists не появляется. Объект называется `<dir>_<base>.o` (`os_linux_file.c.o`, `stdio_file.c.o`), иначе `ar` теряет различие между `os/linux/file.c` и `stdio/file.c`. Переменная `GS_AARCH64_CC` (default `aarch64-linux-gnu-gcc`, `find_program`; если компилятора нет - `message(STATUS "aarch64 target skipped")` и цель не входит в `ALL`).
+- Produces: функция `gs_build_libc_for_target(<target> <cc> <src-list> <out-dir>)`, создающая `libgs_c.a`, `crt0.o` и `libgs_c.sym` custom-командами (`-c` на каждый `.c/.S` своим компилятором, `ar qc`, `ranlib`, `nm | awk | sort`). `<src-list>` - список, который передаёт вызывающий: для хост-цели это
+`GS_TARGET_X86_64_LINUX_LIB_SOURCES`, для aarch64 - этапный список
+`GS_AARCH64_STAGE_SOURCES` из `cmake/libgs_c_cross.cmake` (подмножество
+`GS_TARGET_AARCH64_LINUX_LIB_SOURCES`), для bare -
+`GS_TARGET_AARCH64_NONE_LIB_SOURCES`. Сам `libgs_c/CMakeLists.txt` второго списка
+исходников не содержит. Этапный список обязан быть подмножеством `lib_sources` цели (проверка в
+`libgs_c_cross.cmake` на configure), иначе собранное молча выйдет за пределы замысла
+цели; равенство проверяется только в задаче 11, когда этап добирает список. Объект
+называется `<dir>_<base>.o` (`os_linux_file.c.o`, `stdio_file.c.o`), иначе `ar` теряет
+различие между `os/linux/file.c` и `stdio/file.c`. Переменная `GS_AARCH64_CC` (default `aarch64-linux-gnu-gcc`, `find_program`; если компилятора нет - `message(STATUS "aarch64 target skipped")` и цель не входит в `ALL`).
 
 - [ ] **Step 1: Написать падающий тест**
 
