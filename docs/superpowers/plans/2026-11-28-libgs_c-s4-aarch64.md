@@ -309,7 +309,10 @@ Expected: FAIL - параметра `--target` нет.
 
 - [ ] **Step 2: Реализовать поддержку цели**
 
-Флаги и линковка берутся из `targets.py` (общие + пер-целевые), пути - `libc_dir(target)`, запуск - префикс `qemu`, `readelf -h` сверяется с `elf_machine`, манифест aarch64 допускает `__bss_end__`/`__end__`/`_bss_end__`, дизассемблирование - `llvm-objdump` при arch != x86_64, `chroot_run` копирует qemu (static) или делает bind-монтирование (`unshare -r -m -p -f sh -c 'mount --bind ... && chroot ...'`), `check_strace` трассирует `[qemu, path]` и включает `started` по появлению пути цели в argv, `stack_reserve_check` печатает измеренный резерв.
+Флаги и линковка берутся из `targets.py` (общие + пер-целевые), пути - `libc_dir(target)`, запуск - префикс `qemu`, `readelf -h` сверяется с `elf_machine`, манифест aarch64 допускает `__bss_start__`/`__bss_end__`/`__end__`/`_bss_end__`
+(сверено с реальными артефактами: `nm -g --defined-only` даёт все четыре, тогда как
+ хост-линковка даёт только общий `__bss_start`), `check_strace` обязан вызывать strace с `-s 4096`
+(без него argv qemu обрезается на 32 байта и путь гостя не находится), дизассемблирование - `llvm-objdump` при arch != x86_64, `chroot_run` копирует qemu (static) или делает bind-монтирование (`unshare -r -m -p -f sh -c 'mount --bind ... && chroot ...'`), `check_strace` трассирует `[qemu, path]` и включает `started` по появлению пути цели в argv, `stack_reserve_check` печатает измеренный резерв.
 
 - [ ] **Step 3: CI-скелет**
 
@@ -325,7 +328,7 @@ python3 test/freestanding/check.py --exe build/goose
 Expected: тесты зелёные; aarch64-сборка `t_hello` падает явно, но НЕ на отсутствующих символах: этапный архив задачи 4 линкуется (`--gc-sections` отбрасывает недостижимый `main`), и бинарь умирает в `brk`-заглушке `_start` (SIGTRAP под qemu) - проверено в задаче 6. Ожидание формулируется как «явный ненулевой отказ без трейсбеков харнесса», а не как конкретный текст линковщика. x86-приёмка 134 PASS.
 Commit: `test: teach the freestanding harness about build targets`
 
-### Task 7: crt0 и syscall ABI aarch64 - первый зелёный `t_hello`
+### Task 7: crt0 и syscall ABI aarch64 - проба входа и syscall-контракта
 
 **Files:**
 - Create: `src/libgs_c/arch/aarch64/crt0.S`
@@ -333,8 +336,15 @@ Commit: `test: teach the freestanding harness about build targets`
 - Modify: `src/targets.json` (убрать `arch/aarch64/syscall.S` из `pending_sources`
   цели `aarch64-linux`; `core/start.c` уходит в задаче 4, `thread_start.S` - в 8,
   `setjmp.S` - в 9)
-- Modify: `src/libgs_c/CMakeLists.txt`/`cmake/libgs_c_cross.cmake` (полный список целей aarch64)
-- Modify: `test/freestanding/run.py` (aarch64-цель перестаёт быть заглушкой)
+- Modify: `cmake/libgs_c_cross.cmake` (`GS_AARCH64_STAGE_SOURCES`: добавить
+  `arch/aarch64/syscall.S` и те arch-neutral источники, без которых проба не линкуется)
+- Create: `test/freestanding/entry_abi_test.py` (проба входа - КОММИТИРУЕТСЯ: это
+  критерий приёмки задачи, и без файла в дереве его нельзя ни воспроизвести, ни
+  повесить на CI)
+- Modify: `.github/workflows/ci.yml` (шаг `entry_abi_test.py` в job `freestanding-aarch64`
+  после `smoke.sh`)
+(`test/freestanding/run.py` в этой задаче не меняется: задачу 6 уже закрыла
+ `harness_target_test.py`, а `t_hello` станет зелёной в задаче 8)
 
 **Interfaces:**
 - Consumes: `__gs_start_c(int argc, char **argv, char **envp, unsigned long stack_top, unsigned long *auxv)` - контракт как у x86 (`src/libgs_c/arch/x86_64/crt0.S`), аргументы по AAPCS64 в `x0..x4`, возврат не ожидается (после вызова `brk #0`; `ud2` - это x86).
@@ -366,6 +376,14 @@ Expected до правки: линковка находит `_start` (это з�
 `write(1, ...)` через `__gs_syscall6`, возврат `-errno` (открытия несуществующего файла
 дают `ENOENT = 2`), шестью аргументами работает сдвиг `x1..x6` -> `x0..x5`, и выход через
 `exit_group` с заданным кодом.
+Пробы, у которых есть зубы (проверено мутациями): `mmap` с offset 0 и с offset 4096
+ОБА успешны, а при удалении `mov x5, x6` падают - это и есть доказательство сдвига
+`x1..x6` -> `x0..x5`; `close(-1)` даёт `-EBADF` и не трогает `errno` (контракт
+`-errno`). НЕ утверждается, что проба доказывает выравнивание стека: при удалении
+выравнивающего блока проба остаётся зелёной, потому что ядро arm64 входит с уже
+16-выровненным SP, и наблюдение из EL0 невозможно - выравнивание проверяется parity
+против `arch/x86_64/crt0.S` и наличием инструкций в дизассемблере `crt0.o`.
+`stack_top` в задаче 7 тоже ненаблюдаем (`__gs_tls_init` - из задачи 8).
 Expected: все пробы ok, rc пробы = ожидаемому коду выхода, `readelf -h` -> `Machine:
 AArch64`, `Type: EXEC`, `nm -u` пуст. Зелёной `t_hello` здесь нет - она в шаге 1 задачи 8.
 
