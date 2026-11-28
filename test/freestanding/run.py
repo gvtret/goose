@@ -3,8 +3,11 @@
 
 A fixture is a C program linked without the system libc: the program
 object, crt0.o and libgs_c.a from the build tree's directory of the
-default target (test/freestanding/targets.py: libc_dir, which keeps the
-pre-target flat layout as a fall-back for x86_64-linux).
+requested target (--target, default test/freestanding/targets.py:
+default_target; libc_dir keeps the pre-target flat layout as a
+fall-back for x86_64-linux). Flags, the compiler, and how the binary
+runs (directly, or under the target's qemu) all come from the same
+generated table.
 """
 
 import argparse
@@ -23,40 +26,75 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build")
 LIBGS_INCLUDE = os.path.join(ROOT, "src", "libgs_c", "include")
 
-# Until --target reaches the harness (task 6), every path is the table's
-# default target's: its artifacts, its flags below.
-TARGET = targets.default_target()
-LIBC_DIR = targets.libc_dir(TARGET)
+# The host compiler: $CC as always for the default target and for the
+# hosted reference builds; a cross target compiles with its table's
+# default_cc (cc_for), never with whatever cc a shell happens to hold.
+HOST_CC = os.environ.get("CC", "cc")
 
-CC = os.environ.get("CC", "cc")
 
-# Global Constraints: the freestanding compile and link flags.
-CFLAGS = [
-    "-std=c11",
-    "-ffreestanding",
-    "-fno-builtin",
-    "-fno-stack-protector",
-    "-U_FORTIFY_SOURCE",
-    "-fno-pic",
-    "-fno-pie",
-    "-fno-asynchronous-unwind-tables",
-    "-fno-unwind-tables",
-    "-fcf-protection=none",
-    "-fno-ident",
-    "-ftls-model=local-exec",
-    "-ffunction-sections",
-    "-fdata-sections",
-    "-ffp-contract=off",
-]
-LDFLAGS = [
-    "-nostdlib",
-    "-nostartfiles",
-    "-static",
-    "-no-pie",
-    "-Wl,-e,_start",
-    "-Wl,--build-id=none",
-    "-Wl,--gc-sections",
-]
+def spec_for(target):
+    """A target's entry from the generated table; an unknown name is a
+    failure, not a fall-through to the default."""
+    spec = targets.TARGETS.get(target)
+    if spec is None:
+        raise RuntimeError("unknown target: %s; the table holds: %s"
+                           % (target, ", ".join(sorted(targets.TARGETS))))
+    return spec
+
+
+def program_target(target):
+    """The spec of a target the harness may build and run programs for.
+    The bare-metal entry is the library's own target: its crt0 field is
+    a linker-script flag, not an object the fixture link can name."""
+    spec = spec_for(target)
+    if spec["crt0"] != "crt0.o":
+        raise RuntimeError("target %s is a bare-metal target: the harness "
+                           "builds programs only" % target)
+    return spec
+
+
+def cc_for(target):
+    """The compiler of a target: $CC still chooses for the table's
+    default target (the historical behaviour the hosted gates rely on),
+    every other target builds with its own default_cc."""
+    spec = spec_for(target)
+    if target == targets.default_target():
+        return HOST_CC
+    return spec["default_cc"]
+
+
+def flags_for(target):
+    """(compile flags, link flags) of a target, from the generated table.
+    The harness builds programs, so it takes the profile's program
+    flags - not the library's -Wall/-Wextra set - and pins the standard.
+    This is the Global Constraints flag list, as data."""
+    spec = spec_for(target)
+    return (["-std=c11"] + list(spec["program_cflags"]),
+            list(spec["program_link_flags"]))
+
+
+def qemu_prefix(target):
+    """[qemu] when the target cannot run natively, [] when it can."""
+    qemu = spec_for(target)["qemu"]
+    return [qemu] if qemu else []
+
+
+def elf_machine_ok(path, target):
+    """True when path's numeric e_machine - bytes 18-19 of the ELF header,
+    little-endian, the way libc_discover_test.py reads them - equals the
+    target's elf_machine from the table. Never readelf's textual
+    Machine:, which belongs to the binutils version. A file that cannot
+    be read or is not an ELF fails, silently: callers own the wording."""
+    expected = int(spec_for(target)["elf_machine"], 16)
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return False
+    if len(head) < 20 or head[:4] != b"\x7fELF":
+        return False
+    return (head[18] | (head[19] << 8)) == expected
+
 
 # stdout each fixture is expected to produce; a fixture not listed here
 # only has to exit 0.
@@ -83,7 +121,7 @@ GOOSE_EXPECTED = {
     "t_app_math": "ok app-math\n",
 }
 
-_include_flags = None
+_include_flags = {}
 
 
 def fail(message):
@@ -103,41 +141,50 @@ def run_cmd(cmd, timeout=60, what=None, **kwargs):
         raise RuntimeError("%s timed out after %ds" % (what, timeout)) from None
 
 
-def include_flags():
-    """The compiler's internal headers (stddef.h, stdarg.h) and ours."""
-    global _include_flags
-    if _include_flags is None:
-        proc = run_cmd([CC, "-print-file-name=include"], timeout=60,
+def include_flags(cc):
+    """The compiler's internal headers (stddef.h, stdarg.h) and ours.
+    Keyed by compiler: a cross target reads its own internal include
+    directory, never the host cc's."""
+    if cc not in _include_flags:
+        proc = run_cmd([cc, "-print-file-name=include"], timeout=60,
                        capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.isdir(proc.stdout.strip()):
-            raise SystemExit("FAIL: cannot find the internal include "
-                             "directory of " + CC)
-        _include_flags = ["-nostdinc", "-isystem", proc.stdout.strip(),
-                          "-isystem", LIBGS_INCLUDE]
-    return _include_flags
+            raise RuntimeError("cannot find the internal include "
+                               "directory of " + cc)
+        _include_flags[cc] = ["-nostdinc", "-isystem", proc.stdout.strip(),
+                              "-isystem", LIBGS_INCLUDE]
+    return _include_flags[cc]
 
 
-def build(exe, name):
+def build(exe, name, target):
     src = os.path.join(HERE, name + ".c")
     if not os.path.exists(src):
         return "no such fixture: " + src
-    for artifact in ("libgs_c.a", "crt0.o"):
-        path = os.path.join(LIBC_DIR, artifact)
-        if not os.path.exists(path):
-            return ("missing " + path +
+    spec = program_target(target)
+    lib_dir = targets.libc_dir(target)
+    crt0 = os.path.join(lib_dir, spec["crt0"])
+    archive = os.path.join(lib_dir, "libgs_c.a")
+    for artifact in (archive, crt0):
+        if not os.path.exists(artifact):
+            return ("missing " + artifact +
                     "; build the library first (cmake -B build)")
-    cmd = ([CC] + CFLAGS + include_flags() + LDFLAGS +
-           [src, os.path.join(LIBC_DIR, "crt0.o"),
-            os.path.join(LIBC_DIR, "libgs_c.a"), "-o", exe])
+    cc = cc_for(target)
+    cflags, ldflags = flags_for(target)
+    cmd = ([cc] + cflags + include_flags(cc) + ldflags +
+           [src, crt0, archive, "-o", exe])
     proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
-                   what="cc build of " + name)
+                   what=cc + " build of " + name)
     if proc.returncode != 0:
-        return "cc failed:\n" + proc.stdout + proc.stderr
+        return cc + " failed:\n" + proc.stdout + proc.stderr
     return None
 
 
-def elf_check(exe):
-    """A freestanding program: no dynamic loader and no shared libraries."""
+def elf_check(exe, target):
+    """A freestanding program of its target: the target's numeric
+    e_machine, no dynamic loader and no shared libraries."""
+    if not elf_machine_ok(exe, target):
+        return ("ELF e_machine is not %s, the machine of target %s"
+                % (spec_for(target)["elf_machine"], target))
     proc = run_cmd(["readelf", "-l", "--wide", exe],
                    capture_output=True, text=True)
     if proc.returncode != 0:
@@ -159,13 +206,14 @@ def elf_check(exe):
     return None
 
 
-def run_and_check(exe, cwd, name):
-    """Run a built fixture and enforce exit 0 and EXPECTED[name]."""
+def run_and_check(exe, cwd, name, target):
+    """Run a built fixture and enforce exit 0 and EXPECTED[name]. A
+    cross target runs through its qemu, as [qemu, exe]."""
     # GS_POSIX_MARKER: the environment probe posix_selftest expects; the
     # harness plants the marker, overriding an inherited value.
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    proc = run_cmd([exe], timeout=60, cwd=cwd, env=env,
+    proc = run_cmd(qemu_prefix(target) + [exe], timeout=60, cwd=cwd, env=env,
                    capture_output=True, text=True, what=name + " run")
     if proc.returncode != 0:
         return fail("%s exited %d: stdout=%r stderr=%r"
@@ -181,35 +229,35 @@ def run_and_check(exe, cwd, name):
     return 0
 
 
-def run_fixture(name, check_elf, exe=None):
+def run_fixture(name, check_elf, exe, target):
     src = os.path.join(HERE, name + ".c")
     if not os.path.exists(src):
         return fail("no such fixture: " + src)
     if exe:
         # Export mode: build to the exact path OUT and keep the binary.
-        target = os.path.abspath(exe)
-        parent = os.path.dirname(target)
+        out_path = os.path.abspath(exe)
+        parent = os.path.dirname(out_path)
         os.makedirs(parent, exist_ok=True)
-        error = build(target, name)
+        error = build(out_path, name, target)
         if error:
             return fail(error)
         if check_elf:
-            error = elf_check(target)
+            error = elf_check(out_path, target)
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
-        return run_and_check(target, parent, name)
+        return run_and_check(out_path, parent, name, target)
     with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
         exe_path = os.path.join(tmp, name)
-        error = build(exe_path, name)
+        error = build(exe_path, name, target)
         if error:
             return fail(error)
         if check_elf:
-            error = elf_check(exe_path)
+            error = elf_check(exe_path, target)
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
-        return run_and_check(exe_path, tmp, name)
+        return run_and_check(exe_path, tmp, name, target)
 
 
 def require(condition, message):
@@ -445,7 +493,8 @@ def profile_case(goose):
     return 0
 
 
-def docs_case(package_dir):
+def docs_case(package_dir, target):
+    spec_for(target)
     text = Path(os.path.join(ROOT, "docs", "command_line.md")).read_text()
     require("--freestanding" in text, "docs/command_line.md lacks --freestanding")
     require("libgs_c" in text, "docs/command_line.md lacks libgs_c")
@@ -456,8 +505,8 @@ def docs_case(package_dir):
     require(package.is_absolute(),
             "--package must be absolute: docs_case runs the packaged "
             "goose with cwd=tempdir")
-    for rel in ("libgs_c/" + TARGET + "/libgs_c.a",
-                "libgs_c/" + TARGET + "/crt0.o", "libgs_c/include/stdio.h",
+    for rel in ("libgs_c/" + target + "/libgs_c.a",
+                "libgs_c/" + target + "/crt0.o", "libgs_c/include/stdio.h",
                 "licenses/musl/COPYRIGHT", "licenses/musl/NOTICE"):
         require((package / rel).exists(), "release package lacks " + rel)
     with tempfile.TemporaryDirectory(prefix="gs-docs-") as tmp:
@@ -480,8 +529,9 @@ def docs_case(package_dir):
     return 0
 
 
-def goose_apps_case(goose, name):
+def goose_apps_case(goose, name, target):
     """Build goose applications with --freestanding and run them."""
+    program_target(target)
     if name:
         names = [name]
     else:
@@ -498,17 +548,18 @@ def goose_apps_case(goose, name):
                 raise RuntimeError("no such application: " + src)
             exe = os.path.join(tmp, stem)
             proc = run_cmd([goose, "build", "--freestanding",
-                            "-o", exe, src], timeout=600, cwd=tmp, env=env,
+                            "--target", target, "-o", exe, src],
+                           timeout=600, cwd=tmp, env=env,
                            capture_output=True, text=True,
                            what="goose build " + stem)
             if proc.returncode != 0:
                 raise RuntimeError("goose build %s failed:\n" % stem +
                                    proc.stdout + proc.stderr)
-            error = elf_check(exe)
+            error = elf_check(exe, target)
             if error:
                 raise RuntimeError(error)
-            proc = run_cmd([exe], timeout=60, cwd=tmp, env=env,
-                           capture_output=True, text=True,
+            proc = run_cmd(qemu_prefix(target) + [exe], timeout=60, cwd=tmp,
+                           env=env, capture_output=True, text=True,
                            what=stem + " run")
             if proc.returncode != 0:
                 raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
@@ -522,8 +573,9 @@ def goose_apps_case(goose, name):
     return 0
 
 
-def compile_runtime_case(goose):
+def compile_runtime_case(goose, target):
     """Compile goose's emitted runtime against our headers, at -O2 and -O0."""
+    program_target(target)
     bad = ("__libc_start_main", "__tls_get_addr", "__uflow",
            "__stack_chk_fail", "__udivti3", "__umodti3")
     with tempfile.TemporaryDirectory(prefix="gs-runtime-") as tmp:
@@ -534,20 +586,22 @@ def compile_runtime_case(goose):
         if proc.returncode != 0:
             raise RuntimeError("goose --emit-runtime failed:\n" +
                                proc.stdout + proc.stderr)
-        lib = os.path.join(LIBC_DIR, "libgs_c.a")
+        lib = os.path.join(targets.libc_dir(target), "libgs_c.a")
         proc = run_cmd(["nm", "-g", "--defined-only", lib], timeout=60,
                        capture_output=True, text=True)
         for helper in ("__popcountdi2", "__popcountsi2"):
             if proc.returncode != 0 or helper not in proc.stdout:
                 raise RuntimeError("libgs_c.a does not provide " + helper)
+        cc = cc_for(target)
+        cflags, _ = flags_for(target)
         for opt in ("-O2", "-O0"):
             obj = os.path.join(tmp, "runtime%s.o" % opt.replace("-", ""))
-            cmd = ([CC] + CFLAGS + [opt] + include_flags() +
+            cmd = ([cc] + cflags + [opt] + include_flags(cc) +
                    ["-c", src, "-o", obj])
             proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
-                           what="cc runtime " + opt)
+                           what=cc + " runtime " + opt)
             if proc.returncode != 0:
-                raise RuntimeError("cc %s failed:\n" % opt +
+                raise RuntimeError("%s %s failed:\n" % (cc, opt) +
                                    proc.stdout + proc.stderr)
             proc = run_cmd(["nm", "-u", obj], timeout=60,
                            capture_output=True, text=True)
@@ -560,43 +614,56 @@ def compile_runtime_case(goose):
     return 0
 
 
-def math_accuracy_case(out_dir):
+def math_accuracy_case(out_dir, target):
     """Build the three math accuracy variants and write their outputs.
 
-    The freestanding variant uses the library flags without the system
-    libc; the two hosted variants use the system headers and libm. Each
-    binary writes "<function> <case> <bits>" lines, captured into a
-    matching .txt file for mathcheck.py.
+    The freestanding variant uses the target's flags, artifacts and
+    compiler without the system libc, and runs under the target's qemu;
+    the two hosted variants are host reference builds with the system
+    headers and libm. Each binary writes "<function> <case> <bits>"
+    lines, captured into a matching .txt file for mathcheck.py.
     """
+    program_target(target)
     src = os.path.join(HERE, "t_mathaccel.c")
     if not os.path.exists(src):
         raise RuntimeError("no such fixture: " + src)
-    for artifact in ("libgs_c.a", "crt0.o"):
-        if not os.path.exists(os.path.join(LIBC_DIR, artifact)):
-            raise RuntimeError("missing " + os.path.join(LIBC_DIR, artifact) +
+    lib_dir = targets.libc_dir(target)
+    for artifact in ("libgs_c.a", spec_for(target)["crt0"]):
+        if not os.path.exists(os.path.join(lib_dir, artifact)):
+            raise RuntimeError("missing " + os.path.join(lib_dir, artifact) +
                                "; build the library first (cmake -B build)")
     out = os.path.abspath(out_dir)
     os.makedirs(out, exist_ok=True)
+    cc = cc_for(target)
+    cflags, ldflags = flags_for(target)
     variants = [
-        ("freestanding", [CC] + CFLAGS + ["-DGS_MATH_FREESTANDING"] +
-         include_flags() + LDFLAGS +
-         [src, os.path.join(LIBC_DIR, "crt0.o"),
-          os.path.join(LIBC_DIR, "libgs_c.a"), "-o",
+        ("freestanding", [cc] + cflags + ["-DGS_MATH_FREESTANDING"] +
+         include_flags(cc) + ldflags +
+         [src, os.path.join(lib_dir, spec_for(target)["crt0"]),
+          os.path.join(lib_dir, "libgs_c.a"), "-o",
           os.path.join(out, "freestanding")]),
-        ("hosted", [CC, "-O2", "-DGS_MATH_GLIBC", src, "-lm",
+        ("hosted", [HOST_CC, "-O2", "-DGS_MATH_GLIBC", src, "-lm",
                     "-o", os.path.join(out, "hosted")]),
-        ("longdouble", [CC, "-O2", "-DGS_MATH_LONGDOUBLE", src, "-lm",
+        ("longdouble", [HOST_CC, "-O2", "-DGS_MATH_LONGDOUBLE", src, "-lm",
                         "-o", os.path.join(out, "longdouble")]),
     ]
     for stem, cmd in variants:
         proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
-                       what="cc " + stem + " build")
+                       what=stem + " build")
         if proc.returncode != 0:
             raise RuntimeError("%s build failed:\n%s%s"
                                % (stem, proc.stdout, proc.stderr))
         exe = os.path.join(out, stem)
-        proc = run_cmd([exe], timeout=120, cwd=out, capture_output=True,
-                       text=True, what=stem + " run")
+        # out/freestanding belongs to the target and is machine-checked
+        # against it; the two hosted variants are host reference builds.
+        if stem == "freestanding" and not elf_machine_ok(exe, target):
+            raise RuntimeError("%s: ELF e_machine is not %s, the machine "
+                               "of target %s"
+                               % (stem, spec_for(target)["elf_machine"],
+                                  target))
+        prefix = qemu_prefix(target) if stem == "freestanding" else []
+        proc = run_cmd(prefix + [exe], timeout=120, cwd=out,
+                       capture_output=True, text=True, what=stem + " run")
         if proc.returncode != 0:
             raise RuntimeError("%s exited %d: stdout=%r stderr=%r"
                                % (stem, proc.returncode, proc.stdout,
@@ -625,12 +692,17 @@ def main(argv):
                        help="build and run the math accuracy variants")
     parser.add_argument("--goose-apps", action="store_true",
                         help="build and run the t_app_*.goose applications")
+    parser.add_argument("--target", metavar="NAME",
+                        default=targets.default_target(),
+                        help="build target from the generated table "
+                             "(default: the table's default target)")
     parser.add_argument("--package", metavar="DIR",
                         help="the release package directory for --docs")
     parser.add_argument("--out", metavar="DIR",
                         help="output directory for --math-accuracy")
     parser.add_argument("--check-elf", action="store_true",
-                        help="require a static non-PIE ELF without libc")
+                        help="require a static non-PIE ELF of the target, "
+                             "without libc")
     parser.add_argument("--exe", metavar="OUT",
                         help="with --fixture: build the binary to this exact "
                              "path and keep it (for check.py's chroot run)")
@@ -645,14 +717,18 @@ def main(argv):
         parser.error("--out is only used with --math-accuracy")
     if args.exe and not args.fixture:
         parser.error("--exe is only used with --fixture")
+    try:
+        spec_for(args.target)
+    except RuntimeError as e:
+        return fail(str(e))
     if args.docs:
         try:
-            return docs_case(args.package)
+            return docs_case(args.package, args.target)
         except RuntimeError as e:
             return fail(str(e))
     if args.math_accuracy:
         try:
-            return math_accuracy_case(args.out)
+            return math_accuracy_case(args.out, args.target)
         except RuntimeError as e:
             return fail(str(e))
     if args.profile or args.compile_runtime or args.goose_apps:
@@ -664,12 +740,13 @@ def main(argv):
             if args.profile:
                 return profile_case(goose)
             if args.compile_runtime:
-                return compile_runtime_case(goose)
-            return goose_apps_case(goose, args.fixture)
+                return compile_runtime_case(goose, args.target)
+            return goose_apps_case(goose, args.fixture, args.target)
         except RuntimeError as e:
             return fail(str(e))
     try:
-        return run_fixture(args.fixture, args.check_elf, args.exe)
+        return run_fixture(args.fixture, args.check_elf, args.exe,
+                           args.target)
     except RuntimeError as e:
         return fail(str(e))
 

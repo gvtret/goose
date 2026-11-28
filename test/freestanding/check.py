@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Hermetic acceptance for the freestanding libgs_c profile.
 
-Builds the goose applications with --freestanding, checks each artifact is a
-static non-PIE executable with no system libraries, compares its defined
-symbols against libgs_c.sym, runs it in a chroot with only the program, and
-checks the stack-reserve behavior. It also drives run.py's --profile,
---compile-runtime and --math-accuracy modes (the latter against
-mathcheck.py and the recorded ULP baseline), so one command covers the
-whole freestanding profile; --docs --package stays a separate pre-merge
-check. The gates accept only --exe build/goose: run.py drives them with
-build/goose, and the math gate also depends on the default target's
-libgs_c.a and crt0.o (test/freestanding/targets.py: libc_dir).
+Builds the goose applications with --freestanding --target, checks each
+artifact is a static non-PIE executable with the target's numeric
+e_machine and no system libraries, compares its defined symbols against
+libgs_c.sym, runs it in a chroot with only the program (under the
+target's static qemu when the host cannot run it), and checks the
+stack-reserve behavior. It also drives abi_test.py and run.py's
+--profile, --compile-runtime and --math-accuracy modes (the latter
+against mathcheck.py and the recorded ULP baseline), so one command
+covers the whole freestanding profile; --docs --package stays a
+separate pre-merge check. The gates accept only --exe build/goose:
+run.py drives them with build/goose, and the math gate also depends on
+the target's libgs_c.a and crt0.o (test/freestanding/targets.py:
+libc_dir). A tool the gates run by name - readelf, strace, ar, the
+target's qemu, the disassembler - has to be installed: check.py fails
+up front otherwise, it never skips past a missing one.
 """
 
 import argparse
@@ -208,13 +213,48 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def build_app(goose, tmp, stem, extra=()):
+def required_tools(spec):
+    """The tools the gates below run by name for this target. check.py
+    checks them before anything else: a missing required tool is a FAIL,
+    never a silent skip. The disassembler depends on the architecture:
+    GNU objdump cannot read aarch64 on some hosts, llvm-objdump can."""
+    tools = ["file", "readelf", "nm", "ldd", "strace", "ar"]
+    tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
+    if spec["qemu"]:
+        tools.append(spec["qemu"])
+    return tools
+
+
+def _is_static(path):
+    proc = run(["file", "-L", path])
+    return "static" in proc.stdout
+
+
+def chroot_qemu(spec):
+    """The qemu the chroot run copies into the empty root: a dynamic
+    emulator cannot load its own interpreter there, so only a static
+    one qualifies - the target's qemu if it is static, else the distro's
+    -static sibling. None when the target runs natively; a target that
+    needs qemu with no static option anywhere fails the gate."""
+    name = spec["qemu"]
+    if not name:
+        return None
+    for candidate in (name, name + "-static"):
+        path = shutil.which(candidate)
+        if path and _is_static(path):
+            return path
+    raise RuntimeError("no static " + name + " for the chroot run: "
+                       "the target's qemu and its -static sibling are "
+                       "both dynamic or absent (fail, not skip)")
+
+
+def build_app(goose, tmp, stem, spec, extra=()):
     env = dict(os.environ)
     env["GOOSE_HOME"] = os.path.join(tmp, "home")
     exe = os.path.join(tmp, stem)
     src = os.path.join(HERE, stem + ".goose")
-    proc = run([goose, "build", "--freestanding", "-o", exe] +
-               list(extra) + [src], cwd=tmp, env=env)
+    proc = run([goose, "build", "--freestanding", "--target", spec["name"],
+                "-o", exe] + list(extra) + [src], cwd=tmp, env=env)
     require(proc.returncode == 0, "goose build %s failed:\n%s%s"
             % (stem, proc.stdout, proc.stderr))
     return exe
@@ -227,7 +267,10 @@ def readelf(path, option):
     return proc.stdout
 
 
-def check_elf(path):
+def check_elf(path, spec):
+    require(fixture_run.elf_machine_ok(path, spec["name"]),
+            "ELF e_machine is not %s, the machine of target %s"
+            % (spec["elf_machine"], spec["name"]))
     proc = run(["file", path])
     require("statically linked" in proc.stdout,
             "not statically linked: " + proc.stdout.strip())
@@ -256,13 +299,17 @@ def check_elf(path):
 
     # The dynamic-symbol table must not name glibc, and the entry must not
     # call into a libc start helper (a hidden static libc would still show
-    # up as a call from _start's caller chain).
-    # Static binaries are "not a dynamic object" for objdump (exit 1, empty
-    # table), so only the table contents are asserted, not the exit code.
-    proc = run(["objdump", "-T", path])
+    # up as a call from _start's caller chain). Disassembly-based checks
+    # use the tool that reads this target: GNU objdump is fine for x86-64
+    # and blind to aarch64 on some hosts, llvm-objdump handles both.
+    # Static binaries are "not a dynamic object" for the disassembler
+    # (nonzero exit, empty table), so only the table contents are
+    # asserted, not the -T exit code.
+    dis = "objdump" if spec["arch"] == "x86_64" else "llvm-objdump"
+    proc = run([dis, "-T", path])
     require("GLIBC_" not in proc.stdout,
-            "objdump -T names a glibc symbol:\n" + proc.stdout)
-    proc = run(["objdump", "-d", path])
+            "%s -T names a glibc symbol:\n" % dis + proc.stdout)
+    proc = run([dis, "-d", path])
     require(proc.returncode == 0 and "__libc_start_main" not in proc.stdout,
             "disassembly references __libc_start_main")
 
@@ -278,12 +325,22 @@ def defined_symbols(path):
     return names
 
 
-def check_manifest(path, sym_path):
+# Link-end markers the target's linker emits as globals and the manifest
+# (correctly) does not name: link artifacts, not library symbols. The
+# x86-64 set is the historical one in check_manifest; aarch64's bfd adds
+# these spellings. A target absent from this map gets no extra.
+EXPECTED_MANIFEST_EXTRA = {
+    "aarch64-linux": {"__bss_end__", "__end__", "_bss_end__"},
+}
+
+
+def check_manifest(path, sym_path, spec):
     with open(sym_path) as f:
         manifest = {line.strip() for line in f if line.strip()}
     extra = defined_symbols(path) - manifest
     allowed = {"_start", "main", "environ", "__bss_start", "__data_start",
                "_edata", "_end"}
+    allowed |= EXPECTED_MANIFEST_EXTRA.get(spec["name"], set())
     extra = {name for name in extra if name not in allowed
              and not name.startswith("gs_")
              and not name.endswith("_g")}
@@ -296,39 +353,63 @@ def check_markers(path):
         require(marker not in text, "glibc marker in binary: " + marker)
 
 
-def chroot_run(path, tmp):
+def chroot_run(path, tmp, spec):
     """Copy the binary into an empty root and run it there.
 
     GS_POSIX_MARKER rides in the environment: chroot keeps the caller's
     environment, sudo resets it, so the fallback re-plants the marker
-    with sudo env.
+    with sudo env. A target that cannot run natively needs its emulator
+    inside the root too: the static qemu is copied in and becomes the
+    interpreter of the chrooted command. unshare -r is tried first (no
+    password), sudo chroot as the fallback; a machine with neither
+    fails with a message, not a traceback.
     """
     root = os.path.join(tmp, "root")
     os.makedirs(root, exist_ok=True)
     name = os.path.basename(path)
     target = os.path.join(root, name)
     shutil.copy2(path, target)
+    prefix = []
+    qemu = chroot_qemu(spec)
+    if qemu:
+        shutil.copy2(qemu, os.path.join(root, os.path.basename(qemu)))
+        prefix = ["/" + os.path.basename(qemu)]
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    proc = run(["unshare", "-r", "-m", "-p", "-f", "chroot", root,
-                "/" + name], env=env, timeout=60)
-    if proc.returncode != 0 and ("Operation not permitted" in proc.stderr or
-                                "unshare" in proc.stderr):
-        proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
-                    root, "/" + name], timeout=60)
+    try:
+        # The payload runs under sh, not as the namespace's pid 1: the
+        # kernel refuses the default action of a fatal signal for pid 1,
+        # so a binary that dies on a trap (or a segfault) would hang the
+        # chroot run until the timeout instead of reporting its death
+        # through sh's exit status.
+        proc = run(["unshare", "-r", "-m", "-p", "-f", "sh", "-c", '"$@"',
+                    "--", "chroot", root] + prefix + ["/" + name],
+                   env=env, timeout=60)
+    except FileNotFoundError:
+        proc = None
+    if proc is None or (proc.returncode != 0 and
+                        ("Operation not permitted" in proc.stderr or
+                         "unshare" in proc.stderr)):
+        try:
+            proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
+                        root] + prefix + ["/" + name], timeout=60)
+        except FileNotFoundError:
+            raise RuntimeError("no chroot path: neither the unshare -r -m -p -f "
+                               "route nor the sudo chroot fallback is "
+                               "available (fail, not skip)")
     return proc
 
 
-def check_chroot(path, expected, tmp):
+def check_chroot(path, expected, tmp, spec):
     name = os.path.basename(path)
-    proc = chroot_run(path, tmp)
+    proc = chroot_run(path, tmp, spec)
     require(proc.returncode == 0, "%s in chroot exited %d:\n%s%s"
             % (name, proc.returncode, proc.stdout, proc.stderr))
     require(proc.stdout == expected, "%s chroot stdout %r != %r"
             % (name, proc.stdout, expected))
 
 
-def check_posix_selftest(path, tmp):
+def check_posix_selftest(path, tmp, spec):
     """Run posix_selftest in chroot and compare its ok-lines as a set.
 
     The comparison is symmetric: a missing symbol line and a stray or
@@ -336,7 +417,7 @@ def check_posix_selftest(path, tmp):
     drift from what the fixture actually prints. Exit 0 already proves
     no FAIL line was printed; the final line rides in the expected set.
     """
-    proc = chroot_run(path, tmp)
+    proc = chroot_run(path, tmp, spec)
     require(proc.returncode == 0,
             "posix_selftest in chroot exited %d:\n%s%s"
             % (proc.returncode, proc.stdout, proc.stderr))
@@ -354,17 +435,26 @@ def check_posix_selftest(path, tmp):
             "posix_selftest unexpected ok-lines: " + ", ".join(extra))
 
 
-def check_strace(path, tmp):
-    if not shutil.which("strace"):
-        print("skip strace (not installed)")
-        return
-    proc = run(["strace", "-f", "-e", "trace=openat,execve", path],
-               cwd=tmp, timeout=60)
+def check_strace(path, tmp, spec):
+    """strace the run and refuse any successful open of a system library.
+
+    A missing strace is a gate failure: strace is in required_tools, so
+    this fails up front in main(), and the check itself never skips. For
+    a cross target the traced command is the static qemu with the program
+    in its argv ([qemu, path]): the static emulator keeps the trace free
+    of the host loader's own opens, and "started" flips when the execve
+    line carries the program's path there."""
+    prefix = []
+    if spec["qemu"]:
+        prefix = [chroot_qemu(spec)]
+    proc = run(["strace", "-f", "-e", "trace=openat,execve"] + prefix
+               + [path], cwd=tmp, timeout=60)
     # strace -f prints a pid prefix only once it follows more than one
     # thread: "1234  ...", "[pid 1234] ...", or nothing for the traced root.
     # Our opens are openat(AT_FDCWD, "/lib/..."), which the old pattern
-    # missed. The trace starts with the program's own execve, so all opens
-    # after it belong to the program.
+    # missed. The trace starts with the program's own execve (for a cross
+    # target: the qemu execve naming it in argv), so all opens after it
+    # belong to the program.
     bad = re.compile(r'openat\((?:AT_FDCWD,\s*)?"/(?:lib|usr/lib)')
     prog = os.path.realpath(path)
     started = False
@@ -377,22 +467,22 @@ def check_strace(path, tmp):
             raise RuntimeError("program opened a system library: " + line)
 
 
-def check_program(goose, path, expected, sym, tmp):
-    check_elf(path)
-    check_manifest(path, sym)
+def check_program(goose, path, expected, sym, tmp, spec):
+    check_elf(path, spec)
+    check_manifest(path, sym, spec)
     check_markers(path)
-    check_chroot(path, expected, tmp)
-    check_strace(path, tmp)
+    check_chroot(path, expected, tmp, spec)
+    check_strace(path, tmp, spec)
 
 
-def dry_run_check(goose, tmp):
+def dry_run_check(goose, tmp, spec):
     probe = os.path.join(tmp, "probe.goose")
     with open(probe, "w") as f:
         f.write("fn main() {}\n")
     env = dict(os.environ)
     env["GOOSE_HOME"] = os.path.join(tmp, "home")
-    proc = run([goose, "build", "--freestanding", "--dry-run", probe],
-               cwd=tmp, env=env)
+    proc = run([goose, "build", "--freestanding", "--target", spec["name"],
+                "--dry-run", probe], cwd=tmp, env=env)
     require(proc.returncode == 0, "dry-run failed:\n" + proc.stdout + proc.stderr)
     out = proc.stdout + proc.stderr
     for fragment in ("-nostdlib", "-static", "-no-pie", "_start",
@@ -403,42 +493,48 @@ def dry_run_check(goose, tmp):
         require(lib not in out, "dry-run still links " + lib)
 
 
-def fixtures_check():
+def fixtures_check(spec):
     for fixture in FIXTURES:
         env = dict(os.environ)
         if fixture == "t_time":
             env["GS_TEST_ENV"] = "1"
         proc = run([sys.executable, RUN, "--fixture", fixture,
-                    "--check-elf"], env=env, timeout=300)
+                    "--check-elf", "--target", spec["name"]],
+                   env=env, timeout=300)
         require(proc.returncode == 0, "%s failed:\n%s%s"
                 % (fixture, proc.stdout, proc.stderr))
 
 
-def selftest_check(tmp):
+def selftest_check(tmp, spec):
     """Build the SELFTEST fixtures via run.py --exe and run them in chroot.
 
     posix_selftest prints one ok-line per covered symbol and is compared
     against POSIX_SYMBOLS as a set; the other entries compare byte-exact
     against SELFTEST_OUTPUT. Both comparisons cover stdout and exit code.
-    """
+    The export mode of run.py leaves the binary in hand (bare): it is
+    machine-checked here, against the target, before it runs."""
     for name in SELFTEST:
         exe = os.path.join(tmp, name)
-        proc = run([sys.executable, RUN, "--fixture", name, "--exe", exe],
-                   timeout=300)
+        proc = run([sys.executable, RUN, "--fixture", name, "--exe", exe,
+                    "--target", spec["name"]], timeout=300)
         require(proc.returncode == 0, "%s failed:\n%s%s"
                 % (name, proc.stdout, proc.stderr))
+        require(fixture_run.elf_machine_ok(exe, spec["name"]),
+                "%s: ELF e_machine is not %s, the machine of target %s"
+                % (name, spec["elf_machine"], spec["name"]))
         if name == "posix_selftest":
-            check_posix_selftest(exe, tmp)
+            check_posix_selftest(exe, tmp, spec)
         else:
-            check_chroot(exe, SELFTEST_OUTPUT[name], tmp)
+            check_chroot(exe, SELFTEST_OUTPUT[name], tmp, spec)
         print("PASS %s (chroot)" % name)
 
 
-def stack_reserve_check(goose, tmp):
+def stack_reserve_check(goose, tmp, spec):
     src = os.path.join(HERE, "t_stack_reserve.goose")
-    default = build_app(goose, tmp, "t_stack_reserve")
-    proc = run(["bash", "-c", 'ulimit -v 262144; exec "$1"', "--", default],
-               cwd=tmp, timeout=60)
+    default = build_app(goose, tmp, "t_stack_reserve", spec)
+    prefix = fixture_run.qemu_prefix(spec["name"])
+    proc = run(["bash", "-c", 'ulimit -v 262144; exec "$@"', "--"]
+               + prefix + [default], cwd=tmp, timeout=60)
     require(proc.returncode == 0 and proc.stdout.strip() == "3",
             "default stack reserve under ulimit failed:\n%s%s"
             % (proc.stdout, proc.stderr))
@@ -446,33 +542,52 @@ def stack_reserve_check(goose, tmp):
     small = os.path.join(tmp, "t_stack_reserve_64k")
     env = dict(os.environ)
     env["GOOSE_HOME"] = os.path.join(tmp, "home")
-    proc = run([goose, "build", "--freestanding", "--stack-reserve", "64K",
-                "-o", small, src], cwd=tmp, env=env)
+    proc = run([goose, "build", "--freestanding", "--target", spec["name"],
+                "--stack-reserve", "64K", "-o", small, src], cwd=tmp, env=env)
     require(proc.returncode == 0, "64K build failed:\n" + proc.stdout + proc.stderr)
-    proc = run(["bash", "-c", 'ulimit -v 262144; exec "$1"', "--", small],
-               cwd=tmp, timeout=60)
+    proc = run(["bash", "-c", 'ulimit -v 262144; exec "$@"', "--"]
+               + prefix + [small], cwd=tmp, timeout=60)
     require(proc.returncode == 1 and
             "data stack overflow" in proc.stderr and
             "64 KB" in proc.stderr,
             "64K overflow not reported:\n%s%s" % (proc.stdout, proc.stderr))
+    overflow = next((line for line in proc.stderr.splitlines()
+                     if "stack overflow" in line), "").strip()
+    print("stack reserve measured under 'ulimit -v 262144': the default "
+          "reserve holds, a 64K build reports: " + overflow)
 
-    proc = run([goose, "build", "--freestanding", "--stack-reserve", "300T",
-                src], cwd=tmp, env=env)
+    proc = run([goose, "build", "--freestanding", "--target", spec["name"],
+                "--stack-reserve", "300T", src], cwd=tmp, env=env)
     require(proc.returncode == 1 and "300T" in proc.stderr,
             "300T was not rejected:\n" + proc.stdout + proc.stderr)
 
 
 def profile_check():
-    """run.py --profile: the freestanding flags and every refusal."""
+    """run.py --profile: the freestanding flags and every refusal.
+    The profile case walks the whole table itself, so it is run once,
+    not once per --target."""
     proc = run([sys.executable, RUN, "--profile"], timeout=1200)
     require(proc.returncode == 0,
             "--profile failed:\n%s%s" % (proc.stdout, proc.stderr))
     print(proc.stdout, end="")
 
 
-def compile_runtime_check():
+def abi_check():
+    """abi_test.py: the per-target ABI surface of the headers, wired
+    into the automated gate so it cannot rot between manual runs. It
+    prints its own PASS lines when run directly (the CI job step);
+    the acceptance forwards nothing, so the gate's PASS count stays
+    exactly what it was: silence here means three probes green."""
+    proc = run([sys.executable, os.path.join(HERE, "abi_test.py")],
+               timeout=600)
+    require(proc.returncode == 0,
+            "abi probe failed:\n%s%s" % (proc.stdout, proc.stderr))
+
+
+def compile_runtime_check(spec):
     """run.py --compile-runtime: the runtime compiles against our headers."""
-    proc = run([sys.executable, RUN, "--compile-runtime"], timeout=1200)
+    proc = run([sys.executable, RUN, "--compile-runtime",
+                "--target", spec["name"]], timeout=1200)
     require(proc.returncode == 0,
             "--compile-runtime failed:\n%s%s" % (proc.stdout, proc.stderr))
     print(proc.stdout, end="")
@@ -488,18 +603,19 @@ def mathcheck_selftest_check():
     print(proc.stdout, end="")
 
 
-def math_accuracy_check(tmp):
+def math_accuracy_check(tmp, spec):
     """The math gate: run.py builds the three accuracy variants,
-    mathcheck.py compares them with the recorded ULP baseline."""
+    mathcheck.py compares them with the baseline of the target (the
+    default target keeps math_ulp_baseline.txt and math_case_counts.txt;
+    a cross target's baseline file is named after it)."""
     out = os.path.join(tmp, "math")
-    proc = run([sys.executable, RUN, "--math-accuracy", "--out", out],
-               timeout=1800)
+    proc = run([sys.executable, RUN, "--math-accuracy", "--out", out,
+                "--target", spec["name"]], timeout=1800)
     require(proc.returncode == 0,
             "--math-accuracy failed:\n%s%s" % (proc.stdout, proc.stderr))
     print(proc.stdout, end="")
     proc = run([sys.executable, os.path.join(HERE, "mathcheck.py"),
-                "--out", out, "--baseline",
-                os.path.join(HERE, "math_ulp_baseline.txt"), "--check"],
+                "--out", out, "--target", spec["name"], "--check"],
                timeout=300)
     require(proc.returncode == 0,
             "math accuracy check failed:\n%s%s" % (proc.stdout, proc.stderr))
@@ -510,7 +626,21 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", default=os.path.join(BUILD, "goose"),
                         help="the goose compiler (default build/goose)")
+    parser.add_argument("--target", metavar="NAME",
+                        default=targets.default_target(),
+                        help="build target from the generated table "
+                             "(default: the table's default target)")
     args = parser.parse_args(argv)
+    if args.target not in targets.TARGETS:
+        return fail("unknown target: %s; the table holds: %s"
+                    % (args.target, ", ".join(sorted(targets.TARGETS))))
+    spec = targets.TARGETS[args.target]
+    missing = [tool for tool in required_tools(spec)
+               if not shutil.which(tool)]
+    if missing:
+        return fail("missing required tools for target %s: %s (the gate "
+                    "fails on them, it does not skip past them)"
+                    % (args.target, ", ".join(missing)))
     try:
         require(os.path.abspath(args.exe) == os.path.join(BUILD, "goose"),
                 "--exe must be build/goose for the freestanding gates; "
@@ -520,8 +650,7 @@ def main(argv):
         goose = os.path.abspath(args.exe)
         if not os.path.isfile(goose):
             return fail("missing compiler: " + goose)
-        sym = os.path.join(targets.libc_dir(targets.default_target()),
-                           "libgs_c.sym")
+        sym = os.path.join(targets.libc_dir(spec["name"]), "libgs_c.sym")
         if not os.path.isfile(sym):
             return fail("missing manifest: " + sym)
         uncovered = sorted(
@@ -531,20 +660,21 @@ def main(argv):
         require(not uncovered,
                 "t_app_*.goose without a run.py GOOSE_EXPECTED entry: "
                 + ", ".join(uncovered))
+        abi_check()
         profile_check()
-        compile_runtime_check()
-        fixtures_check()
+        compile_runtime_check(spec)
+        fixtures_check(spec)
         with tempfile.TemporaryDirectory(prefix="gs-check-") as tmp:
-            dry_run_check(goose, tmp)
+            dry_run_check(goose, tmp, spec)
             for stem in APPS:
-                path = build_app(goose, tmp, stem)
-                check_program(goose, path, APP_OUTPUT[stem], sym, tmp)
+                path = build_app(goose, tmp, stem, spec)
+                check_program(goose, path, APP_OUTPUT[stem], sym, tmp, spec)
                 print("PASS " + stem)
-            stack_reserve_check(goose, tmp)
+            stack_reserve_check(goose, tmp, spec)
             print("PASS stack reserve")
-            selftest_check(tmp)
+            selftest_check(tmp, spec)
             mathcheck_selftest_check()
-            math_accuracy_check(tmp)
+            math_accuracy_check(tmp, spec)
         print("PASS freestanding acceptance")
         return 0
     except RuntimeError as e:

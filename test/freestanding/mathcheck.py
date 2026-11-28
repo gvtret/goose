@@ -26,9 +26,13 @@ an interior band point prints hi=DBL_MAX with a finite positive lo
 and does reach compare, and only the exact endpoint max + ulp/2
 rounds up to an inf reference (hi=inf with an unusable lo).  Only the
 float grid represents the band exactly, and the self-test probes the
-rule synthetically on both 64- and 32-bit grids.  --record writes the
-per-function maxima of the freestanding results into the baseline and
-the per-function case counts next to it; --check enforces measured
+rule synthetically on both 64- and 32-bit grids.  --target chooses
+which target's baseline to use (the table's default keeps
+math_ulp_baseline.txt, another target gets its own
+math_ulp_baseline_<target>.txt beside it; --baseline overrides the
+choice explicitly).  --record writes the per-function maxima of the
+freestanding results into the baseline and the per-function case
+counts next to it; --check enforces measured
 <= baseline, requires a baseline entry for every measured function
 and a case count not below the recorded one, keeps the glibc signal
 within 4 ULP, and compares class and sign for inf, NaN and zeros
@@ -40,6 +44,11 @@ import os
 import struct
 import sys
 from fractions import Fraction
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import targets  # generated: TARGETS, default_target
 
 DBL_MIN_SUB = Fraction(1, 1 << 1074)
 DBL_MIN_NORMAL = Fraction(1, 1 << 1022)
@@ -330,10 +339,28 @@ def measure(results, references, limit):
     return measured, counts, problems
 
 
+def baseline_for(target):
+    """The ULP baseline file of a target. The table's default target
+    keeps the original, unsuffixed name; every other target gets its
+    own file next to it, so recording a cross baseline cannot touch
+    the recorded x86-64 numbers. An unknown name needs no special
+    case: its file simply does not exist yet, and reading it fails."""
+    if target == targets.default_target():
+        return os.path.join(HERE, "math_ulp_baseline.txt")
+    return os.path.join(HERE, "math_ulp_baseline_" + target + ".txt")
+
+
 def case_counts_path(baseline_path):
-    """The counts file lives next to the baseline it was recorded with."""
-    return os.path.join(os.path.dirname(baseline_path),
-                        "math_case_counts.txt")
+    """The counts file lives next to the baseline it was recorded with
+    and is named after that baseline: math_ulp_baseline*.txt pairs with
+    math_case_counts*.txt, so per-target files stay apart without a
+    registry. A baseline spelled by hand gets its own .counts.txt."""
+    stem = os.path.basename(baseline_path)
+    if stem.startswith("math_ulp_baseline"):
+        stem = "math_case_counts" + stem[len("math_ulp_baseline"):]
+    else:
+        stem += ".counts.txt"
+    return os.path.join(os.path.dirname(baseline_path), stem)
 
 
 def write_case_counts(path, counts):
@@ -460,14 +487,19 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True,
                         help="directory written by run.py --math-accuracy")
-    parser.add_argument("--baseline", required=True,
-                        help="the math_ulp_baseline.txt file")
+    parser.add_argument("--target", metavar="NAME",
+                        default=targets.default_target(),
+                        help="which target's baseline to compare against "
+                             "(default: the table's default target)")
+    parser.add_argument("--baseline", default=None,
+                        help="explicit baseline file; overrides --target")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--record", action="store_true",
                        help="update the baseline with measured maxima")
     group.add_argument("--check", action="store_true",
                        help="enforce baseline, tolerance, class and sign")
     args = parser.parse_args(argv)
+    baseline = args.baseline or baseline_for(args.target)
     try:
         if args.record:
             freestanding = parse_output(os.path.join(args.out,
@@ -490,10 +522,10 @@ def main(argv):
             if problems:
                 raise RuntimeError("cannot record:\n  " + "\n  ".join(problems))
             require_functions(measured, "measured output")
-            record(args.baseline, measured)
-            write_case_counts(case_counts_path(args.baseline), counts)
+            record(baseline, measured)
+            write_case_counts(case_counts_path(baseline), counts)
             return 0
-        check(args.out, args.baseline)
+        check(args.out, baseline)
         return 0
     except RuntimeError as error:
         return fail(str(error))

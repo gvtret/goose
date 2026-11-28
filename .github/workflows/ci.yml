@@ -131,8 +131,59 @@ jobs:
       - name: Check the target table
         run: python3 test/freestanding/targets_test.py
 
+      # The per-target ABI surface of the headers. check.py runs the same
+      # probe inside the acceptance, silently; this step shows its three
+      # PASS lines and catches a break before the long gate does.
+      - name: Check the ABI surface
+        run: python3 test/freestanding/abi_test.py
+
       - name: Freestanding acceptance
         run: python3 test/freestanding/check.py --exe build/goose
+
+  freestanding-aarch64:
+    name: Linux / freestanding aarch64
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      # Every tool the aarch64 harness probes: the cross compiler, the
+      # user-mode emulator (the -static flavor gives the chroot gate an
+      # interpreter-free qemu), the disassembler GNU objdump is not
+      # guaranteed to be on this host, and strace.
+      - name: Install the aarch64 cross toolchain
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          gcc-aarch64-linux-gnu qemu-user qemu-user-static llvm strace
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build compiler and libgs_c
+        run: cmake --build build --parallel 4
+
+      # The toolchain probes the harness treats as required: a missing
+      # one fails this step loudly, before any acceptance time is spent.
+      - name: Smoke the aarch64 toolchain
+        run: test/freestanding/smoke.sh
+
+      # The harness's own target-awareness gate (numeric e_machine,
+      # per-target flags, fail-not-skip on a missing qemu).
+      - name: Check the harness target support
+        run: python3 test/freestanding/harness_target_test.py
+
+      # The full aarch64 acceptance turns green at the end of task 11
+      # (the port tasks still land the crt0, syscalls, threads and the
+      # baseline); until then it reports progress without failing the
+      # job.
+      - name: Freestanding acceptance for aarch64-linux
+        run: python3 test/freestanding/check.py --exe build/goose --target aarch64-linux
+        continue-on-error: true
 
   sanitize:
     name: Linux / ASan + UBSan

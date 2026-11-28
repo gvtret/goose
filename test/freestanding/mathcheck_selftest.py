@@ -10,7 +10,8 @@ rules themselves.
 
 The counts probes drive mathcheck.py --check over synthetic outputs and
 require the exit code the gate contract promises: a missing
-math_case_counts.txt, a REQUIRED function with no measured case, a
+counts file (case_counts_path names it after the baseline), a
+REQUIRED function with no measured case, a
 counts line removed from the file, and a measured count below the
 recorded one must all fail; growth is a corpus extension and passes.
 """
@@ -25,7 +26,7 @@ from fractions import Fraction
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from mathcheck import (DBL_MAX, DBL_MIN_SUB, FLT_MAX, FLT_MIN_SUB,
-                       REQUIRED, compare, ulp_step)
+                       REQUIRED, case_counts_path, compare, ulp_step)
 
 MATHCHECK = os.path.join(HERE, "mathcheck.py")
 failures = []
@@ -204,8 +205,10 @@ def counts_probes():
         os.makedirs(outputs)
         synthetic_outputs(outputs)
         baseline = synthetic_baseline(tmp)
-        counts = os.path.join(os.path.dirname(baseline),
-                              "math_case_counts.txt")
+        # The counts file is named after the baseline by mathcheck's own
+        # rule (case_counts_path), so the self-test tracks the derivation
+        # instead of hardcoding a name.
+        counts = case_counts_path(baseline)
 
         # (a) growth passes: every function is measured twice and
         # recorded once, a corpus extension the gate must accept.
@@ -224,7 +227,7 @@ def counts_probes():
               "exit %d, expected 0: %s" % (proc.returncode,
                                            proc.stderr.strip()))
 
-        # (c) no math_case_counts.txt next to the baseline: --check
+        # (c) no counts file next to the baseline: --check
         # refuses to pass a gate it cannot fully evaluate.
         os.remove(counts)
         proc = run_check(outputs, baseline)

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Check the per-target ABI surface of the libgs_c headers.
 
-Compiles one probe C file with -fsyntax-only for both targets: cc for
-x86-64 and aarch64-linux-gnu-gcc for aarch64, each with -nostdinc plus
-that compiler's own internal headers and src/libgs_c/include. There
-are no aarch64 glibc headers in this environment
-(/usr/aarch64-linux-gnu/include is absent), so the probe must build
-from the repository headers alone. It asserts, per target:
+Compiles one probe C file with -fsyntax-only for both targets: the host
+cc ($CC honored, as run.py does) for x86-64 and the aarch64-linux
+target's default_cc from the generated table for aarch64, each with
+-nostdinc plus that compiler's own internal headers and
+src/libgs_c/include. There are no aarch64 glibc headers in this
+environment (/usr/aarch64-linux-gnu/include is absent), so the probe
+must build from the repository headers alone. It asserts, per target:
 
 * the O_DIRECTORY and O_DIRECT values (00200000/00040000 on x86-64,
   040000/0200000 on aarch64);
@@ -24,7 +25,9 @@ from the repository headers alone. It asserts, per target:
 A third probe checks that an unknown architecture reaches the #error
 in sys/syscall.h: the host cc must fail to compile a file that only
 includes the header once its architecture defines are removed with
--U. A missing compiler is a FAIL, never a skip.
+-U. A missing compiler is a FAIL, never a skip, and a compiler that
+cannot answer -print-file-name=include prints a FAIL line too, not a
+traceback.
 """
 
 import os
@@ -35,7 +38,17 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+import targets  # noqa: E402  (generated: the cross target's default_cc)
+
 INCLUDE = os.path.join(ROOT, "src", "libgs_c", "include")
+
+# The host compiler follows run.py: $CC wins, cc is the default. The
+# cross compiler is the aarch64-linux profile's default_cc, so the
+# probe and the harness can never disagree about which one to run.
+HOST_CC = os.environ.get("CC", "cc")
+CROSS_CC = targets.TARGETS["aarch64-linux"]["default_cc"]
 
 # x86-64 numbers, asm/unistd_64.h. The values in sys/syscall.h are
 # frozen; this table is the independent copy the plan fixes.
@@ -173,7 +186,7 @@ def main():
 
         # (a) The host x86-64 target: today's values, unchanged.
         try:
-            r = probe_compile("cc", probe)
+            r = probe_compile(HOST_CC, probe)
         except (RuntimeError, FileNotFoundError) as e:
             print("FAIL: %s" % e, file=sys.stderr)
             return 1
@@ -188,10 +201,13 @@ def main():
         # carry the asm-generic/unistd.h numbers and the 128-byte
         # struct stat; the missing legacy names must be absent.
         try:
-            r = probe_compile("aarch64-linux-gnu-gcc", probe)
+            r = probe_compile(CROSS_CC, probe)
         except FileNotFoundError:
-            print("FAIL: aarch64-linux-gnu-gcc is not installed (the ABI "
+            print("FAIL: " + CROSS_CC + " is not installed (the ABI "
                   "probe fails, it is never skipped)", file=sys.stderr)
+            return 1
+        except RuntimeError as e:
+            print("FAIL: %s" % e, file=sys.stderr)
             return 1
         if r.returncode != 0:
             print("FAIL: aarch64 ABI probe does not compile:\n%s"
@@ -205,7 +221,7 @@ def main():
         # not fall through to an empty table: strip the architecture
         # defines from the host compiler and include only the header.
         try:
-            r = probe_compile("cc", bare, extra=("-U__x86_64__",
+            r = probe_compile(HOST_CC, bare, extra=("-U__x86_64__",
                                                  "-U__aarch64__"))
         except (RuntimeError, FileNotFoundError) as e:
             print("FAIL: %s" % e, file=sys.stderr)

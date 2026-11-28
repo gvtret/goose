@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Check that the freestanding harness itself is target-aware.
+
+Three cases, from the task 6 brief:
+
+(a) elf_machine_ok(path, target) compares the target's numeric
+    e_machine (bytes 18-19 little-endian), so an x86-64 ELF never
+    satisfies aarch64-linux and a synthetic 0xb7 header never
+    satisfies x86_64-linux; a file that is not an ELF at all
+    satisfies nothing.
+
+(b) check.py --target aarch64-linux run with the target's qemu
+    removed from PATH prints FAIL and exits 1: a missing required
+    tool is a failure, never a silent skip. The probe keeps every
+    other tool the gate demands resolvable (symlinks without the
+    qemu entry), so the FAIL it asks for is the qemu one.
+
+(c) flags_for(target) composes the table's own program flags per
+    target: x86_64-linux gets -fcf-protection=none and not
+    -mno-outline-atomics, aarch64-linux the other way round, and
+    run.py's build() really calls the helper instead of keeping a
+    hardcoded list.
+"""
+
+import inspect
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+import check as acceptance  # noqa: E402  (for required_tools)
+import run as fixture_run  # noqa: E402  (elf_machine_ok, flags_for)
+import targets  # noqa: E402  (generated: TARGETS, default_target, libc_dir)
+
+CHECK = os.path.join(HERE, "check.py")
+
+
+def fail(message):
+    print("FAIL: " + message, file=sys.stderr)
+    return 1
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def case_elf_machine(tmp):
+    """(a) The helper is numeric and cross-target: x86-64 != aarch64."""
+    require(hasattr(fixture_run, "elf_machine_ok"),
+            "run.py has no elf_machine_ok helper yet")
+    x86_crt0 = os.path.join(targets.libc_dir("x86_64-linux"), "crt0.o")
+    require(os.path.isfile(x86_crt0),
+            "no x86_64-linux crt0.o at " + x86_crt0
+            + "; build the library first (cmake -B build)")
+    require(fixture_run.elf_machine_ok(x86_crt0, "x86_64-linux"),
+            "the real x86-64 crt0.o does not satisfy its own target")
+    require(not fixture_run.elf_machine_ok(x86_crt0, "aarch64-linux"),
+            "elf_machine_ok accepted an x86-64 ELF for aarch64-linux")
+    # The mirror on a synthetic header: e_machine 0xb7 in bytes 18-19,
+    # little-endian, exactly the way the table says (never readelf text).
+    head = bytearray(64)
+    head[0:4] = b"\x7fELF"
+    head[18] = 0xB7
+    fake = os.path.join(tmp, "aarch64.o")
+    with open(fake, "wb") as f:
+        f.write(head)
+    require(fixture_run.elf_machine_ok(fake, "aarch64-linux"),
+            "the synthetic 0xb7 header does not satisfy aarch64-linux")
+    require(not fixture_run.elf_machine_ok(fake, "x86_64-linux"),
+            "the synthetic 0xb7 header was accepted for x86_64-linux")
+    not_elf = os.path.join(tmp, "not-elf.bin")
+    with open(not_elf, "wb") as f:
+        f.write(b"not an ELF file at all, only text where a header sits")
+    require(not fixture_run.elf_machine_ok(not_elf, "x86_64-linux"),
+            "a non-ELF file satisfied a target")
+    print("PASS harness: elf_machine_ok compares the numeric e_machine "
+          "across both program targets")
+
+
+def case_qemu_required():
+    """(b) check.py --target aarch64-linux without qemu: FAIL, exit 1."""
+    require(hasattr(acceptance, "required_tools"),
+            "check.py has no required_tools helper yet")
+    spec = targets.TARGETS["aarch64-linux"]
+    require(spec["qemu"], "the table lost aarch64-linux's qemu entry")
+    with tempfile.TemporaryDirectory(prefix="gs-harness-") as tmp:
+        for tool in acceptance.required_tools(spec):
+            if tool == spec["qemu"]:
+                continue  # the one tool the case removes from PATH
+            path = shutil.which(tool)
+            require(path is not None,
+                    "the probe needs " + tool + " installed to prove the "
+                    "qemu refusal (the case itself fails, it does not skip)")
+            os.symlink(path, os.path.join(tmp, tool))
+        env = dict(os.environ)
+        env["PATH"] = tmp
+        proc = subprocess.run([sys.executable, CHECK,
+                               "--target", "aarch64-linux"],
+                              cwd=HERE, env=env, capture_output=True,
+                              text=True, timeout=120)
+        out = proc.stdout + proc.stderr
+        require(proc.returncode == 1,
+                "check.py --target aarch64-linux without qemu exited %d, "
+                "expected 1:\n%s" % (proc.returncode, out))
+        require("FAIL" in out,
+                "check.py --target aarch64-linux without qemu printed no "
+                "FAIL line:\n" + out)
+        require(spec["qemu"] in out,
+                "the refusal does not name the missing qemu:\n" + out)
+    print("PASS harness: a target without its qemu fails check.py, never "
+          "skips")
+
+
+def case_flags_for():
+    """(c) flags_for composes each target's own program flags."""
+    require(hasattr(fixture_run, "flags_for"),
+            "run.py has no flags_for helper yet")
+    x86_compile, x86_link = fixture_run.flags_for("x86_64-linux")
+    a64_compile, a64_link = fixture_run.flags_for("aarch64-linux")
+    x86_all = x86_compile + x86_link
+    a64_all = a64_compile + a64_link
+    require("-fcf-protection=none" in x86_all
+            and "-mno-outline-atomics" not in x86_all,
+            "x86_64-linux flags %r" % (x86_all,))
+    require("-mno-outline-atomics" in a64_all
+            and "-fcf-protection=none" not in a64_all,
+            "aarch64-linux flags %r" % (a64_all,))
+    for label, link in (("x86_64-linux", x86_link),
+                        ("aarch64-linux", a64_link)):
+        for flag in ("-nostdlib", "-static", "-no-pie", "-Wl,-e,_start"):
+            require(flag in link,
+                    "%s link flags lack %s: %r" % (label, flag, link))
+    for label, compile_flags in (("x86_64-linux", x86_compile),
+                                 ("aarch64-linux", a64_compile)):
+        require("-std=c11" in compile_flags,
+                "%s compile flags lack -std=c11: %r"
+                % (label, compile_flags))
+        # The harness builds programs: the table's program flags, without
+        # the library build's warning set.
+        require("-Wall" not in compile_flags,
+                "%s compile flags carry the library warnings: %r"
+                % (label, compile_flags))
+    # The wiring, not only the helper: build() composes from flags_for.
+    source = inspect.getsource(fixture_run.build)
+    require("flags_for(" in source,
+            "run.py build() does not take its flags from flags_for")
+    print("PASS harness: flags_for returns each target's own program flags")
+
+
+def main():
+    try:
+        with tempfile.TemporaryDirectory(prefix="gs-harness-") as tmp:
+            case_elf_machine(tmp)
+        case_flags_for()
+        case_qemu_required()
+        print("PASS harness target awareness: e_machine, flags_for, "
+              "fail-not-skip")
+        return 0
+    except RuntimeError as e:
+        return fail(str(e))
+    except subprocess.TimeoutExpired:
+        return fail("check.py --target aarch64-linux hung without qemu")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
