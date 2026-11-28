@@ -132,7 +132,9 @@ add_dependencies(libgs_c-sym-check libgs_c)
 # commands (one project, one CMAKE_C_COMPILER, so no add_library for
 # them). GS_EXTRA_TARGETS names the targets to add; a target whose
 # compiler is not installed is skipped with a status line and stays out
-# of ALL, leaving the host build untouched.
+# of ALL, leaving the host build untouched. The source-list invariants
+# run before that lookup, so even an image without the cross gcc refuses
+# a stage list that left the target's profile.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
 
 set(GS_EXTRA_TARGETS "aarch64-linux" CACHE STRING
@@ -147,6 +149,7 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         continue()
     endif()
     if(gs_extra STREQUAL "aarch64-linux")
+        gs_check_target_sources("${gs_extra}" "${GS_AARCH64_STAGE_SOURCES}")
         if(NOT GS_AARCH64_CC_PROGRAM)
             message(STATUS "aarch64-linux skipped: no ${GS_AARCH64_CC}")
             continue()

@@ -9,36 +9,26 @@
 # The first stage of the aarch64-linux port: the arch-neutral core files
 # that compile for aarch64 as they are. The port tasks 7-9 grow this
 # list to GS_TARGET_AARCH64_LINUX_LIB_SOURCES; task 11 checks the
-# equality, so until then gs_build_libc_for_target only requires the
-# stage list to stay a subset of the target's lib_sources. The test
-# libc_discover_test.py parses this one line, so it stays a single
-# literal.
+# equality, so until then the list only has to stay a subset of the
+# target's lib_sources (gs_check_target_sources, run by the
+# CMakeLists before the compiler lookup, so a machine without the cross
+# gcc enforces it too). The test libc_discover_test.py parses this one
+# line, so it stays a single literal.
 set(GS_AARCH64_STAGE_SOURCES "core/strings.c;core/qsort.c;core/builtins.c")
 
-# gs_build_libc_for_target(<target> <cc> <src-list> <out-dir>):
-# assembles <out-dir>/libgs_c.a, <out-dir>/crt0.o and
-# <out-dir>/libgs_c.sym with <cc>. <src-list> holds paths relative to
-# src/libgs_c, in the shape cmake/targets.cmake lists lib_sources, and
-# must be a subset of the target's lib_sources and present in the tree
-# (checked at configure: an unserved source would silently widen or
-# narrow what the target archive claims). Objects are named
-# `<dir>_<base>.o`: `ar` stores base names only, so os/linux/file.c and
-# stdio/file.c would otherwise collide as file.c.o inside one archive.
-# The compile line mirrors the host build: the target's own cflags plus
-# -nostdinc, the compiler's internal headers, libgs_c's public headers
-# and the two private include directories. The archive tools come from
-# the same triplet prefix as a *-gcc name; a bare cc name keeps the
-# host tools, which is what the host would get anyway.
-function(gs_build_libc_for_target target cc sources out_dir)
+# gs_check_target_sources(<target> <src-list>): the src-list is a subset
+# of the target profile's lib_sources and present in src/libgs_c. A
+# source outside lib_sources would silently widen what the target
+# archive claims to be; an unserved path would fail the build with a
+# compiler error instead of a configure message.
+function(gs_check_target_sources target sources)
     string(TOUPPER "${target}" stem)
     string(REPLACE "-" "_" stem "${stem}")
-    foreach(field CFLAGS CRT0_SRC LIB_SOURCES)
-        if(NOT DEFINED GS_TARGET_${stem}_${field})
-            message(FATAL_ERROR
-                "target ${target}: no GS_TARGET_${stem}_${field}; is "
-                "cmake/targets.cmake included?")
-        endif()
-    endforeach()
+    if(NOT DEFINED GS_TARGET_${stem}_LIB_SOURCES)
+        message(FATAL_ERROR
+            "target ${target}: no GS_TARGET_${stem}_LIB_SOURCES; is "
+            "cmake/targets.cmake included?")
+    endif()
     foreach(src ${sources})
         if(NOT src IN_LIST GS_TARGET_${stem}_LIB_SOURCES)
             message(FATAL_ERROR
@@ -49,6 +39,83 @@ function(gs_build_libc_for_target target cc sources out_dir)
             message(FATAL_ERROR
                 "the ${target} source list names ${src}, which is not in "
                 "src/libgs_c yet")
+        endif()
+    endforeach()
+endfunction()
+
+# gs_build_libc_for_target(<target> <cc> <src-list> <out-dir>):
+# assembles <out-dir>/libgs_c.a, <out-dir>/crt0.o and
+# <out-dir>/libgs_c.sym with <cc>. <src-list> holds paths relative to
+# src/libgs_c, in the shape cmake/targets.cmake lists lib_sources.
+# Objects are named `<dir>_<base>.o`: `ar` stores base names only, so
+# os/linux/file.c and stdio/file.c would otherwise collide as file.c.o
+# inside one archive. The compile line mirrors the host build: the
+# target's own cflags plus -nostdinc, the compiler's internal headers,
+# libgs_c's public headers and the two private include directories.
+#
+# The toolchain contract (review I3): this scheme expects a
+# triplet-prefixed cross gcc, and it checks that at configure. <cc>
+# must answer <cc> -dumpmachine with the target's arch and os (clang
+# without --target compiles host objects and only warns on foreign
+# flags - a green build of the wrong architecture is exactly what this
+# scheme must not produce), and the archive tools are found under the
+# same triple, <triple>-ar/-ranlib/-nm. No tool, no configure.
+#
+# Headers reach the rules through the compiler: every object carries a
+# depfile (-MD -MF), so editing libgs_c/include/string.h rebuilds the
+# aarch64 core_strings.c.o the way add_library's own dependency scan
+# does for the host. The DEPFILE keyword is consumed by the Ninja and
+# the Makefile generators (CMake >= 3.20, this project requires 3.27),
+# ignored by the IDE generators: the price of the custom-command
+# scheme there, and on every generator the one constraint that a
+# DEPFILE cannot be combined with IMPLICIT_DEPENDS, is a per-object .d
+# file beside the object.
+function(gs_build_libc_for_target target cc sources out_dir)
+    string(TOUPPER "${target}" stem)
+    string(REPLACE "-" "_" stem "${stem}")
+    foreach(field ARCH OS CFLAGS CRT0_SRC)
+        if(NOT DEFINED GS_TARGET_${stem}_${field})
+            message(FATAL_ERROR
+                "target ${target}: no GS_TARGET_${stem}_${field}; is "
+                "cmake/targets.cmake included?")
+        endif()
+    endforeach()
+    gs_check_target_sources("${target}" "${sources}")
+
+    # The compiler must name the target's machine. An empty or failing
+    # -dumpmachine (a stub, a non-gcc driver) is refused too: the whole
+    # contract is built on that triple.
+    execute_process(
+        COMMAND ${cc} -dumpmachine
+        OUTPUT_VARIABLE gs_cross_triple
+        ERROR_VARIABLE gs_cross_dump_err
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE gs_cross_dump_rc)
+    string(TOLOWER "${gs_cross_triple}" gs_cross_triple_lower)
+    if(NOT gs_cross_dump_rc EQUAL 0 OR gs_cross_triple STREQUAL "")
+        message(FATAL_ERROR
+            "target ${target}: ${cc} -dumpmachine returned "
+            "${gs_cross_dump_rc}; the cross scheme builds with a "
+            "triplet-prefixed cross gcc only (clang is not one: it "
+            "compiles host objects without --target)")
+    endif()
+    if(NOT gs_cross_triple_lower MATCHES "^${GS_TARGET_${stem}_ARCH}"
+            OR NOT gs_cross_triple_lower MATCHES "${GS_TARGET_${stem}_OS}")
+        message(FATAL_ERROR
+            "target ${target}: ${cc} targets ${gs_cross_triple}, not the "
+            "${GS_TARGET_${stem}_ARCH} ${GS_TARGET_${stem}_OS} machine of "
+            "the target; the cross scheme builds with a triplet-prefixed "
+            "cross gcc only (clang is not one)")
+    endif()
+    foreach(gs_tool AR RANLIB NM)
+        string(TOLOWER "${gs_tool}" gs_tool_lower)
+        find_program(GS_TOOL_${stem}_${gs_tool}
+                     "${gs_cross_triple}-${gs_tool_lower}")
+        if(NOT GS_TOOL_${stem}_${gs_tool})
+            message(FATAL_ERROR
+                "target ${target}: ${gs_cross_triple}-${gs_tool_lower} is "
+                "not installed; the cross gcc's own binutils archive and "
+                "read the foreign objects (host tools are not used)")
         endif()
     endforeach()
 
@@ -71,12 +138,6 @@ function(gs_build_libc_for_target target cc sources out_dir)
         -I${CMAKE_CURRENT_SOURCE_DIR}
         -I${CMAKE_CURRENT_SOURCE_DIR}/math/musl)
 
-    if("${cc}" MATCHES "^(.*)-gcc$")
-        set(gs_cross_tools "${CMAKE_MATCH_1}-")
-    else()
-        set(gs_cross_tools "")
-    endif()
-
     file(MAKE_DIRECTORY "${out_dir}")
     set(gs_cross_objs "")
     foreach(src ${sources})
@@ -86,9 +147,12 @@ function(gs_build_libc_for_target target cc sources out_dir)
             OUTPUT "${gs_cross_obj_path}"
             COMMAND ${cc} ${gs_cross_include_flags}
                     ${GS_TARGET_${stem}_CFLAGS}
+                    -MD -MF "${gs_cross_obj_path}.d" -MT "${gs_cross_obj_path}"
                     -c "${CMAKE_CURRENT_SOURCE_DIR}/${src}"
                     -o "${gs_cross_obj_path}"
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}" "${cc}"
+            DEPFILE "${gs_cross_obj_path}.d"
+            VERBATIM
             COMMENT "Building ${gs_cross_obj} for ${target}")
         list(APPEND gs_cross_objs "${gs_cross_obj_path}")
     endforeach()
@@ -104,8 +168,11 @@ function(gs_build_libc_for_target target cc sources out_dir)
         OUTPUT "${gs_cross_crt0}"
         COMMAND ${cc} ${gs_cross_include_flags}
                 ${GS_TARGET_${stem}_CFLAGS}
+                -MD -MF "${gs_cross_crt0}.d" -MT "${gs_cross_crt0}"
                 -c "${gs_cross_crt0_src}" -o "${gs_cross_crt0}"
         DEPENDS "${gs_cross_crt0_src}" "${cc}"
+        DEPFILE "${gs_cross_crt0}.d"
+        VERBATIM
         COMMENT "Building ${target} crt0.o")
 
     set(gs_cross_archive "${out_dir}/libgs_c.a")
@@ -114,17 +181,22 @@ function(gs_build_libc_for_target target cc sources out_dir)
         # qc appends to an existing archive, so a rebuild must start
         # from nothing; ranlib then writes the symbol index.
         COMMAND ${CMAKE_COMMAND} -E rm -f "${gs_cross_archive}"
-        COMMAND ${gs_cross_tools}ar qc "${gs_cross_archive}" ${gs_cross_objs}
-        COMMAND ${gs_cross_tools}ranlib "${gs_cross_archive}"
+        COMMAND ${GS_TOOL_${stem}_AR} qc "${gs_cross_archive}" ${gs_cross_objs}
+        COMMAND ${GS_TOOL_${stem}_RANLIB} "${gs_cross_archive}"
         DEPENDS ${gs_cross_objs}
+        VERBATIM
         COMMENT "Archiving ${target} libgs_c.a")
 
     # The same manifest pipeline as the host's POST_BUILD step: public
-    # defined symbols, one per line, sorted, unique.
+    # defined symbols, one per line, sorted, unique. The shell option
+    # matters: a bare pipeline returns the status of the last command,
+    # so a missing nm would leave an empty manifest and a green build
+    # (dash has carried `set -o pipefail` since 0.5.12; on an older
+    # shell the rule fails loudly instead).
     set(gs_cross_sym "${out_dir}/libgs_c.sym")
     add_custom_command(
         OUTPUT "${gs_cross_sym}"
-        COMMAND sh -c "${gs_cross_tools}nm -g --defined-only ${gs_cross_archive} | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${gs_cross_sym}"
+        COMMAND sh -c "set -o pipefail; ${GS_TOOL_${stem}_NM} -g --defined-only \"${gs_cross_archive}\" | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > \"${gs_cross_sym}\""
         VERBATIM
         DEPENDS "${gs_cross_archive}"
         COMMENT "Writing ${target} libgs_c.sym")

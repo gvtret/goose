@@ -25,8 +25,10 @@ would otherwise win the per-target pass from the roots beside the binary.
 The last cases read the cross artifacts CMake built: the aarch64 archive
 must hold the stage list of cmake/libgs_c_cross.cmake under flat unique
 member names (`ar` keeps only base names, so os/linux/file.c and
-stdio/file.c would collide as file.c.o), every member must read as
-AArch64, and the target's crt0.o and libgs_c.sym must sit beside it.
+stdio/file.c would collide as file.c.o), every member's numeric
+e_machine must be the target's 0xb7 read from the ELF bytes (not from
+readelf's version-owned wording), and the target's crt0.o and
+libgs_c.sym must sit beside it.
 """
 
 import os
@@ -341,18 +343,25 @@ def main():
         require(members == expected,
                 "the cross archive members %r, expected the stage list "
                 "under flat unique names %r" % (members, expected))
-        code, out = run(["readelf", "-h", archive])
-        require(code == 0, "readelf -h failed:\n" + out)
-        machines = [line.split(":", 1)[1].strip()
-                    for line in out.splitlines() if "Machine:" in line]
-        require(len(machines) == len(members),
-                "readelf named %d headers for %d members"
-                % (len(machines), len(members)))
-        require(all(m == "AArch64" for m in machines),
-                "the cross archive members report %r, expected AArch64"
-                % (sorted(set(machines))))
+        # The machine of every member is the ELF's numeric e_machine
+        # (bytes 18-19 little-endian, as in case (c)), never readelf's
+        # "Machine:" wording, which belongs to the binutils version:
+        # the archive is unpacked and read byte by byte. readelf stays
+        # in the failure text only.
+        code, head_text = run(["readelf", "-h", archive])
+        with tempfile.TemporaryDirectory(prefix="gs-cross-") as memdir:
+            code, out = run(["ar", "x", archive], cwd=memdir)
+            require(code == 0, "ar x failed:\n" + out)
+            for member in members:
+                path = os.path.join(memdir, member)
+                require(os.path.isfile(path), "ar x left out " + member)
+                found = elf_machine(elf_head(path))
+                require(found == AARCH64_MACHINE,
+                        "%s is e_machine 0x%x, target aarch64-linux is "
+                        "0xb7; readelf -h said:\n%s"
+                        % (member, found, head_text))
         print("PASS discovery: the cross archive holds the stage list "
-              "under flat unique member names")
+              "under flat unique member names, every member e_machine 0xb7")
 
         # (k) Beside the archive: the target's crt0.o has the target's
         # numeric e_machine (the stub of task 4, the real startup later),
