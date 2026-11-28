@@ -68,8 +68,10 @@
   (`O_DIRECTORY`), `include/signal.h:42` (`SA_RESTORER`), `include/setjmp.h`
   (jmp_buf x86-64).
 - `include/sys/syscall.h` - 70 номеров x86-64, совпадений с asm-generic нет;
-  три используемых вызова без прямого аналога: `arch_prctl`, `pause`,
-  `newfstatat`.
+  из используемых имён на aarch64 нет `arch_prctl`, `pause` и путь-форм
+  `open, stat, lstat, access, chmod, mkdir, rmdir, unlink, symlink,
+  readlink, rename, link, dup2, fork, poll, select, time, getdents`
+  (`newfstatat` на aarch64 есть, номер 79).
 - Драйвер: гейт `src/main.cpp:1636` по хосту; `FindGsLibc` ищет
   `libgs_c.a`/`crt0.o`/`include` без цели; `Toolchain` не знает цели;
   кэш рантайма (`src/build.h:299-311`) не содержит цели; `--cc` принимает
@@ -190,12 +192,10 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   `symlinkat`, `readlink` -> `readlinkat`, `rename` -> `renameat`,
   `access` -> `faccessat`; `stat`/`lstat`/`fstat` идут через `newfstatat`
   (номер 79, на x86-64 это тот же вызов `SYS_newfstatat`);
-- `fchmod` -> `fchmodat2(fd, "", mode, AT_EMPTY_PATH)` (номер 452):
-  `fchmodat` работает только с путём, проба `fchmodat(fd, "", ...)`
-  даёт `ENOENT`. Требует ядро >= 6.7; локально проверено на 6.18.58
-  (WSL2) с qemu 10.1 -rc 0 и режим стал `0600`. CI обязан сначала
-  прозондировать 452 и падать с внятным сообщением, а не тихонько
-  исключать проверку;
+- `fchmod` остаётся `SYS_fchmod` (x86-64 91, aarch64 52): вызов есть на
+  обеих целях, отдельной работы не требует. `fchmodat2` (452) не
+  используется: он потребовал бы ядро >= 6.7, а `fchmodat(fd, "", ...)`
+  даёт `ENOENT` - путь через `fchmodat` выбора нет;
 - `arch_prctl` отсутствует: TP ставится `msr tpidr_el0` (см. 4.4);
 - `pause` отсутствует: реализуется через `rt_sigsuspend` (номер 133) с
   текущей маской (блокируется до сигнала, контракт `-1/EINTR` сохраняется);
@@ -258,7 +258,9 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   различаются (x86-64: `rt_sigprocmask` 14, `sigaltstack` 131;
   aarch64: 135, 132) и берутся из таблицы цели; проверено под qemu.
 - Внутренняя kernel-структура `sigaction` per-arch: x86-64 - 32 байта
-  `{handler, mask@8, flags@16, restorer@24}`, aarch64 - 24 байта
+  `{handler@0, flags@8, restorer@16, mask@24}` (так в
+  `os/linux/signal.c:12-17`, и на этом стоит зелёный `t_signal`), aarch64 -
+  24 байта
   `{handler, flags@8, mask@16}` и `sigsetsize = 8`. Публичный
   `struct sigaction` остаётся общим, но конверсия на aarch64 игнорирует
   `sa_restorer`. `_Static_assert` на размеры; `posix_selftest.c:33` -
@@ -386,12 +388,14 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 Новый job `freestanding-aarch64` на `ubuntu-latest`:
 `apt-get install gcc-aarch64-linux-gnu qemu-user qemu-user-static llvm
-strace`, smoke-шаг (qemu запускает hello, `unshare` доступен, `452` не
-`ENOSYS`), затем configure/build x86-компилятора и кросс-архива, и
+strace`, smoke-шаг (qemu запускает минимальный `-nostdlib` hello с
+`exit_group 94`, `aarch64-linux-gnu-gcc` принимает `-mno-outline-atomics`,
+`llvm-objdump` и статический `qemu-aarch64` найдены, chroot-путь работает -
+`unshare -r` или `sudo chroot`, как выбирает `check.py`), затем configure/build x86-компилятора и кросс-архива, и
 `check.py --target aarch64-linux`. Версии в CI отличаются от локальных
 (gcc 15.2/qemu 10.1 локально против gcc 13/qemu 8.2 на раннере), поэтому
-все флаги и вызовы (`-mno-outline-atomics`, `fchmodat2`, `llvm-objdump`,
-static qemu) проверяются в самом job, а не переносятся с ноутбука.
+все флаги и инструменты (`-mno-outline-atomics`, `llvm-objdump`, static
+qemu) проверяются в самом job, а не переносятся с ноутбука.
 Существующий `freestanding` job не меняется (x86-64). `timeout-minutes:
 45`. Bare-скелет проверяется в том же job (сборка + ELF), без запуска.
 
@@ -442,11 +446,11 @@ static qemu) проверяются в самом job, а не перенося�
 | Цель как данные | `--target` выбирает профиль; неизвестная цель отвергнута; x86 по умолчанию; hosted не затронут |
 | x86-64 не регрессировал | текущий `check.py --exe build/goose` (134 PASS), hosted `run_tests.py` зелёный, артефакты в `build/libgs_c/x86_64-linux` |
 | aarch64-linux полный | `check.py --target aarch64-linux`: 13 C-фикстур, math 40 функций/1485 кейсов ×3 (freestanding под qemu), `posix_selftest` 114 символов в chroot с qemu, 3 goose-приложения, ELF `Machine: AArch64`, `nm -u` пуст, манифест |
-| Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/fstatat/...` обёртки; `pause` через `rt_sigsuspend`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
+| Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/newfstatat/...` обёртки; `pause` через `rt_sigsuspend`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
 | TLS/TCB aarch64 | в СВЯЗАННОМ бинаре смещения `+16/+32/+64` (проба), `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread; `_Static_assert` на смещения; `clone` получает TP |
 | Линковка без libgcc | `nm -u` cross-объекта runtime при `-O0` и `-O2` не содержит `__aarch64_*`, `__udivti3`, `__umodti3`, `__multi3`; `-mno-outline-atomics` присутствует в целевых флагах и отсутствует в x86 |
 | ABI сигналов | kernel `struct sigaction` 24 байта на aarch64 (`_Static_assert`), обработчик и `sigprocmask` проверены под qemu; строка известного расхождения qemu по `sa_mask` напечатана |
-| `fchmod` | `fchmodat2` (452) работает в CI (smoke-проба против `ENOSYS`), `files: fchmod` проходит |
+| `fchmod` | `files: fchmod` проходит под qemu на `SYS_fchmod` (aarch64 52); отдельного smoke-пробирования `fchmodat2` нет |
 | `O_DIRECTORY` | `_Static_assert` на `040000` для aarch64 и `00200000` для x86; `dirs`-группа под qemu проходит |
 | `setjmp` | `_longjmp` в asm, `t_signal` проходит под qemu (SP и callee-saved восстановлены) |
 | Bare-скелет | `t_bare.c` собирается для `aarch64-none`: `Machine: AArch64`, Entry `_start`, `bl main` в дизассемблере, нет `svc #0` и libgcc-хелперов, `nm -u` пуст, `readelf -l` без RWX; запуск не требуется |
@@ -464,7 +468,7 @@ static qemu) проверяются в самом job, а не перенося�
 | TCB layout/смещения | `_Static_assert` на смещения per-arch; `t_tls` seed-тест |
 | `struct stat`/`O_DIRECTORY` расходятся | `_Static_assert` на размер/смещения; файловые фикстуры под qemu |
 | `sa_mask`: qemu-user разбирает свою структуру sigaction | библиотека следует ядру arm64; приёмка проверяет установку/доставку, блокировки - через `sigprocmask`, расхождение печатается явно |
-| Старые gcc/qemu в CI | smoke проверяет `-mno-outline-atomics`, `fchmodat2`, `llvm-objdump`, статический qemu; версия фиксируется в отчёте |
+| Старые gcc/qemu в CI | smoke проверяет `-mno-outline-atomics`, `llvm-objdump`, статический qemu и рабочий путь chroot; версия фиксируется в отчёте |
 | qemu в CI отсутствует, медленный или динамический | `qemu-user` + `qemu-user-static`, иначе bind-монтирование qemu и его loader в root; отдельный job со своим таймаутом; smoke первым |
 | Кросс-gcc нет в окружении | CMake пропускает aarch64-цели с сообщением; x86-сборка не ломается; CI ставит пакет |
 | Bare-скелет тянет OS-функции | профиль `core_sources` без os/stdio/thread; `nm -u` пуст; disasm без syscall |
