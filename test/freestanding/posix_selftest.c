@@ -390,13 +390,22 @@ static void test_files(void) {
           dfd >= 0 && fd2 >= 0 && w2 == 2 && c1 == 0 && c2 == 0);
 
     /* symlink through the raw syscall (SYS_symlink = 88, always six
-     * arguments), then readlink resolves the link to the target name. */
+     * arguments), then readlink resolves the link to the target name.
+     * aarch64 has no SYS_symlink: symlinkat with AT_FDCWD creates the
+     * same link because every path used here is relative. */
     int tf = open("pst-sym.target", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     int tc = tf >= 0 ? close(tf) : -1;
+#if defined(__aarch64__)
+    int sl = tc == 0
+        ? (int)syscall(SYS_symlinkat, (long)"pst-sym.target", (long)AT_FDCWD,
+                       (long)"pst-sym.lnk", 0, 0, 0)
+        : -1;
+#else
     int sl = tc == 0
         ? (int)syscall(SYS_symlink, (long)"pst-sym.target",
                        (long)"pst-sym.lnk", 0, 0, 0, 0)
         : -1;
+#endif
     char link_target[64];
     ssize_t rl = sl == 0
         ? readlink("pst-sym.lnk", link_target, sizeof link_target) : -1;

@@ -4,7 +4,12 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-/* x86-64 Linux kernel stat layout: 144 bytes, st_size at offset 48. */
+/* The kernel struct stat layout is target-specific and the wrappers
+ * pass this struct straight to newfstatat/fstat, so it must match the
+ * target kernel: x86-64 has st_nlink at 16 in 144 bytes, aarch64 (64
+ * bit) follows asm-generic/stat.h with st_mode at 16 in 128 bytes and
+ * st_size at 48 on both. */
+#if defined(__x86_64__)
 struct stat {
     unsigned long st_dev;
     unsigned long st_ino;
@@ -29,6 +34,39 @@ struct stat {
 _Static_assert(sizeof(struct stat) == 144, "struct stat must match the kernel");
 _Static_assert(offsetof(struct stat, st_size) == 48,
                "st_size must be at offset 48");
+_Static_assert(offsetof(struct stat, st_mode) == 24,
+               "st_mode must be at offset 24");
+#elif defined(__aarch64__)
+struct stat {
+    unsigned long st_dev;
+    unsigned long st_ino;
+    unsigned int st_mode;
+    unsigned int st_nlink;
+    unsigned int st_uid;
+    unsigned int st_gid;
+    unsigned long st_rdev;
+    unsigned long __pad1;
+    long st_size;
+    int st_blksize;
+    int __pad2;
+    long st_blocks;
+    long st_atime_sec;
+    long st_atime_nsec;
+    long st_mtime_sec;
+    long st_mtime_nsec;
+    long st_ctime_sec;
+    long st_ctime_nsec;
+    unsigned int __unused[2];
+};
+
+_Static_assert(sizeof(struct stat) == 128, "struct stat must match the kernel");
+_Static_assert(offsetof(struct stat, st_size) == 48,
+               "st_size must be at offset 48");
+_Static_assert(offsetof(struct stat, st_mode) == 16,
+               "st_mode must be at offset 16");
+#else
+#error "libgs_c: unknown architecture for struct stat"
+#endif
 
 #define S_IFMT 0170000
 #define S_IFREG 0100000

@@ -12,7 +12,23 @@
 #define O_TRUNC 01000
 #define O_APPEND 02000
 #define O_NONBLOCK 04000
+/* O_DIRECTORY and O_DIRECT are the two open flags whose value is not
+ * asm-generic; each branch carries the kernel value for its target,
+ * repeated in a _Static_assert so a wrong branch pairing stops the
+ * build. */
+#if defined(__x86_64__)
 #define O_DIRECTORY 00200000
+#define O_DIRECT 00040000
+_Static_assert(O_DIRECTORY == 00200000, "x86-64 O_DIRECTORY");
+_Static_assert(O_DIRECT == 00040000, "x86-64 O_DIRECT");
+#elif defined(__aarch64__)
+#define O_DIRECTORY 040000
+#define O_DIRECT 0200000
+_Static_assert(O_DIRECTORY == 040000, "aarch64 O_DIRECTORY");
+_Static_assert(O_DIRECT == 0200000, "aarch64 O_DIRECT");
+#else
+#error "libgs_c: unknown architecture for fcntl flags"
+#endif
 #define O_CLOEXEC 02000000
 
 #define AT_FDCWD (-100)

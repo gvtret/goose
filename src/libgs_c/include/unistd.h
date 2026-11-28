@@ -27,6 +27,10 @@ ssize_t readlink(const char *path, char *buf, size_t size);
 int fsync(int fd);
 
 void _exit(int code) __attribute__((noreturn));
+/* Blocks until a signal is delivered, then returns -1 with errno
+ * EINTR. The kernel has no pause syscall on aarch64, so the
+ * implementation there waits in ppoll (os/linux/syscalls.c); the
+ * declaration and the contract are the same on both targets. */
 int pause(void);
 long syscall(long number, ...);
 

@@ -2,10 +2,20 @@
 #define GS_SYS_SYSCALL_H
 
 /*
- * x86-64 Linux syscall numbers, as in asm/unistd_64.h. Only the numbers
- * the library and the runtime can need are listed; add new ones here
- * rather than spelling raw integers in the wrappers.
+ * Linux syscall numbers per target: x86-64 as in asm/unistd_64.h,
+ * aarch64 as in asm-generic/unistd.h. Only the numbers the library
+ * and the runtime can need are listed; add new ones here rather than
+ * spelling raw integers in the wrappers.
+ *
+ * The two tables are deliberately not merged: an x86-64 number used
+ * on aarch64 is a different call (34 is mkdirat there, not pause),
+ * so names the aarch64 ABI does not have (the legacy path-based
+ * calls, dup2, fork, pause, arch_prctl, ...) are defined under
+ * __x86_64__ only, and an unknown architecture is refused rather
+ * than silently getting an empty table.
  */
+
+#if defined(__x86_64__)
 
 #define SYS_read 0
 #define SYS_write 1
@@ -77,5 +87,76 @@
 #define SYS_renameat 264
 #define SYS_readlinkat 267
 #define SYS_getrandom 318
+
+#elif defined(__aarch64__)
+
+#define SYS_getcwd 17
+#define SYS_dup 23
+#define SYS_dup3 24
+#define SYS_fcntl 25
+#define SYS_ioctl 29
+#define SYS_mkdirat 34
+#define SYS_unlinkat 35
+#define SYS_symlinkat 36
+#define SYS_linkat 37
+#define SYS_renameat 38
+#define SYS_truncate 45
+#define SYS_ftruncate 46
+#define SYS_faccessat 48
+#define SYS_chdir 49
+#define SYS_fchmod 52
+#define SYS_fchmodat 53
+#define SYS_openat 56
+#define SYS_close 57
+#define SYS_getdents64 61
+#define SYS_lseek 62
+#define SYS_read 63
+#define SYS_write 64
+#define SYS_readv 65
+#define SYS_writev 66
+#define SYS_pread64 67
+#define SYS_pwrite64 68
+#define SYS_ppoll 73
+#define SYS_readlinkat 78
+#define SYS_newfstatat 79
+#define SYS_fstat 80
+#define SYS_fsync 82
+#define SYS_fdatasync 83
+#define SYS_exit 93
+#define SYS_exit_group 94
+#define SYS_set_tid_address 96
+#define SYS_futex 98
+#define SYS_set_robust_list 99
+#define SYS_nanosleep 101
+#define SYS_clock_gettime 113
+#define SYS_clock_nanosleep 115
+#define SYS_sched_getaffinity 123
+#define SYS_sched_yield 124
+#define SYS_kill 129
+#define SYS_tgkill 131
+#define SYS_sigaltstack 132
+#define SYS_rt_sigsuspend 133
+#define SYS_rt_sigaction 134
+#define SYS_rt_sigprocmask 135
+#define SYS_rt_sigreturn 139
+#define SYS_uname 160
+#define SYS_getrlimit 163
+#define SYS_setrlimit 164
+#define SYS_getpid 172
+#define SYS_getppid 173
+#define SYS_gettid 178
+#define SYS_brk 214
+#define SYS_munmap 215
+#define SYS_mremap 216
+#define SYS_clone 220
+#define SYS_execve 221
+#define SYS_mmap 222
+#define SYS_mprotect 226
+#define SYS_madvise 233
+#define SYS_getrandom 278
+
+#else
+#error "libgs_c: unknown architecture for syscall numbers"
+#endif
 
 #endif

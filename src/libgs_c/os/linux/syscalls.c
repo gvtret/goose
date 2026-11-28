@@ -41,7 +41,15 @@ void exit(int code) {
 }
 
 int pause(void) {
+#if defined(__aarch64__)
+    /* aarch64 has no pause syscall; the kernel idiom, also glibc's,
+     * is ppoll with no fds, no timeout and an unmodified signal
+     * mask: it waits for any unblocked signal, and the result()
+     * wrapper turns -EINTR into the documented -1/EINTR return. */
+    return (int)result(__gs_syscall6(SYS_ppoll, 0, 0, 0, 0, 0, 0));
+#else
     return (int)result(__gs_syscall6(SYS_pause, 0, 0, 0, 0, 0, 0));
+#endif
 }
 
 long syscall(long number, ...) {
