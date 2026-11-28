@@ -216,19 +216,31 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   вводит в заблуждение). Проба 2026-11-28 (`__thread int a; __thread
   char b[32]; __thread long c;`, `-ftls-model=local-exec`): в `.o`
   смещения `#0`/`#10`/`#30`, в linked ELF - `add #0x10`, `#0x20`,
-  `#0x40`; символы TLS стоят на 0x0/0x10/0x30 от `_TLS_MODULE_BASE_`.
-  GNU ld и lld (clang-22) дают одинаковый зазор: TLS-образ начинается
-  с `TP + 16`, первые 16 байт - ABI-заголовок варианта 1.
-- Layout aarch64: `TP` = начало 16-байтного ABI-заголовка; в `TP + 0`
-  пишем указатель на `struct gs_tcb` (как `%fs:0` на x86), TLS-образ -
-  `TP + 16` (`p_filesz` из `p_vaddr`, до `align_up(p_memsz, p_align)`
-  нули), `struct gs_tcb` - сразу за образом: `TP + 16 +
-  align_up(p_memsz, max(p_align,16))`. `TP` выбирается так, чтобы
-  `TP + 16` был выровнен на `p_align` (проба с `aligned(32)` даёт
-  `p_align = 0x20`, и выровнен должен быть именно образ, а не `TP`).
-  Размеры `__gs_tls_init`/`__gs_tls_tcb_new` растут на 16, `tcb->
-  tls_block` означает базу отображения, а не образ; поля TCB получают
-  per-arch смещения под `_Static_assert`.
+  `#0x40`. GNU ld 2.45 и lld дают одинаковый результат.
+  Зазор ОБОБЩАЕТСЯ как `R = max(p_align, 16)`, а не константа 16: проба
+  одной и той же переменной при `__attribute__((aligned(N)))` даёт в
+  связанном ELF `add`-смещение `0x10` при `p_align` 4 и 8, `0x20` при
+  `p_align = 0x20`, `0x40` при `0x40`, `0x80` при `0x80`; для любой
+  переменной `offset(var) = st_value(var) + R`. Первый прогон имел
+  `p_align = 0x10`, поэтому `R` совпал с 16 и был принят за константу.
+- Layout aarch64 (`R = max(p_align, 16)`, `A = align_up(p_memsz, R)`):
+  отображение `L = R + A + sizeof(struct gs_tcb)`; `TP` = начало
+  отображения (page-aligned `mmap`, значит `TP % R == 0` для любого
+  `R <= 4096`); в `TP + 0` - указатель на `struct gs_tcb` (как `%fs:0`
+  на x86); TLS-образ - в `TP + R` (копия `p_filesz` из `p_vaddr`, далее
+  нули до `A`); `struct gs_tcb` - `TP + R + A`. Байты `TP + 16 ..
+  TP + R - 1` (при `R > 16`) - дыра ABI, заняать их нельзя.
+  Прежняя формулировка `TP = база + 16`, образ `TP + 16`, `L = A + 16 +
+  sizeof(gs_tcb)` ошибочна при `p_align > 16`: линкованный код обращается
+  к `TP + R + st_value`, а данные лежали на 16 - seed `.tdata` не
+  читается (проба: `d_seed=0`, `e_seed=0`), а `L` на `R - 16` байт короче
+  и TCB попадает за границу отображения (спасало только округление mmap
+  до страницы). `tcb->tls_block` означает базу отображения, а не образ;
+  поля TCB получают per-arch смещения под `_Static_assert`.
+  Проверку выравнивания в тесте нельзя писать как `(uintptr_t)&var % N`:
+  GCC сворачивает её в 0 по объявленному `aligned(N)` (проверено: адрес
+  `16 mod 32`, код печатает 0) - адрес берётся через `volatile`-указатель
+  или asm-барьер.
 - x86-64 остаётся как есть: TCB сразу после выровненного блока, TP=%fs
   внутри TCB (`%fs:0` - self), TLS-переменные по отрицательным
   смещениям, поля TCB по положительным.
@@ -242,8 +254,11 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   `__gs_tls_init` (main) и `__gs_tls_new` (worker) per-arch: x86 -
   `arch_prctl(ARCH_SET_FS)`, aarch64 - копия PT_TLS и `msr tpidr_el0`
   (либо tls-аргумент `clone`); worker: clone с TLS-указателем (x86 -
-  5-й аргумент `%r8`, aarch64 - 4-й `x3`), стартовый asm читает
-  TLS-указатель из сохранённого слота.
+  5-й аргумент `%r8`, aarch64 - 4-й `x3`), порядок аргументов clone
+  различается: aarch64 `(flags, stack, ptid, tls, ctid)`, x86-64
+  `(flags, stack, ptid, ctid, tls)` (проба под qemu: `ptid` = tid ребёнка,
+  `ctid` обнуляется при выходе), стартовый asm читает TLS-указатель из
+  сохранённого слота.
   Пустое начало: при входе в `_start` под qemu-aarch64 10.1 и `tpidr_el0`,
   и `tpidrro_el0` равны 0 (проба 2026-11-28), так что библиотека обязана
   установить TP сама; запись в `tpidr_el0` из EL0 под qemu разрешена.
@@ -253,30 +268,33 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 ### 4.5 Сигналы, setjmp, atomics, математика, ABI-структуры
 
-- `include/signal.h`: `SA_RESTORER` и `sigreturn.S` - только x86-64;
+- `include/signal.h`: константа `SA_RESTORER` (`0x04000000`) есть в uapi
+  обеих целей (на arm64 - ради AArch32-совместимости), но использует её
+  только x86-64; `sigreturn.S` остаётся x86-64.
   `sigaltstack`/`raise`/`kill`/`sigprocmask` общие по семантике, номера
   различаются (x86-64: `rt_sigprocmask` 14, `sigaltstack` 131;
   aarch64: 135, 132) и берутся из таблицы цели; проверено под qemu.
-- Внутренняя kernel-структура `sigaction` per-arch: x86-64 - 32 байта
-  `{handler@0, flags@8, restorer@16, mask@24}` (так в
-  `os/linux/signal.c:12-17`, и на этом стоит зелёный `t_signal`), aarch64 -
-  24 байта
-  `{handler, flags@8, mask@16}` и `sigsetsize = 8`. Публичный
-  `struct sigaction` остаётся общим, но конверсия на aarch64 игнорирует
-  `sa_restorer`. `_Static_assert` на размеры; `posix_selftest.c:33` -
-  под `#if defined(__x86_64__)`.
-- Осознанное расхождение эмулятора: под qemu-aarch64 10.1 обработчик из
-  24-байтной структуры устанавливается и вызывается, но её `sa_mask`
-  не применяется (проба: во время обработчика блокирован только
-  доставленный сигнал, observed = 0x200; вариант с `mask@24` даёт 7,
-  потому что QEMU разбирает свой `target_sigaction` со slot restorer).
-  Библиотека следует реальному ядру arm64; поэтому aarch64-прогон
-  `posix_selftest` проверяет установку/доставку, блокирующие семантики
-  сверяются через `sigprocmask`, а CI печатает строку известного
-  расхождения qemu вместо молчаливого прохождения.
-- `setjmp`: `jmp_buf` per-arch (x86 - 8 слотов; aarch64 - 22 слота:
-  `x19-x28, x29, x30, sp, d8-d15`) с `_Static_assert(sizeof(jmp_buf) ==
-  22*8)`. И `_setjmp`, и `_longjmp` - asm в `arch/aarch64/setjmp.S`
+- Внутренняя kernel-структура `sigaction` ОБЩАЯ для обеих целей: 32 байта
+  `{handler@0, flags@8, restorer@16, mask@24}` и `sigsetsize = 8`. Так в
+  `os/linux/signal.c:12-17` (на этом стоит зелёный `t_signal`), так же её
+  определяет `asm-generic/signal.h` при наличии `SA_RESTORER` и так её
+  трактует glibc (`sysdeps/unix/sysv/linux/aarch64/libc_sigaction.c:19`,
+  `kernel_sigaction.h:4-15`). Проба под qemu 10.1: маска по смещению 24
+  блокирует вложенную доставку (`nested=0`), маска по смещению 16
+  игнорируется (`nested=1`); `sigsetsize = 16` даёт `EINVAL` для
+  `rt_sigaction`, `rt_sigprocmask`, `rt_sigsuspend`. Структура
+  `gs_kernel_sigaction` не дублируется per-arch, `posix_selftest.c:33`
+  остаётся без `#if`.
+- Отличие aarch64 только в использовании: `SA_RESTORER` не выставляется и
+  поле `restorer` обнуляется (arm64 возвращает обработчик через свой
+  trampoline в сигнальном фрейме; проба с `restorer = 0` проходит).
+  Расхождения эмулятора по `sa_mask` нет, и приёмка проверяет блокировку
+  `sa_mask` так же, как на x86.
+- `setjmp`: `jmp_buf` per-arch (x86 - 8 слотов; aarch64 - 22 слота, из
+  которых 21 значение: `x19-x28, x29, x30, sp, d8-d15`) с
+  `_Static_assert(sizeof(jmp_buf) == 22*8)`. Раскладка как у glibc
+  (`sysdeps/aarch64/bits/setjmp.h`, `jmpbuf-offsets.h`): слот 12 пуст, SP -
+  в слоте 13, `d8-d15` - слоты 14..21. И `_setjmp`, и `_longjmp` - asm в `arch/aarch64/setjmp.S`
   (SP и callee-saved из C не восстановить); общим остаётся только
   обёртка `longjmp(env, val) -> _longjmp`. Совместимость с glibc
   `jmp_buf` не заявляется.
@@ -447,9 +465,9 @@ qemu) проверяются в самом job, а не переносятся �
 | x86-64 не регрессировал | текущий `check.py --exe build/goose` (134 PASS), hosted `run_tests.py` зелёный, артефакты в `build/libgs_c/x86_64-linux` |
 | aarch64-linux полный | `check.py --target aarch64-linux`: 13 C-фикстур, math 40 функций/1485 кейсов ×3 (freestanding под qemu), `posix_selftest` 114 символов в chroot с qemu, 3 goose-приложения, ELF `Machine: AArch64`, `nm -u` пуст, манифест |
 | Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/newfstatat/...` обёртки; `pause` через `rt_sigsuspend`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
-| TLS/TCB aarch64 | в СВЯЗАННОМ бинаре смещения `+16/+32/+64` (проба), `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread; `_Static_assert` на смещения; `clone` получает TP |
+| TLS/TCB aarch64 | `R = max(p_align, 16)`, `offset(var) = st_value + R` (пробы при p_align 4/8/16/32/64/128 дают 0x10/0x10/0x10/0x20/0x40/0x80); `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread, `aligned(32)`-переменная выровнена (адрес через volatile, не сворачиваемым `%`); `_Static_assert` на смещения; `clone` получает TP |
 | Линковка без libgcc | `nm -u` cross-объекта runtime при `-O0` и `-O2` не содержит `__aarch64_*`, `__udivti3`, `__umodti3`, `__multi3`; `-mno-outline-atomics` присутствует в целевых флагах и отсутствует в x86 |
-| ABI сигналов | kernel `struct sigaction` 24 байта на aarch64 (`_Static_assert`), обработчик и `sigprocmask` проверены под qemu; строка известного расхождения qemu по `sa_mask` напечатана |
+| ABI сигналов | kernel `struct sigaction` 32 байта (`handler@0, flags@8, restorer@16, mask@24`, `_Static_assert`) и `sigsetsize = 8` на обеих целях; под qemu проверено, что `sa_mask` блокирует вложенную доставку, на aarch64 `restorer` не используется |
 | `fchmod` | `files: fchmod` проходит под qemu на `SYS_fchmod` (aarch64 52); отдельного smoke-пробирования `fchmodat2` нет |
 | `O_DIRECTORY` | `_Static_assert` на `040000` для aarch64 и `00200000` для x86; `dirs`-группа под qemu проходит |
 | `setjmp` | `_longjmp` в asm, `t_signal` проходит под qemu (SP и callee-saved восстановлены) |
@@ -467,7 +485,7 @@ qemu) проверяются в самом job, а не переносятся �
 | Неверный порядок аргументов clone | отдельный `clone`-тест (TLS worker, `pthread_self`, join) до остальных потоков |
 | TCB layout/смещения | `_Static_assert` на смещения per-arch; `t_tls` seed-тест |
 | `struct stat`/`O_DIRECTORY` расходятся | `_Static_assert` на размер/смещения; файловые фикстуры под qemu |
-| `sa_mask`: qemu-user разбирает свою структуру sigaction | библиотека следует ядру arm64; приёмка проверяет установку/доставку, блокировки - через `sigprocmask`, расхождение печатается явно |
+| Ошибка в раскладке sigaction (24/`mask@16`) выглядит как рабочий обработчик без блокировок | структура остаётся общей 32/`mask@24`; приёмка проверяет именно блокировку `sa_mask` (вложенная доставка SIGUSR2), а не только вызов обработчика |
 | Старые gcc/qemu в CI | smoke проверяет `-mno-outline-atomics`, `llvm-objdump`, статический qemu и рабочий путь chroot; версия фиксируется в отчёте |
 | qemu в CI отсутствует, медленный или динамический | `qemu-user` + `qemu-user-static`, иначе bind-монтирование qemu и его loader в root; отдельный job со своим таймаутом; smoke первым |
 | Кросс-gcc нет в окружении | CMake пропускает aarch64-цели с сообщением; x86-сборка не ломается; CI ставит пакет |
@@ -481,7 +499,8 @@ qemu) проверяются в самом job, а не переносятся �
 - Точные смещения `struct stat` aarch64 и набор `_Static_assert`.
 - Формат имён каталогов кэша/манифеста per-target.
 - Разбиение задач на фазы A/B/C и порядок фикстур.
-- Точная строка/формат сообщения об известном расхождении qemu по
-  `sa_mask` и где её печатать (отчёт `check.py`).
+- Проверка `sa_mask` на aarch64 делается тем же `t_signal`, что и на x86:
+  отдельное сообщение о расхождении эмулятора не нужно (проба 2026-11-28
+  показала общую kernel-раскладку).
 - Решение по strace для qemu (трассировать qemu с фильтром или отключить
   с явной печатью).
