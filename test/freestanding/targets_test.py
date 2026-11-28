@@ -6,8 +6,12 @@ Constraints: schema 1, exactly the three targets x86_64-linux,
 aarch64-linux and aarch64-none, -fcf-protection=none only on x86 and
 -mno-outline-atomics only on aarch64, qemu empty on x86 and
 qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
-lists (the bare target's core subset) and the default target. Then it
-runs `scripts/gen_targets.py --check`, so a generated
+lists (the bare target's core subset) and the default target. It
+compiles the generated src/targets.h at -std=c++20 -Wall -Wextra -Werror
+(a missing C++ compiler fails, never a skip), checks the x86_64-linux
+lib_sources against the add_library block of
+src/libgs_c/CMakeLists.txt (a loud SKIP once task 2 replaces that
+block), and runs `scripts/gen_targets.py --check`, so a generated
 file that drifted from the JSON fails, and imports the generated
 test/freestanding/targets.py, checking TARGETS, TARGET_SCHEMA and
 default_target() against the same data. --check-git compares the three
@@ -18,8 +22,10 @@ committed is a FAIL.
 import difflib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -43,6 +49,25 @@ AARCH64_ONLY = "-mno-outline-atomics"
 # The bare target's core subset, as the plan fixes it.
 BARE_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
                 "math/core.c", "core/errno_bare.c"]
+# The library's literal source block, while src/libgs_c/CMakeLists.txt
+# still lists it; task 2 replaces it with the generated variable.
+ADD_LIBRARY = "add_library(libgs_c STATIC"
+# A translation unit compiled against the generated header, so a defect
+# in render_h (a swapped initializer, a wrong field type, a missing
+# include) fails this test instead of the build in task 3.
+PROBE_TU = '''#include "targets.h"
+
+int main() {
+    const TargetSpec* t = FindTargetSpec("x86_64-linux");
+    if (t == nullptr) {
+        return 1;
+    }
+    for (const char* const* f = t->cflags; *f != nullptr; ++f) {
+        (void)f;
+    }
+    return t->elf_machine == 0 ? 1 : 0;
+}
+'''
 
 
 def fail(message):
@@ -113,6 +138,62 @@ def check_generator():
     print("PASS gen_targets.py --check: the generated files match the JSON")
 
 
+def cmake_list_sources():
+    """The source list src/libgs_c/CMakeLists.txt passes to add_library,
+    read as plain text; None when that block no longer lists files."""
+    path = os.path.join(ROOT, "src", "libgs_c", "CMakeLists.txt")
+    text = open(path, encoding="utf-8").read()
+    start = text.find(ADD_LIBRARY)
+    if start < 0:
+        return None
+    end = text.find(")", start)
+    if end < 0:
+        return None
+    body = text[start + len(ADD_LIBRARY):end]
+    return [line.strip() for line in body.splitlines() if line.strip()]
+
+
+def check_cmake_list(by_name):
+    """The x86_64-linux lib_sources and the library build must not drift
+    apart while the CMakeLists still lists the sources literally."""
+    sources = cmake_list_sources()
+    if sources is None:
+        print("SKIP: CMakeLists no longer lists sources")
+        return
+    want = by_name["x86_64-linux"]["lib_sources"]
+    if sources != want:
+        only_cmake = sorted(set(sources) - set(want))
+        only_json = sorted(set(want) - set(sources))
+        if not only_cmake and not only_json:
+            raise RuntimeError("x86_64-linux lib_sources and the "
+                               "add_library block list the same files in "
+                               "a different order")
+        raise RuntimeError(
+            "x86_64-linux lib_sources drifted from the add_library block:\n"
+            "  only in CMakeLists: " + ", ".join(only_cmake) + "\n"
+            "  only in targets.json: " + ", ".join(only_json))
+    print("PASS lib_sources: the x86 list matches src/libgs_c/CMakeLists.txt")
+
+
+def check_header_compile():
+    """Compile the generated header the way the driver does. Harness
+    policy: a missing compiler is a FAIL, never a skip."""
+    cxx = os.environ.get("CXX", "g++")
+    if not shutil.which(cxx):
+        raise RuntimeError("no C++ compiler " + cxx + " in PATH")
+    with tempfile.TemporaryDirectory(prefix="gs-targets-h-") as tmp:
+        src = os.path.join(tmp, "probe.cpp")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(PROBE_TU)
+        proc = run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                    "-fsyntax-only", "-I", os.path.join(ROOT, "src"), src])
+        require(proc.returncode == 0,
+                cxx + " rejected the generated src/targets.h:\n"
+                + proc.stdout + proc.stderr)
+    print("PASS targets.h: compiles with " + cxx
+          + " -std=c++20 -Wall -Wextra -Werror")
+
+
 def check_python_view(by_name):
     """The generated module agrees with the JSON, field for field."""
     try:
@@ -163,8 +244,12 @@ def main(argv):
         with open(SPEC) as f:
             spec = json.load(f)
         by_name = check_json(spec)
-        check_generator()
         check_python_view(by_name)
+        # Before the byte-level --check: a corrupted header must be caught
+        # by the compiler, not only by the diff.
+        check_header_compile()
+        check_cmake_list(by_name)
+        check_generator()
         print("PASS targets data source and its three views")
         return 0
     except RuntimeError as e:

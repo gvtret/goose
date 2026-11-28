@@ -35,6 +35,8 @@ import argparse
 import difflib
 import json
 import os
+import platform
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +66,37 @@ def fail(message):
     return 1
 
 
+def host_target(spec):
+    """The target of this machine, the way cmake/targets.cmake computes
+    GS_HOST_TARGET: the first Linux target whose arch pattern matches
+    platform.machine(). On a non-Linux host, and where no arch matches,
+    there is none."""
+    if not sys.platform.startswith("linux"):
+        return None
+    machine = platform.machine()
+    for target in spec["targets"]:
+        if target["os"] == "linux" \
+                and re.match(HOST_ARCH_PATTERNS[target["arch"]], machine):
+            return target
+    return None
+
+
+def check_host_sources(spec):
+    """The host target is what this tree builds today, so every path in its
+    lib_sources must exist. Other targets' files arrive with the port tasks
+    (arch/aarch64/* in tasks 7-12), so their absence is allowed."""
+    host = host_target(spec)
+    if host is None:
+        return
+    root = os.path.join(ROOT, "src", "libgs_c")
+    missing = [path for path in host["lib_sources"]
+               if not os.path.isfile(os.path.join(root, path))]
+    if missing:
+        raise RuntimeError("target %r matches this host and these of its "
+                           "lib_sources are not in src/libgs_c: "
+                           % (host["name"]) + ", ".join(missing))
+
+
 def c_string(value):
     """A JSON string as a C/C++ string literal (JSON's escapes are C's)."""
     return json.dumps(value)
@@ -90,6 +123,8 @@ def load_spec():
             raise RuntimeError("target %r has no %s"
                                % (target.get("name"), ", ".join(missing)))
         name = target["name"]
+        if not isinstance(name, str) or not name:
+            raise RuntimeError("a target name is not a string: %r" % (name,))
         if name in names:
             raise RuntimeError("duplicate target name " + repr(name))
         names.append(name)
@@ -97,15 +132,25 @@ def load_spec():
             raise RuntimeError("target %r has arch %r, which maps to no "
                                "host processor pattern" % (name, target["arch"]))
         for field in ("cflags", "link_flags", "lib_sources"):
-            if not all(isinstance(flag, str) for flag in target[field]):
-                raise RuntimeError("target %r: %s is not a list of strings"
-                                   % (name, field))
-        if not target["elf_machine"].startswith("0x"):
+            value = target[field]
+            # A joined string of flags iterates as single characters and
+            # would pass an element-only check; it is a schema error.
+            if not isinstance(value, list):
+                raise RuntimeError("target %r: %s is not a list of flags, "
+                                   "it is %r" % (name, field, value))
+            if not all(isinstance(item, str) and item for item in value):
+                raise RuntimeError("target %r: %s is not a list of non-empty "
+                                   "strings" % (name, field))
+        if not target["lib_sources"]:
+            raise RuntimeError("target %r has an empty lib_sources" % name)
+        if not isinstance(target["elf_machine"], str) \
+                or not target["elf_machine"].startswith("0x"):
             raise RuntimeError("target %r: elf_machine %r is not a hex string "
                                "like 0x3e" % (name, target["elf_machine"]))
     if spec.get("default_target") not in names:
         raise RuntimeError("default_target %r is not one of %r"
                            % (spec.get("default_target"), names))
+    check_host_sources(spec)
     return spec
 
 
