@@ -322,7 +322,7 @@ python3 test/freestanding/harness_target_test.py
 python3 test/freestanding/run.py --fixture t_hello --target aarch64-linux --check-elf --exe /tmp/gs-a64-hello && qemu-aarch64 /tmp/gs-a64-hello; echo "rc=$?"
 python3 test/freestanding/check.py --exe build/goose
 ```
-Expected: тесты зелёные; aarch64-сборка `t_hello` пока падает на отсутствующих символах цели (ожидается и печатается как явная причина), x86-приёмка 134 PASS.
+Expected: тесты зелёные; aarch64-сборка `t_hello` падает явно, но НЕ на отсутствующих символах: этапный архив задачи 4 линкуется (`--gc-sections` отбрасывает недостижимый `main`), и бинарь умирает в `brk`-заглушке `_start` (SIGTRAP под qemu) - проверено в задаче 6. Ожидание формулируется как «явный ненулевой отказ без трейсбеков харнесса», а не как конкретный текст линковщика. x86-приёмка 134 PASS.
 Commit: `test: teach the freestanding harness about build targets`
 
 ### Task 7: crt0 и syscall ABI aarch64 - первый зелёный `t_hello`
