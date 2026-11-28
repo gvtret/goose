@@ -178,6 +178,14 @@ jobs:
       - name: Smoke the aarch64 toolchain
         run: test/freestanding/smoke.sh
 
+      # The aarch64 entry point and syscall ABI, built against the stage
+      # archive and run under qemu: task 7's acceptance. It needs nothing
+      # the archive does not have yet, so this is a hard gate; the only
+      # step in this job that reports progress without failing it is the
+      # full acceptance below.
+      - name: Check the aarch64 entry ABI
+        run: python3 test/freestanding/entry_abi_test.py
+
       # The harness's own target-awareness gate (numeric e_machine,
       # per-target flags, fail-not-skip on a missing qemu).
       - name: Check the harness target support

@@ -180,13 +180,19 @@ def case_strace_argv_full():
                 "default cut, got: " + exe)
         src = os.path.join(tmp, "entry.S")
         with open(src, "w") as f:
-            # exit_group(0): the program has to start, that is all.
+            # exit_group(0): the program has to start, that is all. The
+            # size and the stack note go in the same way the library's own
+            # crt0.S writes them, so a stricter warning set cannot make
+            # this stub and the real entry disagree.
             f.write("    .text\n"
                     "    .globl _start\n"
+                    "    .type _start, @function\n"
                     "_start:\n"
                     "    mov x8, #94\n"
                     "    mov x0, #0\n"
-                    "    svc #0\n")
+                    "    svc #0\n"
+                    "    .size _start, . - _start\n"
+                    "    .section .note.GNU-stack,\"\",@progbits\n")
         compile_flags, link_flags = fixture_run.flags_for(spec["name"])
         cmd = ([fixture_run.cc_for(spec["name"])] + compile_flags +
                link_flags + [src, "-o", exe])
