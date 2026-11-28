@@ -24,6 +24,12 @@
 `libgs_c` только на Linux x86-64, а `arch/aarch64/crt0.S` появляется в задаче 7 -
 раньше, чем остальные файлы цели.
 - Единый источник целей - `src/targets.json` с `schema_version: 1`; производные `src/targets.h`, `cmake/targets.cmake`, `test/freestanding/targets.py` генерируются на configure и не правятся руками; тест сверяет regenerate-vs-committed.
+- Флаги разделены по потребителю: `cflags`/`link_flags` - компиляция самой
+`libgs_c` (содержат `-std=c11`, `-Wall`, `-Wextra`), `program_cflags`/
+`program_link_flags` - компиляция и линковка ПРОГРАММЫ драйвером (`Builder::CFlags`
+и `Builder::Link` в `src/build.h`). И те, и другие порождаются генератором во все три
+представления; x86-64 списки программы обязанно совпадать с прежним литералом
+`src/build.h` токен-в-токен, иначе dry-run вывод изменится.
 - Общий набор флагов: `-std=c11 -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -ftls-model=local-exec -ffunction-sections -fdata-sections -ffp-contract=off -Wall -Wextra`; пер-целевые дополнения: `-fcf-protection=none` только x86, `-mno-outline-atomics` только aarch64.
 - Линковка программы: `-nostdlib -nostartfiles -static -no-pie -Wl,-e,_start -Wl,--build-id=none -Wl,--gc-sections`; без libc, libm, libgcc.
 - Артефакты: `build/libgs_c/<target>/{libgs_c.a,crt0.o,libgs_c.sym}`, заголовки общие (`src/libgs_c/include`); плоская форма остаётся fall-back только для `x86_64-linux`; `GOOSE_LIBC_CRT0`/плоский путь принимаются только при совпадении `e_machine` цели.
