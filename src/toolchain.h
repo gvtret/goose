@@ -38,6 +38,9 @@ struct Toolchain {
     string desc;      // For people: "MSVC 19.44.35207 (toolset 14.44.35207)".
     string id;        // For the cache: name-version-hash of the path and style.
     string how;       // Where it was found: on PATH, in Visual Studio, --cc, ...
+    string dumpmachine;  // What `<cc> -dumpmachine` says, "x86_64-linux-gnu":
+                         // the machine it builds for. "" for msvc's cl, which
+                         // has no such flag, and for a driver that will not say.
 };
 
 struct ToolInfo {
@@ -311,6 +314,13 @@ inline Toolchain DescribeToolchain(const string &name, const string &style, cons
     } else {
         t.version = ToolVersion(cc, { "--version" });
         t.desc = cat(name, " ", t.version);
+        // What the driver builds for, as it says itself: the freestanding
+        // profile compares this triple with its target and refuses a
+        // compiler of another machine rather than linking one silently.
+        auto r = RunProcess({ cc, "-dumpmachine" });
+        if (r.started && r.code == 0)
+            for (auto c : r.output)
+                if (c != ' ' && c != '\t' && c != '\r' && c != '\n') t.dumpmachine += c;
     }
     t.id = cat(name, "-", t.version, "-", Hex8(cat(cc, "|", style)));
     return t;
@@ -351,15 +361,18 @@ inline Toolchain MsvcStyle(const string &name, const string &cc, const string &h
 }
 
 // The C toolchain to build with: the one `request` asks for (a name: msvc,
-// clang-cl, clang, gcc, cc; or a path), else GOOSE_CC, else `cc` in
-// GOOSE_HOME/config, else the first found on this machine (the order in
-// docs/design/packages.md §6.1). False, with `why` saying what was looked
-// for, when there is none.
+// clang-cl, clang, gcc, cc, or any compiler program on PATH; or a path),
+// else GOOSE_CC, else `cc` in GOOSE_HOME/config, else the first found on
+// this machine (the order in docs/design/packages.md §6.1). `how_hint`,
+// when given, names where a non-empty request came from, for the refusal:
+// the freestanding target's default compiler is not a --cc the user wrote.
+// False, with `why` saying what was looked for, when there is none.
 inline bool FindToolchain(string request, Toolchain &out, string &why,
-                          [[maybe_unused]] bool refresh = false) {
+                          [[maybe_unused]] bool refresh = false,
+                          const string &how_hint = "") {
     // Visual Studio's environment takes a second or two to set up the first time.
     ProgressStep step("finding the C compiler");
-    string how = "--cc";
+    string how = how_hint.empty() ? "--cc" : how_hint;
     if (request.empty()) {
         if (auto env = getenv("GOOSE_CC"); env && *env) {
             request = env;
@@ -455,10 +468,23 @@ inline bool FindToolchain(string request, Toolchain &out, string &why,
                 return true;
             }
         }
+        // A name that is none of the ones above but is a program on PATH:
+        // a driver the caller named, like a cross-compiler, used as given
+        // and classified by its banner. The freestanding profile's
+        // targets are reached this way.
+        if (!name.empty() && !wanted("msvc") && !wanted("clang-cl")) {
+            if (auto p = FindOnPath(request, InheritedPath()); !p.empty()) {
+                out = GccStyle(p, "on PATH");
+                return true;
+            }
+        }
         if (!name.empty() && name != "msvc" && name != "clang-cl" && name != "clang" &&
             name != "gcc" && name != "cc") {
-            why = cat("unknown C compiler name ", request, " (", how,
-                      "): the names are msvc, clang-cl, clang, gcc and cc, or give a path");
+            // The name is none of the ones above, and no program on PATH
+            // answers it: the lookup above had nothing to classify.
+            why = cat("cannot find the C compiler ", request, " (", how,
+                      "): the names are msvc, clang-cl, clang, gcc and cc, or any "
+                      "compiler program on PATH, or give a path");
             return false;
         }
         why = name.empty()
@@ -477,9 +503,22 @@ inline bool FindToolchain(string request, Toolchain &out, string &why,
                 return true;
             }
         }
+        // A name that is none of the three but is a program on PATH: a
+        // driver the caller named, like aarch64-linux-gnu-gcc, used as
+        // given and classified by its banner. The freestanding profile's
+        // targets are reached this way.
+        if (!name.empty() && !wanted("cc") && !wanted("gcc") && !wanted("clang")) {
+            if (auto p = FindOnPath(request); !p.empty()) {
+                out = GccStyle(p, "on PATH");
+                return true;
+            }
+        }
         if (!name.empty() && name != "clang" && name != "gcc" && name != "cc") {
-            why = cat("unknown C compiler name ", request, " (", how,
-                      "): the names are clang, gcc and cc, or give a path");
+            // The name is none of the three, and no program on PATH
+            // answers it: the lookup above had nothing to classify.
+            why = cat("cannot find the C compiler ", request, " (", how,
+                      "): the names are clang, gcc and cc, or any compiler program "
+                      "on PATH, or give a path");
             return false;
         }
         why = name.empty()

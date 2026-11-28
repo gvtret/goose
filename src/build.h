@@ -6,7 +6,9 @@
 #pragma once
 
 // The generated target table (src/targets.h, one translation unit of its
-// definitions): a target profile, named here only as a pointer.
+// definitions): src/main.cpp includes that table before this header,
+// because RuntimeObject names the target in its cache key. A target
+// profile, pointed at and read through that pointer.
 struct TargetSpec;
 
 namespace goose {
@@ -32,6 +34,8 @@ struct BuildOptions {
     bool standalone = false;  // --standalone: no runtime object
     bool shared = false;      // --shared: build a self-contained shared library
     bool freestanding = false;   // --freestanding: static, no libc, libgs_c only
+    const TargetSpec *target = nullptr;  // --target: the freestanding target to
+                                         // build for; null asks for this host's.
     string exe;               // -o: the executable/library; "" puts it beside the root source
 };
 
@@ -56,11 +60,12 @@ inline string CompilerIncludeDir(const string &cc) {
 // What a freestanding runtime object was built for: the contents of
 // libgs_c.a and every header under its include directory. A change to
 // either rebuilds the object rather than reusing one built for the old
-// library. "" when the artifacts cannot be found or are not the target's,
-// with that reason in `err`.
-inline string FreestandingRuntimeHash(string &err) {
+// library. `target` names whose library, null for this host's. "" when
+// the artifacts cannot be found or are not the target's, with that
+// reason in `err`.
+inline string FreestandingRuntimeHash(string &err, const TargetSpec *target = nullptr) {
     string archive, crt0, include, text, blob;
-    if (!FindGsLibc(archive, crt0, include, nullptr, err)) return "";
+    if (!FindGsLibc(archive, crt0, include, target, err)) return "";
     if (!LoadFile(archive, text)) return "";
     Append(blob, archive, "\n", text);
     vector<string> headers;
@@ -143,14 +148,15 @@ struct Builder {
 
     // Adds the freestanding profile's headers to `argv`: -nostdinc, the
     // internal include directory of the selected compiler, then libgs_c's
-    // own POSIX headers. Also names the crt0 and the archive a link takes,
-    // when the caller asks for them. False, after saying why, when the
-    // library is not where FindGsLibc looks, is not of the target's
-    // architecture, or the compiler cannot name its include directory.
+    // own POSIX headers, of the target this build is for. Also names the
+    // crt0 and the archive a link takes, when the caller asks for them.
+    // False, after saying why, when the library is not where FindGsLibc
+    // looks, is not of the target's architecture, or the compiler cannot
+    // name its include directory.
     bool FreestandingIncludes(vector<string> &argv, string *crt0 = nullptr,
                               string *archive = nullptr) const {
         string a, c, include, err;
-        if (!FindGsLibc(a, c, include, nullptr, err)) {
+        if (!FindGsLibc(a, c, include, opts.target, err)) {
             ProgressPrint(cat("cannot build the freestanding profile: ",
                               err.empty() ? "no libgs_c for this host" : err, "\n"));
             return false;
@@ -306,18 +312,21 @@ struct Builder {
 inline string RuntimeObject(const Builder &b) {
     auto config = cat(b.tc.id, "-", b.opts.debug ? "debug" : "release");
     if (b.opts.freestanding) {
-        // The profile and the library it links make a different object: one
-        // compiled with the freestanding flags and against libgs_c's headers.
-        // The library's contents are in the key, so a rebuilt archive or an
-        // edited header is never paired with an object built for the old one.
+        // The profile, the target and the library it links make a
+        // different object: one compiled with the freestanding flags and
+        // against that target's libgs_c headers. The target's name is in
+        // the key, so two targets never share an object whatever their
+        // contents, and the library's contents are in it too: a rebuilt
+        // archive or an edited header is never paired with an object
+        // built for the old one.
         string err;
-        auto hash = FreestandingRuntimeHash(err);
+        auto hash = FreestandingRuntimeHash(err, b.opts.target);
         if (hash.empty()) {
             ProgressPrint(cat("cannot hash the freestanding library: ",
                               err.empty() ? "libgs_c.a and its headers are unreadable" : err, "\n"));
             return "";
         }
-        config += cat("-fs", hash);
+        config += cat("-", b.opts.target ? b.opts.target->name : "host", "-fs", hash);
     }
     auto dir = cat(GooseHome(), "/build/runtime/", RuntimeVersion(), "/", config);
     auto obj = cat(dir, "/goose_runtime.", b.tc.style == "msvc" ? "obj" : "o");

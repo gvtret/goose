@@ -260,6 +260,48 @@ def profile_case(goose):
         require(code == 1 and
                 "the freestanding profile is an option of goose build" in out, out)
 
+        # --target: the profile table says which targets the driver builds
+        # for, which compiler each wants and where its artifacts live.
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "x86_64-linux", "--dry-run", probe])
+        require(code == 0, out)
+        require("/x86_64-linux/libgs_c.a" in out,
+                "the dry-run link line does not name the target's directory:\n" + out)
+        require("-x86_64-linux-fs" in out,
+                "the runtime cache key does not carry the target name:\n" + out)
+
+        # A name the table does not carry: refused with the list of the
+        # targets goose builds programs for.
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "riscv64-linux", "--dry-run", probe])
+        require(code == 1 and
+                "--target must be one of: x86_64-linux, aarch64-linux" in out, out)
+
+        # --target without the profile it selects: refused.
+        code, out = goose_run(["build", "--target", "aarch64-linux", probe])
+        require(code == 1 and "--target is only for --freestanding" in out, out)
+
+        # A compiler that says it builds for another machine: refused with
+        # its triple, before anything else about the target is consulted.
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "aarch64-linux", "--cc", "cc", "--dry-run", probe])
+        require(code == 1 and "compiler" in out and "targets" in out and
+                "aarch64" in out, out)
+
+        # Without --cc the target's default_cc (aarch64-linux-gnu-gcc) is
+        # chosen, so the driver does not complain about the compiler: the
+        # refusal names the target's missing artifacts (the aarch64 port
+        # lands in tasks 4..11).
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "aarch64-linux", "--dry-run", probe])
+        require(code == 1 and "aarch64-linux" in out and "compiler" not in out, out)
+
+        # The bare-metal entry is the library's own target, not a target
+        # goose builds programs for.
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "aarch64-none", "--dry-run", probe])
+        require(code == 1 and "aarch64-none" in out and "bare" in out, out)
+
         # A package with a native part, reached by a call so that the
         # program needs it linked.
         shutil.copytree(os.path.join(HERE, "native_pkg"),

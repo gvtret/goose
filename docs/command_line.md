@@ -143,7 +143,9 @@ The C compiler is the first of these that names one:
 3. `cc = "clang";` in `GOOSE_HOME/config` (`~/.goose/config`)
 4. the first compiler found on the machine.
 
-A name is one of `msvc` (or `cl`), `clang-cl`, `clang`, `gcc` and `cc`, and
+A name is one of `msvc` (or `cl`), `clang-cl`, `clang`, `gcc` and `cc`; any
+other name is looked up on `PATH` as that program - a cross-compiler like
+`aarch64-linux-gnu-gcc` is taken as given and classified by its banner - and
 a path names the compiler's executable. Without a request, Windows looks for
 `cl` on `PATH` (as in a Developer Command Prompt), then `clang-cl` and
 `clang` in Visual Studio's LLVM or on `PATH`, then MSVC through Visual
@@ -163,7 +165,8 @@ beyond those in [§5](#5-options-for-run-build-and-check):
 | `--debug` | Turn on the overflow, range and tag checks (`GS_DEBUG=1`), and build the C without optimization and with debug information (`/Od /Zi`, or `-O0 -g`), for a debugger. |
 | `--cc name\|path` | The C compiler, as above. |
 | `--standalone` | Compile the runtime into the program, rather than linking the runtime object built once per C compiler. |
-| `--freestanding` | Build a static Linux x86-64 executable against `libgs_c`, without the system C library, CRT or libgcc. Requires gcc or clang; it uses its own `_start` and refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native package parts. |
+| `--freestanding` | Build a static non-PIE Linux executable against `libgs_c`, without the system C library, CRT or libgcc, for a target of the target table (`x86_64-linux` by default on this host). Requires gcc or clang; it uses its own `_start` and refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native package parts. |
+| `--target name` | With `--freestanding`: build for this target of the table (`x86_64-linux` or `aarch64-linux`). The target's profile names the compiler to use when neither `--cc` nor `GOOSE_CC` does, the compiler's `-dumpmachine` must match the target, and the refusal of a name the table does not carry lists the ones it does. Bare-metal targets are the library's own, not programs' targets. |
 | `--shared` | Build a self-contained shared library (`lib<stem>.so`, `lib<stem>.dylib` or `<stem>.dll`) instead of an executable. The library has no C `main`; `goose_init`, `goose_exit` and the program's `export fn` symbols are its host API ([reference §24](reference.md#24-calling-c-and-being-called-from-c)). This implies `--standalone`; `--header out.h` ([§8](#8-writing-the-c-yourself)) writes the host's header too. |
 | `-v` | Print each command the build runs, and what it prints. |
 | `--dry-run` | Print the commands the build would run, with their paths, and run none of them. A Makefile or CMake project can take them from here. |
@@ -171,14 +174,20 @@ beyond those in [§5](#5-options-for-run-build-and-check):
 Everything a build makes along the way goes under `GOOSE_HOME`. The program's
 C, objects and logs go in `build/prog/<name>-<hash>/`, one directory per
 root file. The runtime object is compiled the first time a C compiler is
-used, once per compiler and per release or debug configuration, into
-`build/runtime/`. When a compile or link fails, the error shows the command
+used, once per compiler and per release or debug configuration - and for a
+`--freestanding` build per target, against that target's `libgs_c` contents -
+into `build/runtime/`. When a compile or link fails, the error shows the command
 and what it printed, and says where the log is.
 
 A `--freestanding` build is self-contained: it links `libgs_c.a` and the
-startup object `crt0.o` that sit beside the compiler (`libgs_c/` in a
-release package) and needs no CRT, C library or libgcc. Independence is
-visible in the artifact:
+startup object `crt0.o` of its target - one subdirectory per target,
+`libgs_c/<target>/` beside the compiler in a release package,
+`build/libgs_c/<target>/` in a build tree, with the headers shared as
+`libgs_c/include` - and needs no CRT, C library or libgcc. `--target`
+picks the profile; on a host the target table names nothing for
+(Windows, Apple) the Linux targets stay reachable through
+`GOOSE_LIBC_PATH`, which the gate checks before anything compiles.
+Independence is visible in the artifact:
 
 ```bash
 file prog                         # ELF 64-bit, statically linked
@@ -195,8 +204,8 @@ unshare -r -m -p -f chroot root /prog   # runs with only prog in the root
 one fixture, and `test/freestanding/check.py` does them plus a
 `strace`/`chroot` run for the acceptance applications. `check.py`'s
 freestanding gates accept only `--exe build/goose`: `run.py` drives them
-with that compiler, and the math gate also reads `build/libgs_c.a` and
-`build/crt0.o`.
+with that compiler, and the math gate also reads the default target's
+`libgs_c.a` and `crt0.o` under `build/libgs_c/<target>`.
 
 The profile's limits are deliberate:
 

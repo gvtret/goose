@@ -126,6 +126,11 @@ jobs:
       - name: Build compiler and libgs_c
         run: cmake --build build --parallel 4
 
+      # The one source of the targets, checked before anything reads its
+      # generated views.
+      - name: Check the target table
+        run: python3 test/freestanding/targets_test.py
+
       - name: Freestanding acceptance
         run: python3 test/freestanding/check.py --exe build/goose
 

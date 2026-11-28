@@ -48,6 +48,7 @@
 #include "json.h"
 #include "toolchain.h"
 #include "builtin.h"
+#include "targets.h"  // the generated target table: this is its one TU
 #include "build.h"
 #include "packages.h"
 #include "native.h"
@@ -57,7 +58,6 @@
 #include "lsp_workspace.h"
 #include "lsp_features.h"
 #include "lsp.h"
-#include "targets.h"  // the generated target table: this is its one TU
 
 namespace goose {
 
@@ -98,6 +98,121 @@ static const TargetSpec *HostTarget() {
             std::strcmp(kTargets[i].os, "linux") == 0)
             return &kTargets[i];
     return nullptr;
+}
+
+// The targets goose builds programs for: the linux entries of the table,
+// in its order, comma-separated for the --target refusal. The bare-metal
+// entry stays the library's own target, invisible to the driver, so it is
+// not named here (docs/design/freestanding_libgs_c_s4_aarch64.md 4.1).
+static string TargetList() {
+    string s;
+    for (size_t i = 0; i < kTargetCount; ++i)
+        if (std::strcmp(kTargets[i].os, "linux") == 0)
+            s += cat(s.empty() ? "" : ", ", kTargets[i].name);
+    return s;
+}
+
+// The C compiler the freestanding profile asks for, before any search:
+// --cc, then GOOSE_CC, then the target's default_cc; the host's
+// auto-detection is what FindToolchain does with the answer. Handing it
+// the same string is what makes the gate's check and the build's compile
+// speak of one and the same compiler.
+static string ProfileCc(const string &ccrequest, const TargetSpec *target) {
+    if (!ccrequest.empty()) return ccrequest;
+    if (auto env = getenv("GOOSE_CC"); env && *env) return env;
+    if (target && *target->default_cc) return target->default_cc;
+    return "";
+}
+
+// The candidate paths of one target's artifacts, in the search order
+// FindGsLibc reads them: `target` names the profile, never null. The
+// directories that may hold them, as roots with subdirectories or
+// themselves as the target's directory: an explicit GOOSE_LIBC_PATH, the
+// tree this build was configured with, and beside the compiler - a
+// release ships the library there (scripts/package_release.py) - up to
+// the source tree three levels above a build directory.
+static void LibcCandidates(const TargetSpec *target, vector<string> &archives,
+                           vector<string> &crt0s, vector<string> &includes) {
+    vector<string> dirs;
+    auto add = [&](string dir) {
+        while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+        if (!dir.empty()) dirs.push_back(dir);
+    };
+    if (auto env = getenv("GOOSE_LIBC_PATH"); env && *env) add(env);
+    auto exedir = DirOf(compilerpath);
+    add(exedir);
+    add(cat(exedir, "libgs_c/"));
+    add(cat(exedir, "../libgs_c/"));
+    add(cat(exedir, "../../libgs_c/"));
+    add(cat(exedir, "../../../libgs_c/"));
+    #ifdef GOOSE_LIBC_PATH
+        add(GOOSE_LIBC_PATH);
+    #endif
+    // Candidate order: every root's per-target subdirectory first, then
+    // the roots that are themselves directories of artifacts. That order
+    // is what keeps a stale flat archive beside the compiler from masking
+    // the per-target files the same build now writes: `cmake --build`
+    // never removes the old outputs, and an out-of-date flat candidate
+    // would otherwise win the directory it sits in. The flat form of a
+    // root is taken for the archive and the crt0 only where it can
+    // legitimately hold this target's files: the pre-target layout of the
+    // x86-64 target, and a directory named for the target itself
+    // (GOOSE_LIBC_PATH may point straight at one, as the per-target build
+    // default and a package's libgs_c/<target>/ do). The e_machine check
+    // in FindGsLibc is the second line: it rejects files of another
+    // architecture that sit in either accepted form. The headers are not
+    // gated like that: they are shared by design (src/libgs_c/include is
+    // packaged once as libgs_c/include, every target's differences going
+    // through #if in the files), so every root offers its include/.
+    auto base_name = [](const string &path) {
+        auto pos = path.find_last_of("/\\");
+        return pos == string::npos ? path : path.substr(pos + 1);
+    };
+    for (auto &dir : dirs) {
+        archives.push_back(cat(dir, "/", target->name, "/libgs_c.a"));
+        crt0s.push_back(cat(dir, "/", target->name, "/crt0.o"));
+        includes.push_back(cat(dir, "/", target->name, "/include"));
+    }
+    for (auto &dir : dirs) {
+        includes.push_back(cat(dir, "/include"));
+        if (std::strcmp(target->name, GS_FLAT_TARGET) != 0 &&
+                base_name(dir) != target->name)
+            continue;
+        archives.push_back(cat(dir, "/libgs_c.a"));
+        crt0s.push_back(cat(dir, "/crt0.o"));
+    }
+    // The explicit files and directories come before what the
+    // directories above hold, so an override always wins.
+    auto prepend = [](vector<string> &v, const string &path) {
+        if (!path.empty()) v.insert(v.begin(), path);
+    };
+    // The build's defaults first, then the variables, which prepend
+    // again: an explicit override always wins, over the discovery
+    // order but never over the architecture check.
+    #ifdef GOOSE_LIBC_CRT0
+        crt0s.push_back(GOOSE_LIBC_CRT0);
+    #endif
+    if (auto env = getenv("GOOSE_LIBC_CRT0"); env && *env) prepend(crt0s, env);
+    #ifdef GOOSE_LIBC_INCLUDE
+        includes.push_back(GOOSE_LIBC_INCLUDE);
+    #endif
+    if (auto env = getenv("GOOSE_LIBC_INCLUDE"); env && *env) prepend(includes, env);
+}
+
+// Whether the target's artifacts are there at all: the candidate lists
+// above, existence only - no ELF header read, no `ar` run. The --target
+// gate asks this before anything compiles and names the target in its
+// refusal; FindGsLibc still does the thorough check when the files are
+// used.
+static bool artifacts_available(const TargetSpec *target) {
+    vector<string> archives, crt0s, includes;
+    LibcCandidates(target, archives, crt0s, includes);
+    auto exists = [](const vector<string> &cands) {
+        for (auto &c : cands)
+            if (PathExists(c)) return true;
+        return false;
+    };
+    return exists(archives) && exists(crt0s);
 }
 
 // The e_machine of an ELF header: bytes 18-19, little-endian. 0 when the
@@ -197,128 +312,53 @@ static bool ArchiveIsMachine(const string &archive, uint16_t expected,
 // headers are missing or wrong.
 bool FindGsLibc(string &archive, string &crt0, string &include,
                 const TargetSpec *target, string &err) {
-    #if !defined(__linux__)
-        (void)archive;
-        (void)crt0;
-        (void)include;
-        (void)target;
-        err = "this host has no libgs_c target";
+    if (!target) target = HostTarget();
+    if (!target) {
+        err = "no target of the target table matches this host";
         return false;
-    #else
-        if (!target) target = HostTarget();
-        if (!target) {
-            err = "no target of the target table matches this host";
-            return false;
-        }
-        // Directories that may hold the target's artifacts, as roots with
-        // subdirectories or themselves as the target's directory: an
-        // explicit GOOSE_LIBC_PATH, the tree this build was configured
-        // with, and beside the compiler - a release ships the library
-        // there (scripts/package_release.py) - up to the source tree three
-        // levels above a build directory.
-        vector<string> dirs;
-        auto add = [&](string dir) {
-            while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-            if (!dir.empty()) dirs.push_back(dir);
-        };
-        if (auto env = getenv("GOOSE_LIBC_PATH"); env && *env) add(env);
-        auto exedir = DirOf(compilerpath);
-        add(exedir);
-        add(cat(exedir, "libgs_c/"));
-        add(cat(exedir, "../libgs_c/"));
-        add(cat(exedir, "../../libgs_c/"));
-        add(cat(exedir, "../../../libgs_c/"));
-        #ifdef GOOSE_LIBC_PATH
-            add(GOOSE_LIBC_PATH);
-        #endif
-        // Candidate order: every root's per-target subdirectory first,
-        // then the roots that are themselves directories of artifacts.
-        // That order is what keeps a stale flat archive beside the
-        // compiler from masking the per-target files the same build now
-        // writes: `cmake --build` never removes the old outputs, and an
-        // out-of-date flat candidate would otherwise win the directory it
-        // sits in. The flat form of a root is taken only where it can
-        // legitimately hold this target's files: the pre-target layout of
-        // the x86-64 target, and a directory named for the target itself
-        // (GOOSE_LIBC_PATH may point straight at one, as the per-target
-        // build default and a package's libgs_c/<target>/ do). The
-        // e_machine check below is the second line: it rejects files of
-        // another architecture that sit in either accepted form.
-        auto base_name = [](const string &path) {
-            auto pos = path.find_last_of("/\\");
-            return pos == string::npos ? path : path.substr(pos + 1);
-        };
-        vector<string> archives, crt0s, includes;
-        for (auto &dir : dirs) {
-            archives.push_back(cat(dir, "/", target->name, "/libgs_c.a"));
-            crt0s.push_back(cat(dir, "/", target->name, "/crt0.o"));
-            includes.push_back(cat(dir, "/", target->name, "/include"));
-        }
-        for (auto &dir : dirs) {
-            if (std::strcmp(target->name, GS_FLAT_TARGET) != 0 &&
-                    base_name(dir) != target->name)
-                continue;
-            archives.push_back(cat(dir, "/libgs_c.a"));
-            crt0s.push_back(cat(dir, "/crt0.o"));
-            includes.push_back(cat(dir, "/include"));
-        }
-        // The explicit files and directories come before what the
-        // directories above hold, so an override always wins.
-        auto prepend = [](vector<string> &v, const string &path) {
-            if (!path.empty()) v.insert(v.begin(), path);
-        };
-        // The build's defaults first, then the variables, which prepend
-        // again: an explicit override always wins, over the discovery
-        // order but never over the architecture check.
-        #ifdef GOOSE_LIBC_CRT0
-            crt0s.push_back(GOOSE_LIBC_CRT0);
-        #endif
-        if (auto env = getenv("GOOSE_LIBC_CRT0"); env && *env) prepend(crt0s, env);
-        #ifdef GOOSE_LIBC_INCLUDE
-            includes.push_back(GOOSE_LIBC_INCLUDE);
-        #endif
-        if (auto env = getenv("GOOSE_LIBC_INCLUDE"); env && *env) prepend(includes, env);
-        auto first = [](const vector<string> &cands, string &out) {
-            for (auto &c : cands)
-                if (PathExists(c)) {
-                    out = c;
-                    return true;
-                }
-            return false;
-        };
-        if (!first(archives, archive)) {
-            err = cat("no libgs_c.a for target ", target->name,
-                      " among the searched directories; set GOOSE_LIBC_PATH");
-            return false;
-        }
-        if (!first(crt0s, crt0)) {
-            err = cat("no crt0.o beside ", archive,
-                      "; set GOOSE_LIBC_PATH or GOOSE_LIBC_CRT0");
-            return false;
-        }
-        if (!first(includes, include)) {
-            err = cat("no libgs_c headers beside ", archive,
-                      "; set GOOSE_LIBC_PATH or GOOSE_LIBC_INCLUDE");
-            return false;
-        }
-        uint16_t found = 0;
-        if (!ElfIsMachine(crt0, target->elf_machine, found)) {
-            err = cat("not this target: ", crt0, " has e_machine ",
-                      HexMachine(found), " but target ", target->name, " is ",
-                      HexMachine(target->elf_machine));
-            return false;
-        }
-        string member, why;
-        if (!ArchiveIsMachine(archive, target->elf_machine, found, member, why)) {
-            err = !why.empty()
-                ? why
-                : cat("not this target: ", archive, " (member ", member,
-                      ") has e_machine ", HexMachine(found), " but target ",
-                      target->name, " is ", HexMachine(target->elf_machine));
-            return false;
-        }
-        return true;
-    #endif
+    }
+    vector<string> archives, crt0s, includes;
+    LibcCandidates(target, archives, crt0s, includes);
+    auto first = [](const vector<string> &cands, string &out) {
+        for (auto &c : cands)
+            if (PathExists(c)) {
+                out = c;
+                return true;
+            }
+        return false;
+    };
+    if (!first(archives, archive)) {
+        err = cat("no libgs_c.a for target ", target->name,
+                  " among the searched directories; set GOOSE_LIBC_PATH");
+        return false;
+    }
+    if (!first(crt0s, crt0)) {
+        err = cat("no crt0.o beside ", archive,
+                  "; set GOOSE_LIBC_PATH or GOOSE_LIBC_CRT0");
+        return false;
+    }
+    if (!first(includes, include)) {
+        err = cat("no libgs_c headers beside ", archive,
+                  "; set GOOSE_LIBC_PATH or GOOSE_LIBC_INCLUDE");
+        return false;
+    }
+    uint16_t found = 0;
+    if (!ElfIsMachine(crt0, target->elf_machine, found)) {
+        err = cat("not this target: ", crt0, " has e_machine ",
+                  HexMachine(found), " but target ", target->name, " is ",
+                  HexMachine(target->elf_machine));
+        return false;
+    }
+    string member, why;
+    if (!ArchiveIsMachine(archive, target->elf_machine, found, member, why)) {
+        err = !why.empty()
+            ? why
+            : cat("not this target: ", archive, " (member ", member,
+                  ") has e_machine ", HexMachine(found), " but target ",
+                  target->name, " is ", HexMachine(target->elf_machine));
+        return false;
+    }
+    return true;
 }
 
 string ExePath(const char *argv0);
@@ -1049,8 +1089,9 @@ Options:
   --debug               Overflow, range and tag checks that name the source
                         line they fail on, and the C built for a debugger.
 )", COMPILEOPTIONS,
-R"(  --cc name|path        The C compiler: msvc, clang-cl, clang, gcc, cc or a
-                        path (or GOOSE_CC; by default the first one found).
+R"(  --cc name|path        The C compiler: msvc, clang-cl, clang, gcc, cc, any
+                        compiler program on PATH (aarch64-linux-gnu-gcc) or
+                        a path (or GOOSE_CC; by default the first one found).
   --standalone          Compile the runtime into the program rather than link
                         the runtime object built once per C compiler.
   --shared              Build a self-contained shared library (.dll, .dylib or
@@ -1058,10 +1099,17 @@ R"(  --cc name|path        The C compiler: msvc, clang-cl, clang, gcc, cc or a
                         host entry points; implies --standalone.
   --header out.h        With --shared: also write the host's header, declaring
                         the export fns and goose_init/goose_exit.
-  --freestanding        On Linux x86-64 with gcc or clang: build a static
-                        non-PIE executable against libgs_c, with no libc, CRT
-                        or libgcc. It rules out --shared, --standalone, --jit,
-                        native package parts and dynamic externs.
+  --freestanding        Build a static non-PIE executable against libgs_c,
+                        with no libc, CRT or libgcc, for a Linux target of
+                        the target table (by default, this host's). Requires
+                        gcc or clang. It rules out --shared, --standalone,
+                        --jit, native package parts and dynamic externs.
+  --target name         The freestanding target to build for; its profile
+                        names the default compiler when --cc and GOOSE_CC
+                        do not, and that compiler's -dumpmachine must
+                        agree. One of
+                        )", TargetList().c_str(),
+R"(, and only with --freestanding.
   -v                    Print each command the build runs and what it prints.
   --dry-run             Print the commands the build would run, and run none.
 )");
@@ -1673,7 +1721,7 @@ int Main(int argc, char **argv) {
     auto forcejit = false, standalone = false, shared = false, freestanding = false;
     auto json = false, refresh = false, debug = false, verbose = false, dryrun = false;
     auto jsondiag = false;
-    string ccrequest;
+    string ccrequest, targetname;
     // The inlining at its highest. The C compiler optimizes whatever the
     // level, unless --debug (Builder::CFlags).
     auto optlevel = 2;
@@ -1724,6 +1772,7 @@ int Main(int argc, char **argv) {
         else if (arg == "--standalone") standalone = true;
         else if (arg == "--shared") shared = true;
         else if (arg == "--freestanding") freestanding = true;
+        else if (arg == "--target" && i + 1 < argc) targetname = argv[++i];
         else if (arg == "--multi-test") multitest = true;
         else if (arg == "--gen-runtime-header") {
             try {
@@ -1818,16 +1867,52 @@ int Main(int argc, char **argv) {
             return 1;
         }
     }
+    // The C toolchain everything this command builds is built with, found
+    // when first needed: the native parts, the runtime object and the link
+    // have to agree on it. The freestanding gate may ask for it early, with
+    // the compiler its target names rather than the bare --cc request; the
+    // label says where that request came from.
+    Toolchain tc;
+    string tcwhy;
+    string tcrequest = ccrequest, tcrequest_how;
+    bool tclooked = false, havetc = false;
+    auto findtc = [&] {
+        if (!tclooked) havetc = FindToolchain(tcrequest, tc, tcwhy, false, tcrequest_how);
+        tclooked = true;
+        if (!havetc) fprintf(stderr, "%s\n", tcwhy.c_str());
+        return havetc;
+    };
+    // The target the freestanding build is for. --target names it; without
+    // the flag it is this host's entry of src/targets.json, falling back to
+    // the table's flat target on hosts the table names nothing for - where
+    // GOOSE_LIBC_PATH is what says whether that target's artifacts are
+    // here at all. A name the table does not carry is refused with the
+    // list of the targets goose builds programs for.
+    const TargetSpec *fstarget = nullptr;
+    if (!targetname.empty()) {
+        fstarget = FindTargetSpec(targetname.c_str());
+        if (!fstarget) {
+            fprintf(stderr, "--target must be one of: %s\n", TargetList().c_str());
+            return 1;
+        }
+        if (!freestanding) {
+            fprintf(stderr, "--target is only for --freestanding\n");
+            return 1;
+        }
+        if (std::strcmp(fstarget->os, "linux") != 0) {
+            fprintf(stderr, "target %s is bare metal: goose builds freestanding programs "
+                            "for the linux targets of the table only\n", targetname.c_str());
+            return 1;
+        }
+    }
     if (freestanding) {
         // The profile compiles with the host's headers replaced and links
-        // libgs_c's own crt0: the target it builds is this host's entry of
+        // libgs_c's own crt0: the target it builds is a profile of
         // src/targets.json, the table that says what the library and its
-        // startup code are written against. A host the table names no
-        // Linux target for has no profile.
-        if (!HostTarget()) {
-            fprintf(stderr, "the freestanding profile is only for Linux "
-                            "targets of the target table\n");
-            return 1;
+        // startup code are written against.
+        if (!fstarget) {
+            fstarget = HostTarget();
+            if (!fstarget) fstarget = FindTargetSpec(GS_FLAT_TARGET);
         }
         if (verb != "build") {
             fprintf(stderr, "the freestanding profile is an option of goose build\n");
@@ -1843,6 +1928,30 @@ int Main(int argc, char **argv) {
         }
         if (forcejit) {
             fprintf(stderr, "the freestanding profile cannot use the JIT (--jit)\n");
+            return 1;
+        }
+        // The compiler the target wants, found the way the build will find
+        // it: --cc, then GOOSE_CC, then the target's default_cc. A driver
+        // that says it builds for another machine is a refusal, not a
+        // fallback: linking foreign objects silently is worse than no
+        // build, and worse than naming the mismatch here.
+        tcrequest = ProfileCc(ccrequest, fstarget);
+        if (ccrequest.empty())
+            tcrequest_how = getenv("GOOSE_CC") && *getenv("GOOSE_CC")
+                ? "GOOSE_CC" : cat("the default compiler of target ", fstarget->name);
+        if (!findtc()) return 1;
+        if (!tc.dumpmachine.empty() && tc.dumpmachine.compare(
+                0, std::strlen(fstarget->arch), fstarget->arch) != 0) {
+            fprintf(stderr, "compiler %s targets %s, not the %s of target %s\n",
+                    tc.cc.c_str(), tc.dumpmachine.c_str(), fstarget->arch, fstarget->name);
+            return 1;
+        }
+        // And the target's artifacts have to be here: the refusal names
+        // the target it looked for, so a host without them knows which
+        // library to build or to point GOOSE_LIBC_PATH at.
+        if (!artifacts_available(fstarget)) {
+            fprintf(stderr, "no libgs_c.a and crt0.o for target %s: build the library "
+                            "first or point GOOSE_LIBC_PATH at it\n", fstarget->name);
             return 1;
         }
     }
@@ -1875,7 +1984,7 @@ int Main(int argc, char **argv) {
         }
         if (shared) standalone = true;
         buildopts = BuildOptions { debug, verbose, dryrun, standalone, shared, freestanding,
-                                  outname };
+                                  fstarget, outname };
         outname.clear();
     }
     if (files.size() > 1 && !multitest) {
@@ -2128,18 +2237,6 @@ int Main(int argc, char **argv) {
             program = assemble(true, true);
         }
         return 0;
-    };
-    // The C toolchain everything this command builds is built with, found
-    // when first needed: the native parts, the runtime object and the link
-    // have to agree on it.
-    Toolchain tc;
-    string tcwhy;
-    bool tclooked = false, havetc = false;
-    auto findtc = [&] {
-        if (!tclooked) havetc = FindToolchain(ccrequest, tc, tcwhy);
-        tclooked = true;
-        if (!havetc) fprintf(stderr, "%s\n", tcwhy.c_str());
-        return havetc;
     };
     auto run = [&](const string &file) -> int {
         filename = file;

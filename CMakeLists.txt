@@ -206,15 +206,21 @@ include("${CMAKE_BINARY_DIR}/targets.cmake")
 # target table names no Linux target for.
 if(GS_HOST_TARGET)
     set(gs_libc_default "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}")
-    if(GOOSE_LIBC_PATH STREQUAL "${CMAKE_BINARY_DIR}")
-        # A cache from before the artifacts moved, holding the old default,
-        # not a value anyone chose: follow the artifacts. Without FORCE a
-        # CACHE entry keeps its stale value, and the flat directory it
-        # names holds the previous build's archive. A directory someone
-        # set for packaging is left alone, as is a tree already at the
-        # per-target default.
+    # Migrate cache values no one chose, each variable on its own
+    # condition: a stale default PATH must follow the artifacts into the
+    # per-target directory without FORCE-ing over a CRT0 someone set, and
+    # the other way round. The old defaults were the flat build tree and
+    # its crt0.o; an empty PATH or CRT0 is what the non-Linux branch of
+    # an earlier configure left in the cache and names nothing. Without
+    # FORCE a CACHE entry keeps its stale value, and the flat directory
+    # an old default names holds the previous build's archive. A
+    # directory someone set for packaging is left alone, as is a tree
+    # already at the per-target default.
+    if(GOOSE_LIBC_PATH STREQUAL "${CMAKE_BINARY_DIR}" OR GOOSE_LIBC_PATH STREQUAL "")
         set(GOOSE_LIBC_PATH "${gs_libc_default}" CACHE PATH
             "libgs_c.a's directory" FORCE)
+    endif()
+    if(GOOSE_LIBC_CRT0 STREQUAL "${CMAKE_BINARY_DIR}/crt0.o" OR GOOSE_LIBC_CRT0 STREQUAL "")
         set(GOOSE_LIBC_CRT0 "${gs_libc_default}/crt0.o" CACHE FILEPATH
             "crt0.o" FORCE)
     endif()
