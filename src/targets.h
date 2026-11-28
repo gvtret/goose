@@ -175,7 +175,6 @@ static const char* const gs_aarch64_linux_program_link_flags[] = {
 };
 
 static const char* const gs_aarch64_linux_pending_sources[] = {
-    "arch/aarch64/setjmp.S",
     NULL,
 };
 

@@ -9,14 +9,14 @@
 
 #define GS_KERNEL_SIGSET_SIZE 8
 
-struct gs_kernel_sigaction {
-    void *handler;
-    unsigned long flags;
-    void *restorer;
-    unsigned long mask;
-};
-
+#if defined(__x86_64__)
+/* arch/x86_64/sigreturn.S: the rt_sigreturn trampoline SA_RESTORER
+ * names. arm64 has no such file and no such flag: it returns from the
+ * handler through the trampoline the kernel places in the signal
+ * frame, so there the restorer slot stays null (measured with
+ * qemu-aarch64 10.1, 2026-11-28). */
 void __gs_restore_rt(void);
+#endif
 
 static long checked(long result) {
     if (result < 0) {
@@ -37,8 +37,15 @@ int sigaction(int sig, const struct sigaction *action,
         kernel.handler = (action->sa_flags & SA_SIGINFO)
                              ? (void *)(action->sa_sigaction)
                              : (void *)(action->sa_handler);
+#if defined(__x86_64__)
         kernel.flags = action->sa_flags | SA_RESTORER;
         kernel.restorer = (void *)&__gs_restore_rt;
+#else
+        /* arm64: neither the flag nor the pointer - the trampoline the
+         * kernel placed in the signal frame returns for us. */
+        kernel.flags = action->sa_flags;
+        kernel.restorer = 0;
+#endif
         kernel.mask = action->sa_mask;
         kernel_ptr = &kernel;
     }

@@ -117,15 +117,26 @@ float roundf(float x) {
     return (float)round((double)x);
 }
 
+/* The square roots are the only math core functions with an
+ * architecture-specific instruction; both are IEEE correctly rounded
+ * and -ffp-contract=off does not touch them. */
 double sqrt(double x) {
     double result;
+#if defined(__aarch64__)
+    __asm__("fsqrt %d0, %d1" : "=w"(result) : "w"(x));
+#else
     __asm__("sqrtsd %1, %0" : "=x"(result) : "x"(x));
+#endif
     return result;
 }
 
 float sqrtf(float x) {
     float result;
+#if defined(__aarch64__)
+    __asm__("fsqrt %s0, %s1" : "=w"(result) : "w"(x));
+#else
     __asm__("sqrtss %1, %0" : "=x"(result) : "x"(x));
+#endif
     return result;
 }
 

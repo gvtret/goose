@@ -26,4 +26,27 @@ void *__gs_tcb_self(void);
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);
 
+/* The kernel's struct sigaction, exchanged verbatim by os/linux/
+ * signal.c with rt_sigaction. The layout is identical on x86-64 and
+ * aarch64 (handler, flags, restorer, mask; the sigsetsize argument
+ * is 8), so one declaration serves both targets; only the fields the
+ * kernel reads differ, which is why the restorer rule is per-arch in
+ * signal.c and not here. test/freestanding/abi_test.py asserts these
+ * offsets through this header. */
+struct gs_kernel_sigaction {
+    void *handler;
+    unsigned long flags;
+    void *restorer;
+    unsigned long mask;
+};
+
+_Static_assert(sizeof(struct gs_kernel_sigaction) == 32,
+               "kernel sigaction must be 32 bytes on both targets");
+_Static_assert(offsetof(struct gs_kernel_sigaction, flags) == 8,
+               "kernel sigaction flags must be at offset 8");
+_Static_assert(offsetof(struct gs_kernel_sigaction, restorer) == 16,
+               "kernel sigaction restorer must be at offset 16");
+_Static_assert(offsetof(struct gs_kernel_sigaction, mask) == 24,
+               "kernel sigaction mask must be at offset 24");
+
 #endif

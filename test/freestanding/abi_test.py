@@ -14,6 +14,13 @@ must build from the repository headers alone. It asserts, per target:
 * the kernel struct stat layout (144 bytes with st_mode at 24 on
   x86-64, 128 bytes with st_mode at 16 on aarch64, st_size at 48 on
   both);
+* the kernel struct sigaction layout, identical on both targets: 32
+  bytes with flags at 8, restorer at 16 and mask at 24 (measured with
+  qemu-aarch64 10.1 on 2026-11-28: the mask at 24 suppresses nested
+  delivery, at 16 it is ignored), and jmp_buf with it: 8 slots on
+  x86-64, 22 on aarch64. The struct lives in the private header
+  src/libgs_c/internal.h, which the probe reaches with -I, and not
+  file-local in os/linux/signal.c; the text check in main() pins that;
 * the full per-target SYS_* number table (x86-64 from
   asm/unistd_64.h, aarch64 from asm-generic/unistd.h, as frozen in
   the plan's Global Constraints);
@@ -43,6 +50,7 @@ sys.path.insert(0, HERE)
 import targets  # noqa: E402  (generated: the cross target's default_cc)
 
 INCLUDE = os.path.join(ROOT, "src", "libgs_c", "include")
+LIBGS = os.path.join(ROOT, "src", "libgs_c")
 
 # The host compiler follows run.py: $CC wins, cc is the default. The
 # cross compiler is the aarch64-linux profile's default_cc, so the
@@ -127,6 +135,26 @@ def stat_asserts(size, st_mode, arch):
             % (size, arch, arch, st_mode, arch))
 
 
+def sigaction_asserts(arch):
+    """The kernel struct sigaction is the same shape on both targets;
+    only which of its fields the kernel reads differs (x86-64 follows
+    SA_RESTORER, arm64 returns through the kernel's own trampoline)."""
+    return ('_Static_assert(sizeof(struct gs_kernel_sigaction) == 32,'
+            ' "kernel sigaction on %s");\n'
+            '_Static_assert(offsetof(struct gs_kernel_sigaction, flags) == 8,'
+            ' "sigaction flags on %s");\n'
+            '_Static_assert(offsetof(struct gs_kernel_sigaction,'
+            ' restorer) == 16, "sigaction restorer on %s");\n'
+            '_Static_assert(offsetof(struct gs_kernel_sigaction, mask) == 24,'
+            ' "sigaction mask on %s");\n'
+            % (arch, arch, arch, arch))
+
+
+def jmpbuf_asserts(slots, arch):
+    return ('_Static_assert(sizeof(jmp_buf) == %d * 8, "jmp_buf on %s");\n'
+            % (slots, arch))
+
+
 def absent_asserts():
     out = []
     for name in AARCH64_ABSENT:
@@ -136,21 +164,41 @@ def absent_asserts():
     return "".join(out)
 
 
+def kernel_struct_decl_text():
+    """gs_kernel_sigaction must be declared in the private header, not
+    file-local in os/linux/signal.c: the probe compiling against
+    <internal.h> proves the first half, this the second. A file-local
+    copy would keep the library building and make every offset assert
+    here vacuous, so it is refused by name."""
+    with open(os.path.join(LIBGS, "os", "linux",
+                           "signal.c"), encoding="utf-8") as f:
+        if "struct gs_kernel_sigaction {" in f.read():
+            raise RuntimeError("struct gs_kernel_sigaction is declared "
+                               "file-local in os/linux/signal.c again; it "
+                               "belongs in src/libgs_c/internal.h")
+
+
 def probe_source():
     return (
         "#include <stddef.h>\n"
         "#include <sys/syscall.h>\n"
         "#include <sys/stat.h>\n"
         "#include <fcntl.h>\n"
+        "#include <setjmp.h>\n"
+        "#include <internal.h>\n"
         "\n"
         "#if defined(__aarch64__)\n"
         + flags_asserts(*AARCH64_FLAGS, "aarch64")
         + stat_asserts(128, 16, "aarch64")
+        + sigaction_asserts("aarch64")
+        + jmpbuf_asserts(22, "aarch64")
         + sys_asserts(AARCH64_SYS, "aarch64")
         + absent_asserts()
         + "#elif defined(__x86_64__)\n"
         + flags_asserts(*X86_FLAGS, "x86-64")
         + stat_asserts(144, 24, "x86-64")
+        + sigaction_asserts("x86-64")
+        + jmpbuf_asserts(8, "x86-64")
         + sys_asserts(X86_SYS, "x86-64")
         + "#else\n"
         '#error "abi probe: unknown target"\n'
@@ -170,13 +218,19 @@ def probe_compile(cc, path, extra=()):
     cmd = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
            "-nostdinc",
            "-isystem", internal.stdout.strip(),
-           "-isystem", INCLUDE] + list(extra) + [path]
+           "-isystem", INCLUDE,
+           "-I", LIBGS] + list(extra) + [path]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
 def main():
     work = tempfile.mkdtemp(prefix="gs-abi-")
     try:
+        try:
+            kernel_struct_decl_text()
+        except RuntimeError as e:
+            print("FAIL: %s" % e, file=sys.stderr)
+            return 1
         probe = os.path.join(work, "abi.c")
         with open(probe, "w", encoding="utf-8") as f:
             f.write(probe_source())
@@ -195,6 +249,7 @@ def main():
                   % r.stderr, file=sys.stderr)
             return 1
         print("PASS abi: x86-64 O_DIRECTORY/O_DIRECT, 144-byte struct stat, "
+              "32-byte kernel sigaction with mask at 24, 8-slot jmp_buf, "
               "%d SYS_* numbers" % len(X86_SYS))
 
         # (b) The aarch64 target: repository headers must compile and
@@ -214,7 +269,8 @@ def main():
                   % r.stderr, file=sys.stderr)
             return 1
         print("PASS abi: aarch64 O_DIRECTORY/O_DIRECT, 128-byte struct stat "
-              "with st_mode at 16, %d SYS_* numbers, %d legacy names absent"
+              "with st_mode at 16, 32-byte kernel sigaction with mask at 24, "
+              "22-slot jmp_buf, %d SYS_* numbers, %d legacy names absent"
               % (len(AARCH64_SYS), len(AARCH64_ABSENT)))
 
         # (c) An unknown architecture must hit the #error in the header,

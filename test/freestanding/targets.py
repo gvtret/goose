@@ -338,9 +338,7 @@ TARGETS = {
     "qemu": "qemu-aarch64",
     "machine": "AArch64",
     "elf_machine": "0xb7",
-    "pending_sources": [
-      "arch/aarch64/setjmp.S"
-    ]
+    "pending_sources": []
   },
   "aarch64-none": {
     "name": "aarch64-none",
