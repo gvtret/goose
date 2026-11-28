@@ -233,8 +233,10 @@ The profile's limits are deliberate:
   `src/libgs_c/include`: the profile compiles with `-nostdinc` and those
   headers, so source that includes system headers does not build, and
   objects built against the system C library cannot be linked.
-- Linux x86-64 only; other targets get their own system layers in later
-  stages.
+- Linux targets of the target table, selected with `--target`.
+  `x86_64-linux` is the default and the only target whose library this
+  tree builds today; another target builds as soon as its port has placed
+  `libgs_c` and `crt0.o` under `build/libgs_c/<target>`.
 
 ## 4. Checking a program
 

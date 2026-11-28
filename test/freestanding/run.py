@@ -9,6 +9,7 @@ pre-target flat layout as a fall-back for x86_64-linux).
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -221,17 +222,58 @@ def profile_case(goose):
 
     Run with --dry-run so that code generation and the native-part decision
     happen while no C compiler or linker runs: what fails is the profile's
-    rule, not a missing header or a native build.
+    rule, not a missing header or a native build. GOOSE_CC and the
+    GOOSE_LIBC_* overrides are taken out of the environment of every case:
+    what the profile answers must come from the target table and the build
+    tree, never from the shell a developer happens to sit in.
     """
     with tempfile.TemporaryDirectory(prefix="gs-profile-") as tmp:
         env = dict(os.environ)
         env["GOOSE_HOME"] = os.path.join(tmp, "home")
+        for var in ("GOOSE_CC", "GOOSE_LIBC_PATH", "GOOSE_LIBC_CRT0",
+                    "GOOSE_LIBC_INCLUDE"):
+            env.pop(var, None)
 
-        def goose_run(args):
-            proc = run_cmd([goose] + args, timeout=600, cwd=tmp, env=env,
+        # A deterministic aarch64-linux-gnu-gcc: the target's default_cc
+        # has to resolve on machines that never installed the real
+        # cross-compiler (the CI's freestanding job among them). The stub
+        # answers the three probes the driver makes - the banner it is
+        # classified by, the triple it is checked against, and the
+        # internal include directory the compile names - and nothing else:
+        # every case here runs --dry-run, so the stub is never asked to
+        # build. It lives in the temp tree; its PATH entry goes in only
+        # for the cases that ask for it, and the temp tree takes both away
+        # when the case is done.
+        stubdir = os.path.join(tmp, "stubbin")
+        os.makedirs(stubdir)
+        stub = os.path.join(stubdir, "aarch64-linux-gnu-gcc")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  --version) echo 'aarch64-linux-gnu-gcc (stub) 15.2.0';"
+                    " echo 'Copyright (C) 2025 Free Software Foundation, Inc.';;\n"
+                    "  -dumpmachine) echo 'aarch64-linux-gnu';;\n"
+                    "  -print-file-name=include) echo '/usr/include';;\n"
+                    "  *) echo 'stub: unsupported call' >&2; exit 1;;\n"
+                    "esac\n")
+        os.chmod(stub, 0o755)
+
+        def goose_run(args, at=None, exe=None):
+            e = dict(env)
+            if at:
+                e.update(at)
+            proc = run_cmd([exe or goose] + args, timeout=600, cwd=tmp, env=e,
                            capture_output=True, text=True,
                            what="goose %s" % args[0])
             return proc.returncode, proc.stdout + proc.stderr
+
+        def with_stub(extra=None):
+            """An env overlay: the stub's directory at the head of PATH."""
+            at = {"PATH": os.pathsep.join(
+                [stubdir, os.environ.get("PATH", "")])}
+            if extra:
+                at.update(extra)
+            return at
 
         def write(name, text):
             path = os.path.join(tmp, name)
@@ -261,7 +303,8 @@ def profile_case(goose):
                 "the freestanding profile is an option of goose build" in out, out)
 
         # --target: the profile table says which targets the driver builds
-        # for, which compiler each wants and where its artifacts live.
+        # for, which compiler each wants, which flags each compiles with
+        # and where its artifacts live.
         code, out = goose_run(["build", "--freestanding", "--target",
                                "x86_64-linux", "--dry-run", probe])
         require(code == 0, out)
@@ -269,6 +312,13 @@ def profile_case(goose):
                 "the dry-run link line does not name the target's directory:\n" + out)
         require("-x86_64-linux-fs" in out,
                 "the runtime cache key does not carry the target name:\n" + out)
+        # The x86-64 profile's program flags, and none of aarch64's.
+        require("-fcf-protection=none" in out and "-mno-outline-atomics" not in out,
+                "the x86_64-linux commands lack its program flags:\n" + out)
+        print("x86_64-linux dry-run commands:")
+        for line in out.splitlines():
+            if "libgs_c.a" in line:
+                print("  " + line)
 
         # A name the table does not carry: refused with the list of the
         # targets goose builds programs for.
@@ -277,24 +327,85 @@ def profile_case(goose):
         require(code == 1 and
                 "--target must be one of: x86_64-linux, aarch64-linux" in out, out)
 
-        # --target without the profile it selects: refused.
+        # --target without the profile it selects: refused. The rule runs
+        # off a scan before the parse loop, so even commands that answer
+        # early - `goose toolchain`, the loop's hidden modes - refuse too
+        # instead of ignoring the flag.
         code, out = goose_run(["build", "--target", "aarch64-linux", probe])
         require(code == 1 and "--target is only for --freestanding" in out, out)
+        code, out = goose_run(["toolchain", "--target", "aarch64-linux"])
+        require(code == 1 and "--target is only for --freestanding" in out, out)
 
-        # A compiler that says it builds for another machine: refused with
-        # its triple, before anything else about the target is consulted.
+        # A compiler that says it builds for another machine: refused in
+        # full text - "compiler <path> targets <triple>, not the aarch64
+        # of target aarch64-linux" - the triple taken from the same cc
+        # the case passes, before anything about the target's artifacts
+        # is consulted.
+        triple = run_cmd(["cc", "-dumpmachine"], timeout=60,
+                         capture_output=True, text=True).stdout.strip()
         code, out = goose_run(["build", "--freestanding", "--target",
                                "aarch64-linux", "--cc", "cc", "--dry-run", probe])
-        require(code == 1 and "compiler" in out and "targets" in out and
-                "aarch64" in out, out)
+        require(code == 1 and "aarch64" in out, out)
+        require(re.search(r"compiler \S+ targets " + re.escape(triple) +
+                          r", not the aarch64 of target aarch64-linux", out),
+                "the refusal does not carry the full text against cc's "
+                "own triple:\n" + out)
 
-        # Without --cc the target's default_cc (aarch64-linux-gnu-gcc) is
-        # chosen, so the driver does not complain about the compiler: the
-        # refusal names the target's missing artifacts (the aarch64 port
-        # lands in tasks 4..11).
+        # Without --cc the target's default_cc chooses the compiler, and
+        # that choice is proven, not assumed: the stub answers for
+        # aarch64-linux-gnu-gcc at the head of PATH on every machine, and
+        # the compiler is checked before the artifacts, so an unresolved
+        # or wrong default_cc would refuse with the compiler's own text
+        # rather than this one. The case runs from an isolated copy of
+        # the compiler (the pattern libc_discover_test.py sets up), so
+        # the refusal stays the missing artifacts whether or not the port
+        # tasks have since built the real archive into build/libgs_c.
+        iso = os.path.join(tmp, "iso", "run", "goosebin")
+        os.makedirs(iso, exist_ok=True)
+        iso_goose = os.path.join(iso, "goose")
+        shutil.copy2(goose, iso_goose)
         code, out = goose_run(["build", "--freestanding", "--target",
-                               "aarch64-linux", "--dry-run", probe])
-        require(code == 1 and "aarch64-linux" in out and "compiler" not in out, out)
+                               "aarch64-linux", "--dry-run", probe],
+                              at=with_stub(), exe=iso_goose)
+        require(code == 1 and
+                "no libgs_c.a and crt0.o for target aarch64-linux" in out and
+                "compiler" not in out, out)
+
+        # And what the aarch64 profile compiles with once its artifacts
+        # are there: synthetic ones under a GOOSE_LIBC_PATH root - an
+        # ELF crt0.o and an archive whose first member carry e_machine
+        # 0xb7 - plus the stub as the default compiler. The dry-run
+        # names the target's directory, its runtime cache key, and its
+        # own program flags; the x86-only -fcf-protection=none must not
+        # appear.
+        art = os.path.join(tmp, "artifacts")
+        per = os.path.join(art, "aarch64-linux")
+        os.makedirs(per)
+        head = bytearray(64)
+        head[0:4] = b"\x7fELF"
+        head[18] = 0xB7          # e_machine little-endian: 0xb7, 0x00
+        with open(os.path.join(per, "crt0.o"), "wb") as f:
+            f.write(head)
+        member = os.path.join(tmp, "member.o")
+        with open(member, "wb") as f:
+            f.write(head)
+        proc = run_cmd(["ar", "qc", os.path.join(per, "libgs_c.a"), member],
+                       timeout=60, capture_output=True, text=True)
+        require(proc.returncode == 0, "ar qc failed:\n" + proc.stdout + proc.stderr)
+        code, out = goose_run(["build", "--freestanding", "--target",
+                               "aarch64-linux", "--dry-run", probe],
+                              at=with_stub({"GOOSE_LIBC_PATH": art}))
+        require(code == 0, out)
+        require("/aarch64-linux/libgs_c.a" in out,
+                "the dry-run link line does not name the target's directory:\n" + out)
+        require("-aarch64-linux-fs" in out,
+                "the runtime cache key does not carry the target name:\n" + out)
+        require("-mno-outline-atomics" in out and "-fcf-protection=none" not in out,
+                "the aarch64-linux commands lack its program flags:\n" + out)
+        print("aarch64-linux dry-run commands:")
+        for line in out.splitlines():
+            if "libgs_c.a" in line:
+                print("  " + line)
 
         # The bare-metal entry is the library's own target, not a target
         # goose builds programs for.

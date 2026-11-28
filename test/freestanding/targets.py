@@ -44,6 +44,31 @@ TARGETS = {
       "-Wl,--build-id=none",
       "-Wl,--gc-sections"
     ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-fcf-protection=none",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off"
+    ],
+    "program_link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
     "crt0": "crt0.o",
     "crt0_src": "arch/x86_64/crt0.S",
     "lib_sources": [
@@ -176,6 +201,31 @@ TARGETS = {
       "-Wextra"
     ],
     "link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-mno-outline-atomics",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off"
+    ],
+    "program_link_flags": [
       "-nostdlib",
       "-nostartfiles",
       "-static",
@@ -320,6 +370,31 @@ TARGETS = {
       "-Wextra"
     ],
     "link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-mno-outline-atomics",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off"
+    ],
+    "program_link_flags": [
       "-nostdlib",
       "-nostartfiles",
       "-static",

@@ -2,8 +2,8 @@
 // target profiles. Do not edit; change the JSON and run the generator.
 // Include it in exactly one translation unit (src/main.cpp), as
 // jit_symbols.inc is included in one: the definitions below are not
-// inline. The cflags, link_flags and pending_sources arrays end
-// with NULL.
+// inline. The cflags, link_flags, program_cflags,
+// program_link_flags and pending_sources arrays end with NULL.
 
 #pragma once
 
@@ -25,6 +25,12 @@ struct TargetSpec {
     const char* default_cc;
     const char* const* cflags;
     const char* const* link_flags;
+    // The flags the driver compiles and links a goose program
+    // with under --freestanding: the shared set plus this
+    // target's own additions, as opposed to cflags/link_flags,
+    // which build the library itself.
+    const char* const* program_cflags;
+    const char* const* program_link_flags;
     const char* crt0;
     const char* crt0_src;
     // The library's sources as one ';'-joined list of paths relative
@@ -74,6 +80,35 @@ static const char* const gs_x86_64_linux_link_flags[] = {
     NULL,
 };
 
+static const char* const gs_x86_64_linux_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-fcf-protection=none",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    NULL,
+};
+
+static const char* const gs_x86_64_linux_program_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
 static const char* const gs_x86_64_linux_pending_sources[] = {
     NULL,
 };
@@ -100,6 +135,35 @@ static const char* const gs_aarch64_linux_cflags[] = {
 };
 
 static const char* const gs_aarch64_linux_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_aarch64_linux_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-mno-outline-atomics",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    NULL,
+};
+
+static const char* const gs_aarch64_linux_program_link_flags[] = {
     "-nostdlib",
     "-nostartfiles",
     "-static",
@@ -150,6 +214,35 @@ static const char* const gs_aarch64_none_link_flags[] = {
     NULL,
 };
 
+static const char* const gs_aarch64_none_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-mno-outline-atomics",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    NULL,
+};
+
+static const char* const gs_aarch64_none_program_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
 static const char* const gs_aarch64_none_pending_sources[] = {
     "core/errno_bare.c",
     NULL,
@@ -159,6 +252,7 @@ const TargetSpec kTargets[] = {
     {
         "x86_64-linux", "x86_64", "linux", "cc",
         gs_x86_64_linux_cflags, gs_x86_64_linux_link_flags,
+        gs_x86_64_linux_program_cflags, gs_x86_64_linux_program_link_flags,
         "crt0.o", "arch/x86_64/crt0.S",
         "arch/x86_64/setjmp.S;arch/x86_64/sigreturn.S;arch/x86_64/start.c;arch/x86_64/syscall.S;arch/x86_64/thread_start.S;core/builtins.c;core/errno.c;core/malloc.c;core/qsort.c;core/strings.c;math/core.c;math/musl/__cos.c;math/musl/__cosdf.c;math/musl/__expo2.c;math/musl/__expo2f.c;math/musl/__math_divzero.c;math/musl/__math_divzerof.c;math/musl/__math_invalid.c;math/musl/__math_invalidf.c;math/musl/__math_oflow.c;math/musl/__math_oflowf.c;math/musl/__math_uflow.c;math/musl/__math_uflowf.c;math/musl/__math_xflow.c;math/musl/__math_xflowf.c;math/musl/__rem_pio2.c;math/musl/__rem_pio2_large.c;math/musl/__rem_pio2f.c;math/musl/__sin.c;math/musl/__sindf.c;math/musl/__tan.c;math/musl/__tandf.c;math/musl/acos.c;math/musl/acosf.c;math/musl/asin.c;math/musl/asinf.c;math/musl/atan.c;math/musl/atan2.c;math/musl/atan2f.c;math/musl/atanf.c;math/musl/cbrt.c;math/musl/cbrtf.c;math/musl/cos.c;math/musl/cosf.c;math/musl/cosh.c;math/musl/coshf.c;math/musl/exp.c;math/musl/exp2.c;math/musl/exp2f.c;math/musl/exp2f_data.c;math/musl/exp_data.c;math/musl/expf.c;math/musl/expm1.c;math/musl/expm1f.c;math/musl/hypot.c;math/musl/hypotf.c;math/musl/log.c;math/musl/log10.c;math/musl/log10f.c;math/musl/log1p.c;math/musl/log1pf.c;math/musl/log2.c;math/musl/log2_data.c;math/musl/log2f.c;math/musl/log2f_data.c;math/musl/log_data.c;math/musl/logf.c;math/musl/logf_data.c;math/musl/pow.c;math/musl/pow_data.c;math/musl/powf.c;math/musl/powf_data.c;math/musl/scalbn.c;math/musl/scalbnf.c;math/musl/sin.c;math/musl/sinf.c;math/musl/sinh.c;math/musl/sinhf.c;math/musl/tan.c;math/musl/tanf.c;math/musl/tanh.c;math/musl/tanhf.c;os/linux/dir.c;os/linux/dlfcn.c;os/linux/env.c;os/linux/file.c;os/linux/process.c;os/linux/signal.c;os/linux/time.c;os/linux/mman.c;stdio/file.c;stdio/printf.c;os/linux/syscalls.c;thread/deferred.c;thread/pthread.c;thread/stackattr.c;thread/sync.c;thread/tls.c",
         "", "Advanced Micro Devices X86-64", 0x3e,
@@ -167,6 +261,7 @@ const TargetSpec kTargets[] = {
     {
         "aarch64-linux", "aarch64", "linux", "aarch64-linux-gnu-gcc",
         gs_aarch64_linux_cflags, gs_aarch64_linux_link_flags,
+        gs_aarch64_linux_program_cflags, gs_aarch64_linux_program_link_flags,
         "crt0.o", "arch/aarch64/crt0.S",
         "arch/aarch64/setjmp.S;arch/aarch64/syscall.S;arch/aarch64/thread_start.S;core/start.c;core/builtins.c;core/errno.c;core/malloc.c;core/qsort.c;core/strings.c;math/core.c;math/musl/__cos.c;math/musl/__cosdf.c;math/musl/__expo2.c;math/musl/__expo2f.c;math/musl/__math_divzero.c;math/musl/__math_divzerof.c;math/musl/__math_invalid.c;math/musl/__math_invalidf.c;math/musl/__math_oflow.c;math/musl/__math_oflowf.c;math/musl/__math_uflow.c;math/musl/__math_uflowf.c;math/musl/__math_xflow.c;math/musl/__math_xflowf.c;math/musl/__rem_pio2.c;math/musl/__rem_pio2_large.c;math/musl/__rem_pio2f.c;math/musl/__sin.c;math/musl/__sindf.c;math/musl/__tan.c;math/musl/__tandf.c;math/musl/acos.c;math/musl/acosf.c;math/musl/asin.c;math/musl/asinf.c;math/musl/atan.c;math/musl/atan2.c;math/musl/atan2f.c;math/musl/atanf.c;math/musl/cbrt.c;math/musl/cbrtf.c;math/musl/cos.c;math/musl/cosf.c;math/musl/cosh.c;math/musl/coshf.c;math/musl/exp.c;math/musl/exp2.c;math/musl/exp2f.c;math/musl/exp2f_data.c;math/musl/exp_data.c;math/musl/expf.c;math/musl/expm1.c;math/musl/expm1f.c;math/musl/hypot.c;math/musl/hypotf.c;math/musl/log.c;math/musl/log10.c;math/musl/log10f.c;math/musl/log1p.c;math/musl/log1pf.c;math/musl/log2.c;math/musl/log2_data.c;math/musl/log2f.c;math/musl/log2f_data.c;math/musl/log_data.c;math/musl/logf.c;math/musl/logf_data.c;math/musl/pow.c;math/musl/pow_data.c;math/musl/powf.c;math/musl/powf_data.c;math/musl/scalbn.c;math/musl/scalbnf.c;math/musl/sin.c;math/musl/sinf.c;math/musl/sinh.c;math/musl/sinhf.c;math/musl/tan.c;math/musl/tanf.c;math/musl/tanh.c;math/musl/tanhf.c;os/linux/dir.c;os/linux/dlfcn.c;os/linux/env.c;os/linux/file.c;os/linux/process.c;os/linux/signal.c;os/linux/time.c;os/linux/mman.c;stdio/file.c;stdio/printf.c;os/linux/syscalls.c;thread/deferred.c;thread/pthread.c;thread/stackattr.c;thread/sync.c;thread/tls.c",
         "qemu-aarch64", "AArch64", 0xb7,
@@ -175,6 +270,7 @@ const TargetSpec kTargets[] = {
     {
         "aarch64-none", "aarch64", "none", "aarch64-linux-gnu-gcc",
         gs_aarch64_none_cflags, gs_aarch64_none_link_flags,
+        gs_aarch64_none_program_cflags, gs_aarch64_none_program_link_flags,
         "-Wl,-T,link.ld", "arch/aarch64-none/crt0.S",
         "core/strings.c;core/builtins.c;core/qsort.c;math/core.c;core/errno_bare.c",
         "", "AArch64", 0xb7,

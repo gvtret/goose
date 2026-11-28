@@ -54,7 +54,13 @@ SCHEMA_VERSION = 1
 FLAT_FALLBACK_TARGET = "x86_64-linux"
 
 # The per-target fields every representation carries, in this order.
+# program_cflags/program_link_flags are what the driver compiles and
+# links a goose program with: the shared freestanding set plus the
+# target's own additions (-fcf-protection=none on x86-64,
+# -mno-outline-atomics on aarch64), while cflags/link_flags are the
+# library's own build flags.
 FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
+          "program_cflags", "program_link_flags",
           "crt0", "crt0_src", "lib_sources", "qemu", "machine",
           "elf_machine", "pending_sources"]
 
@@ -132,7 +138,8 @@ def load_spec():
         if target["arch"] not in HOST_ARCH_PATTERNS:
             raise RuntimeError("target %r has arch %r, which maps to no "
                                "host processor pattern" % (name, target["arch"]))
-        for field in ("cflags", "link_flags"):
+        for field in ("cflags", "link_flags", "program_cflags",
+                      "program_link_flags"):
             value = target[field]
             # A joined string of flags iterates as single characters and
             # would pass an element-only check; it is a schema error.
@@ -185,8 +192,8 @@ def render_h(spec):
     out.append("// target profiles. Do not edit; change the JSON and run the generator.")
     out.append("// Include it in exactly one translation unit (src/main.cpp), as")
     out.append("// jit_symbols.inc is included in one: the definitions below are not")
-    out.append("// inline. The cflags, link_flags and pending_sources arrays end")
-    out.append("// with NULL.")
+    out.append("// inline. The cflags, link_flags, program_cflags,")
+    out.append("// program_link_flags and pending_sources arrays end with NULL.")
     out.append("")
     out.append("#pragma once")
     out.append("")
@@ -208,6 +215,12 @@ def render_h(spec):
     out.append("    const char* default_cc;")
     out.append("    const char* const* cflags;")
     out.append("    const char* const* link_flags;")
+    out.append("    // The flags the driver compiles and links a goose program")
+    out.append("    // with under --freestanding: the shared set plus this")
+    out.append("    // target's own additions, as opposed to cflags/link_flags,")
+    out.append("    // which build the library itself.")
+    out.append("    const char* const* program_cflags;")
+    out.append("    const char* const* program_link_flags;")
     out.append("    const char* crt0;")
     out.append("    const char* crt0_src;")
     out.append("    // The library's sources as one ';'-joined list of paths relative")
@@ -227,7 +240,8 @@ def render_h(spec):
     out.append("")
     for target in spec["targets"]:
         stem = c_identifier(target["name"])
-        for field in ("cflags", "link_flags", "pending_sources"):
+        for field in ("cflags", "link_flags", "program_cflags",
+                      "program_link_flags", "pending_sources"):
             out.append("static const char* const gs_%s_%s[] = {" % (stem, field))
             for item in target[field]:
                 out.append("    " + c_string(item) + ",")
@@ -242,6 +256,8 @@ def render_h(spec):
             c_string(target["name"]), c_string(target["arch"]),
             c_string(target["os"]), c_string(target["default_cc"])))
         out.append("        gs_%s_cflags, gs_%s_link_flags," % (stem, stem))
+        out.append("        gs_%s_program_cflags, gs_%s_program_link_flags,"
+                   % (stem, stem))
         out.append("        %s, %s," % (c_string(target["crt0"]),
                                         c_string(target["crt0_src"])))
         out.append("        %s," % c_string(";".join(target["lib_sources"])))
@@ -282,6 +298,10 @@ def render_cmake(spec):
                    % (stem, c_string(";".join(target["cflags"]))))
         out.append("set(GS_TARGET_%s_LINK %s)"
                    % (stem, c_string(";".join(target["link_flags"]))))
+        out.append("set(GS_TARGET_%s_PROGRAM_CFLAGS %s)"
+                   % (stem, c_string(";".join(target["program_cflags"]))))
+        out.append("set(GS_TARGET_%s_PROGRAM_LINK %s)"
+                   % (stem, c_string(";".join(target["program_link_flags"]))))
         out.append("set(GS_TARGET_%s_CRT0 %s)" % (stem, c_string(target["crt0"])))
         out.append("set(GS_TARGET_%s_CRT0_SRC %s)"
                    % (stem, c_string(target["crt0_src"])))

@@ -101,17 +101,25 @@ struct Builder {
     const BuildOptions &opts;
     FILE *msgs;
 
+    // The target of the freestanding build: --target as carried by opts.
+    // The driver always resolves one before building (main.cpp's gate),
+    // so the fallback is the table's flat target - the profile of the
+    // program flags every caller used before --target existed.
+    const TargetSpec *FsTarget() const {
+        return opts.target ? opts.target : FindTargetSpec(GS_FLAT_TARGET);
+    }
+
     // The compile flags of both styles: optimization, or debug information
     // and none of it. Defines go into the C itself (main.cpp), never here.
-    // The freestanding profile's flags are those a program linked with
-    // libgs_c and no CRT, libc or libgcc must be compiled with.
+    // The freestanding flags are the target's program set
+    // (src/targets.json: program_cflags) - what a program linked with
+    // libgs_c and no CRT, libc or libgcc must be compiled with, the
+    // per-arch additions (-fcf-protection=none on x86-64,
+    // -mno-outline-atomics on aarch64) included.
     vector<string> CFlags() const {
         if (opts.freestanding) {
-            vector<string> f = { "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
-                                 "-U_FORTIFY_SOURCE", "-fno-pic", "-fno-pie",
-                                 "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
-                                 "-fcf-protection=none", "-fno-ident", "-ftls-model=local-exec",
-                                 "-ffunction-sections", "-fdata-sections", "-ffp-contract=off" };
+            vector<string> f;
+            for (auto p = FsTarget()->program_cflags; *p; ++p) f.push_back(*p);
             f.push_back(opts.debug ? "-O0" : "-O2");
             if (opts.debug) f.push_back("-g");
             return f;
@@ -262,12 +270,12 @@ struct Builder {
             // No CRT, libc or libgcc: crt0.o starts the program at _start,
             // libgs_c.a serves it, and --gc-sections drops what it never
             // reaches. `-static -no-pie` make a fixed-address executable
-            // with no interpreter and no NEEDED entry.
+            // with no interpreter and no NEEDED entry; the set is the
+            // target's program_link_flags (src/targets.json).
             string crt0, archive;
             if (!FreestandingIncludes(argv, &crt0, &archive)) return false;
-            for (auto &f : { "-nostdlib", "-nostartfiles", "-static", "-no-pie",
-                             "-Wl,-e,_start", "-Wl,--build-id=none", "-Wl,--gc-sections" })
-                argv.push_back(f);
+            for (auto p = FsTarget()->program_link_flags; *p; ++p)
+                argv.push_back(*p);
             argv.push_back(src);
             for (auto &o : objects) argv.push_back(o);
             argv.push_back(crt0);

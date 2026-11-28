@@ -1101,8 +1101,9 @@ R"(  --cc name|path        The C compiler: msvc, clang-cl, clang, gcc, cc, any
                         the export fns and goose_init/goose_exit.
   --freestanding        Build a static non-PIE executable against libgs_c,
                         with no libc, CRT or libgcc, for a Linux target of
-                        the target table (by default, this host's). Requires
-                        gcc or clang. It rules out --shared, --standalone,
+                        the target table: this host's, or x86_64-linux on
+                        hosts the table knows no target for. Requires gcc
+                        or clang. It rules out --shared, --standalone,
                         --jit, native package parts and dynamic externs.
   --target name         The freestanding target to build for; its profile
                         names the default compiler when --cc and GOOSE_CC
@@ -1721,11 +1722,43 @@ int Main(int argc, char **argv) {
     auto forcejit = false, standalone = false, shared = false, freestanding = false;
     auto json = false, refresh = false, debug = false, verbose = false, dryrun = false;
     auto jsondiag = false;
-    string ccrequest, targetname;
+    string ccrequest;
     // The inlining at its highest. The C compiler optimizes whatever the
     // level, unless --debug (Builder::CFlags).
     auto optlevel = 2;
     vector<string> cdefines, progargs, includenames, files;
+    // The parse loop answers some options inside itself (--emit-runtime,
+    // --gen-runtime-header, a package's --<name>-link), and `goose
+    // toolchain` dispatches right after it: all of them would ignore a
+    // --target standing anywhere on the command line. So its rules are
+    // checked from a scan of the options before anything is answered;
+    // arguments past `--` belong to the program, not here. The loop below
+    // still parses the flag itself, to consume it as every other option.
+    string pretarget;
+    auto pre_freestanding = false;
+    for (int j = firstarg; j < argc && std::strcmp(argv[j], "--") != 0; j++) {
+        if (std::strcmp(argv[j], "--target") == 0 && j + 1 < argc) pretarget = argv[j + 1];
+        else if (std::strcmp(argv[j], "--freestanding") == 0) pre_freestanding = true;
+    }
+    const TargetSpec *fstarget = nullptr;
+    if (!pretarget.empty()) {
+        fstarget = FindTargetSpec(pretarget.c_str());
+        if (!fstarget) {
+            fprintf(stderr, "--target must be one of: %s\n", TargetList().c_str());
+            return 1;
+        }
+        if (!pre_freestanding) {
+            fprintf(stderr, "--target is only for --freestanding\n");
+            return 1;
+        }
+        // The bare-metal entry is the library's own target: a goose
+        // program links a syscall ABI, which a bare target does not have.
+        if (std::strcmp(fstarget->os, "linux") != 0) {
+            fprintf(stderr, "target %s is bare metal: goose builds freestanding programs "
+                            "for the linux targets of the table only\n", pretarget.c_str());
+            return 1;
+        }
+    }
     for (int i = firstarg; i < argc; i++) {
         string arg = argv[i];
         // Everything past `--` belongs to the program being run, not here.
@@ -1772,7 +1805,9 @@ int Main(int argc, char **argv) {
         else if (arg == "--standalone") standalone = true;
         else if (arg == "--shared") shared = true;
         else if (arg == "--freestanding") freestanding = true;
-        else if (arg == "--target" && i + 1 < argc) targetname = argv[++i];
+        // The value and its rules were checked from the pre-scan above;
+        // here the flag only consumes its argument like every other one.
+        else if (arg == "--target" && i + 1 < argc) ++i;
         else if (arg == "--multi-test") multitest = true;
         else if (arg == "--gen-runtime-header") {
             try {
@@ -1882,29 +1917,12 @@ int Main(int argc, char **argv) {
         if (!havetc) fprintf(stderr, "%s\n", tcwhy.c_str());
         return havetc;
     };
-    // The target the freestanding build is for. --target names it; without
-    // the flag it is this host's entry of src/targets.json, falling back to
-    // the table's flat target on hosts the table names nothing for - where
+    // The target the freestanding build is for: fstarget, validated (and
+    // refused on any error) from the pre-scan above. Without --target it
+    // is this host's entry of src/targets.json, falling back to the
+    // table's flat target on hosts the table names nothing for - where
     // GOOSE_LIBC_PATH is what says whether that target's artifacts are
-    // here at all. A name the table does not carry is refused with the
-    // list of the targets goose builds programs for.
-    const TargetSpec *fstarget = nullptr;
-    if (!targetname.empty()) {
-        fstarget = FindTargetSpec(targetname.c_str());
-        if (!fstarget) {
-            fprintf(stderr, "--target must be one of: %s\n", TargetList().c_str());
-            return 1;
-        }
-        if (!freestanding) {
-            fprintf(stderr, "--target is only for --freestanding\n");
-            return 1;
-        }
-        if (std::strcmp(fstarget->os, "linux") != 0) {
-            fprintf(stderr, "target %s is bare metal: goose builds freestanding programs "
-                            "for the linux targets of the table only\n", targetname.c_str());
-            return 1;
-        }
-    }
+    // here at all.
     if (freestanding) {
         // The profile compiles with the host's headers replaced and links
         // libgs_c's own crt0: the target it builds is a profile of
