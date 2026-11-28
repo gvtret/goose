@@ -478,8 +478,8 @@ Commit: `libc: signals, setjmp and math for aarch64`
 ### Task 10: Runtime линкуется без libgcc, goose-приложения на aarch64
 
 **Files:**
-- Modify: `src/runtime/runtime.h` (`gs_div128_u64` на 739-753: ветка `__aarch64__` на `udiv`/`msub` вместо `unsigned __int128`; там же `GS_MUL_ADD_BASE` на 369-385 - ожидание fused фиксируется документально)
-- Modify: `src/build.h` (per-target флаги из профиля, в том числе `-mno-outline-atomics`), `test/freestanding/run.py` (стоп-лист `__aarch64_*`, `__multi3`)
+- Modify: `src/runtime/runtime.h` (`gs_div128_u64` на 739-753: ветка `__aarch64__` без `unsigned __int128` - shift-subtract, потому что `udiv` только 64/64 и законен лишь при `hi == 0`; там же `GS_MUL_ADD_BASE` на 369-385 - ожидание fused фиксируется документально)
+- Modify: `src/build.h` (per-target флаги из профиля, в том числе `-mno-outline-atomics`), `test/freestanding/run.py` (стоп-лист: префикс `__aarch64_*`; `__multi3` перенесён в задачу 11 - измерено, что его нет ни на `-O0`, ни на `-O2`, а единственное 128-битное умножение понижается в `mul`/`umulh`)
 - Modify: `test/freestanding/check.py` (`compile_runtime_check` для цели), `docs/command_line.md` (пределы: aarch64 `mul_add` слитный)
 
 **Interfaces:**
@@ -519,11 +519,27 @@ Commit: `runtime: link the aarch64 runtime without libgcc helpers`
 - Rename: `math_ulp_baseline.txt` -> `math_ulp_baseline.x86_64-linux.txt`, `math_case_counts.txt` ->
   `math_case_counts.x86_64-linux.txt` (`git mv`); потребители: `check.py:501`,
   `mathcheck.py:336,464`, `mathcheck_selftest.py:208,227` - все переводятся на цель
+- Modify: `test/freestanding/run.py` (стоп-лист получает `__multi3`: префикс
+  `__aarch64_` уже стоит с задачи 10)
+- Modify: `test/freestanding/rt_divu.c` (эталон без `unsigned __int128`: старшая
+  половина из 32-битных половин либо явный пропуск с сообщением, когда компилятор
+  не умеет 128-битное умножение)
+- Modify: `src/libgs_c/os/linux/signal.c`, `src/libgs_c/math/core.c`: `#else`
+  заменить на `#elif defined(__aarch64__)` + `#error`, чтобы новая цель не
+  наследовала чужое правило молча (сейчас `signal.c:43`, `math/core.c:127,137`)
+- Modify: `src/libgs_c/os/linux/signal.c`: в read-back снимать `SA_RESTORER`
+  из `old->sa_flags` только под x86, иначе публичная структура показывает
+  указатель ресторера без флага
+- Modify: `test/freestanding/t_signal.c` (или новая фикстура): asm-раундтрип
+  маркеров `x20-x23` и `d8-d15` через `_setjmp`/`_longjmp` - сохранность
+  регистров обязана быть в дереве, а не только во внешней пробе ревьюера
 - Modify: `.github/workflows/ci.yml` (снять `continue-on-error` с полного шага,
   добавить шаг `check.py --target aarch64-none` из задачи 12, если он ещё не стоит)
 - Проверить: этапный список `cmake/libgs_c_cross.cmake` равен
   `GS_TARGET_AARCH64_LINUX_LIB_SOURCES` (все файлы цели собраны, `pending_sources`
-  пуст), иначе незакрытый исходник молча остаётся вне архива
+  пуст), иначе незакрытый исходник молча остаётся вне архива; задача 10 уже
+  довела его до полного набора, здесь это только проверка. `dlfcn.c` в наборе есть,
+  но отдельной aarch64-фикстуры у него нет - либо добавить, либо записать почему нет
 
 - [ ] **Step 1: Прогон всех фикстур**
 
@@ -601,6 +617,23 @@ Commit: `libc: add the aarch64 bare-metal skeleton`
 - Modify: `docs/design/freestanding_libgs_c.md` (таблица этапов: S4 aarch64 реализован, bare собирается), `docs/design/freestanding_libgs_c_s4_aarch64.md` (статус)
 - Modify: `scripts/package_release.py` (упаковка aarch64-каталога при наличии; host-пакет не меняется по содержимому x86)
 - Modify: `test/freestanding/run.py` (`--docs` проверяет не только `--freestanding`/`libgs_c` в `docs/command_line.md`, но и строки `--target`, `qemu-aarch64`: сейчас `run.py:288` ищет только `--freestanding`)
+
+Известные долги документации (найдены ревью задач 8-10, правятся здесь):
+
+- `docs/command_line.md:217-219`: «on x86-64 built for AVX2 or past it» шире, чем
+  макрос: `GS_MUL_ADD_BASE` смотрит на `__FMA__`, а `-mavx2` его не определяет
+  (`-march=x86-64-v3` и `-mfma` определяют); в профиле x86 `__FMA__` не задан,
+  так что x86-исключение недостижимо - переписать через `__FMA__` или убрать.
+- `docs/command_line.md:231-233`: «non-FMA branches, without `-mfma`» неверно для
+  aarch64: `aarch64-linux-gnu-gcc` определяет `__FP_FAST_FMA 1`, и musl берёт
+  fused-ветки (`log2.c`, `pow.c`, `log.c`) - оговорить по цели.
+- `src/libgs_c/core/errno.c:4-5`: комментарий «below the thread pointer» верен
+  только для x86 варианта 2; на aarch64 образ выше TP.
+- Предел TLS: при `p_align > PAGE_SIZE` условие `TP % R == 0` невыполнимо;
+  закоммиченная фикстура покрывает только `p_align = 32` - записать как
+  ограничение (или реализовать отказ `_exit(127)` отдельной задачей).
+- Устаревшие пути: `docs/implementation.md:7884`, `docs/testing.md:122`,
+  `docs/command_line.md:198`.
 
 - [ ] **Step 1: Финальный прогон**
 
