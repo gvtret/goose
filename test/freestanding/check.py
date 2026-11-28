@@ -15,7 +15,11 @@ run.py drives them with build/goose, and the math gate also depends on
 the target's libgs_c.a and crt0.o (test/freestanding/targets.py:
 libc_dir). A tool the gates run by name - readelf, strace, ar, the
 target's qemu, the disassembler - has to be installed: check.py fails
-up front otherwise, it never skips past a missing one.
+up front otherwise, it never skips past a missing one. That list also
+holds two compilers: the target's own (its table default_cc, or $CC
+for the default target) and the aarch64 cross gcc the ABI probe
+compiles with - the probe runs on every target, so an x86-only
+machine hits this early requirement by design, not by accident.
 """
 
 import argparse
@@ -473,8 +477,12 @@ def check_strace(path, tmp, spec):
     prefix = []
     if spec["qemu"]:
         prefix = [chroot_qemu(spec)]
-    proc = run(["strace", "-f", "-e", "trace=openat,execve"] + prefix
-               + [path], cwd=tmp, timeout=60)
+    # -s 4096: strace cuts every non-filename string at 32 bytes by
+    # default, and the cross run names the program in qemu's argv - a
+    # gate path like /tmp/gs-check-XXXXXXXX/t_app_threads is longer.
+    proc = run(["strace", "-f", "-s", "4096", "-e",
+                "trace=openat,execve"] + prefix + [path],
+               cwd=tmp, timeout=60)
     # strace -f prints a pid prefix only once it follows more than one
     # thread: "1234  ...", "[pid 1234] ...", or nothing for the traced root.
     # Our opens are openat(AT_FDCWD, "/lib/..."), which the old pattern

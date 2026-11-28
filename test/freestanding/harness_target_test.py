@@ -20,6 +20,10 @@ Three cases, from the task 6 brief:
     -mno-outline-atomics, aarch64-linux the other way round, and
     run.py's build() really calls the helper instead of keeping a
     hardcoded list.
+
+(d) check_strace reads the guest path out of qemu's argv, so the
+    traced command must raise strace's default 32-byte string cut:
+    a real cross-target run with a path longer than 32 bytes passes.
 """
 
 import inspect
@@ -153,14 +157,44 @@ def case_flags_for():
     print("PASS harness: flags_for returns each target's own program flags")
 
 
+def case_strace_argv_full():
+    """(d) check_strace must not lose the guest path to strace's cut.
+
+    strace prints the execve filename whole but truncates every other
+    string to 32 bytes without -s. A native run matches on the
+    filename; a cross run names the program inside qemu's argv, so the
+    full guest path only appears when the traced command raises the
+    limit. The binary is built by run.py itself against the tree's
+    aarch64 artifacts, exactly as the gate builds it, and it stays a
+    stub that traps - check_strace only parses the trace."""
+    spec = targets.TARGETS["aarch64-linux"]
+    with tempfile.TemporaryDirectory(prefix="gs-strace-cut-") as tmp:
+        exe = os.path.join(tmp, "t_hello")
+        require(len(exe) > 32,
+                "the case needs a guest path past strace's 32-byte "
+                "default cut, got: " + exe)
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "run.py"),
+                               "--fixture", "t_hello", "--target",
+                               spec["name"], "--exe", exe],
+                              cwd=HERE, capture_output=True, text=True,
+                              timeout=600)
+        require(os.path.isfile(exe),
+                "run.py --fixture t_hello --target " + spec["name"]
+                + " left no binary to trace:\n" + proc.stdout + proc.stderr)
+        acceptance.check_strace(exe, tmp, spec)
+    print("PASS harness: check_strace matches the full guest path "
+          "inside qemu's argv")
+
+
 def main():
     try:
         with tempfile.TemporaryDirectory(prefix="gs-harness-") as tmp:
             case_elf_machine(tmp)
         case_flags_for()
         case_qemu_required()
+        case_strace_argv_full()
         print("PASS harness target awareness: e_machine, flags_for, "
-              "fail-not-skip")
+              "fail-not-skip, strace argv")
         return 0
     except RuntimeError as e:
         return fail(str(e))
