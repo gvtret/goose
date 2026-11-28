@@ -399,7 +399,17 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
   через `fflush`, а `fflush` берёт этот lock)
 - Create: `src/libgs_c/arch/aarch64/thread_start.S`
 - Modify: `cmake/libgs_c_cross.cmake` (список aarch64 растёт)
-- Modify: `src/targets.json` (убрать `arch/aarch64/thread_start.S` из `pending_sources`)
+- Modify: `src/targets.json` (убрать `arch/aarch64/thread_start.S` из `pending_sources`,
+  добавить `thread/tls.c` в `GS_AARCH64_STAGE_SOURCES` в `cmake/libgs_c_cross.cmake`)
+- Modify: `test/freestanding/entry_abi_test.py` - ОБЯЗАТЕЛЬНО: задача 7 оставила в пробе
+  шимы `__gs_tls_init` и `fflush`. Проверено линковкой: явно переданный shim побеждает
+  определение из архива БЕЗ ошибки дубликата (член архива просто не вытягивается),
+  поэтому после этой задачи проба молча осталась бы зелёной, проверяя подделку вместо
+  настоящего `__gs_tls_init`. Удалить оба шима и заменить контракт `tpidr_el0 is 0 at
+  entry` на TP, который ставит реальный `__gs_tls_init`. Попутно: комментарий в тесте
+  (`:13-16`, `:262-264`) и в `task-7-report.md` обещает "duplicate-symbol link error" -
+  исправить на факт затенения; и делегировать проверку ELF целиком `run.py:elf_check`
+  вместо локальной копии, потерявшей ассерты об отсутствии `INTERP`/`NEEDED`.
 
 **Interfaces:**
 - Consumes: `PT_TLS` из `__ehdr_start`, `__gs_syscall6(SYS_clone, ...)`.
