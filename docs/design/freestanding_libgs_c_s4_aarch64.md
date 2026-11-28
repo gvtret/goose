@@ -184,12 +184,12 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 На aarch64:
 
 - `open` -> `openat(AT_FDCWD, path, flags, mode)`;
-- `stat`/`lstat` -> `fstatat(AT_FDCWD, path, buf, 0|AT_SYMLINK_NOFOLLOW)`;
-  `fstat` -> `fstatat(fd, "", buf, AT_EMPTY_PATH)`;
+- `stat`/`lstat` -> `newfstatat(AT_FDCWD, path, buf, 0|AT_SYMLINK_NOFOLLOW)`;
+  `fstat` -> `newfstatat(fd, "", buf, AT_EMPTY_PATH)`;
 - `mkdir` -> `mkdirat`, `unlink` -> `unlinkat`, `symlink` ->
   `symlinkat`, `readlink` -> `readlinkat`, `rename` -> `renameat`,
-  `access` -> `faccessat`; `stat`/`lstat`/`fstat` идут через `fstatat`
-  (номер 79, это то же, что x86 `newfstatat`);
+  `access` -> `faccessat`; `stat`/`lstat`/`fstat` идут через `newfstatat`
+  (номер 79, на x86-64 это тот же вызов `SYS_newfstatat`);
 - `fchmod` -> `fchmodat2(fd, "", mode, AT_EMPTY_PATH)` (номер 452):
   `fchmodat` работает только с путём, проба `fchmodat(fd, "", ...)`
   даёт `ENOENT`. Требует ядро >= 6.7; локально проверено на 6.18.58
@@ -197,8 +197,8 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   прозондировать 452 и падать с внятным сообщением, а не тихонько
   исключать проверку;
 - `arch_prctl` отсутствует: TP ставится `msr tpidr_el0` (см. 4.4);
-- `pause` отсутствует: реализуется через `rt_sigsuspend` с текущей маской
-  (блокируется до сигнала, контракт `-1/EINTR` сохраняется);
+- `pause` отсутствует: реализуется через `rt_sigsuspend` (номер 133) с
+  текущей маской (блокируется до сигнала, контракт `-1/EINTR` сохраняется);
 - `clone` - номер 220, порядок аргументов aarch64
   `(flags, stack, parent_tidptr, tls, child_tidptr)`;
 - `futex` - 98, `exit`/`exit_group` - 93/94, `rt_sigreturn` - 139 (при
@@ -244,6 +244,9 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   (либо tls-аргумент `clone`); worker: clone с TLS-указателем (x86 -
   5-й аргумент `%r8`, aarch64 - 4-й `x3`), стартовый asm читает
   TLS-указатель из сохранённого слота.
+  Пустое начало: при входе в `_start` под qemu-aarch64 10.1 и `tpidr_el0`,
+  и `tpidrro_el0` равны 0 (проба 2026-11-28), так что библиотека обязана
+  установить TP сама; запись в `tpidr_el0` из EL0 под qemu разрешена.
 - `thread_start.S` aarch64: SP уже выставлен ядром, TLS уже в
   `tpidr_el0` (аргумент `clone`), дальше - вызов обёртки `pthread_exit`
   и финальный `exit`; выравнивание 16 байт.
@@ -251,8 +254,9 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 ### 4.5 Сигналы, setjmp, atomics, математика, ABI-структуры
 
 - `include/signal.h`: `SA_RESTORER` и `sigreturn.S` - только x86-64;
-  `sigaltstack`/`raise`/`kill`/`sigprocmask` общие (номера и семантика
-  проверены под qemu).
+  `sigaltstack`/`raise`/`kill`/`sigprocmask` общие по семантике, номера
+  различаются (x86-64: `rt_sigprocmask` 14, `sigaltstack` 131;
+  aarch64: 135, 132) и берутся из таблицы цели; проверено под qemu.
 - Внутренняя kernel-структура `sigaction` per-arch: x86-64 - 32 байта
   `{handler, mask@8, flags@16, restorer@24}`, aarch64 - 24 байта
   `{handler, flags@8, mask@16}` и `sigsetsize = 8`. Публичный
