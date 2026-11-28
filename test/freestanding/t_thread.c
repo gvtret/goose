@@ -1,5 +1,6 @@
 #include <pthread.h>
 #include <sched.h>
+#include <stdint.h>
 #include <unistd.h>
 
 /* Worker threads: each copies the initial TLS image, runs work(), and
@@ -11,10 +12,22 @@ static __thread int mine;
 /* Seeded in .tdata, so a worker that skips the image copy reads zero and
  * one that copies the parent's live block reads the parent's value. */
 static __thread int seeded = 7;
+/* The same proof at the segment's widened alignment: the linker reads
+ * this at TP + 32 + st_value (R = max(p_align, 16) with p_align 32), so
+ * a worker whose mapping placed the image at TP + 16, or whose thread
+ * pointer is not the aligned mapping base, loses the seed. The address
+ * is taken through a volatile pointer because `&var % 32` folds to 0 by
+ * the declared alignment and would catch nothing. */
+static __thread int wide_seed __attribute__((aligned(32))) = 909;
 static int done;
 
 static void *work(void *arg) {
+    volatile int *wp = &wide_seed;
+
     mine = (int)(long)arg;
+    if (*wp != 909 || (uintptr_t)wp % 32 != 0) {
+        return (void *)(long)-9;
+    }
     return (void *)(long)(mine * 2 + seeded);
 }
 
@@ -30,6 +43,7 @@ int main(void) {
      * block: change our copy before they start so a copy of the live
      * block would answer 100 instead of 7. */
     seeded = 100;
+    wide_seed = 1010;
     for (long i = 0; i < 8; i++)
         if (pthread_create(&t[i], 0, work, (void *)i))
             return 1;

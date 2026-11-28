@@ -6,17 +6,29 @@
 #include <pthread.h>
 
 /*
- * x86-64 TLS variant 2: the thread control block sits immediately above
- * the thread's TLS block and %fs:0 points at it, so every TLS variable
- * has a negative offset from %fs. Local-exec model only. This header is
- * private to libgs_c; worker threads build the same layout.
+ * The thread control block, private to libgs_c. Worker threads build the
+ * same layout their thread pointer addresses.
  *
- * arch/x86_64/thread_start.S reads stack_hi at 24, ctid at 32 and result
- * at 40 by fixed offsets: keep the first five fields in that order.
+ * x86-64 runs TLS variant 2: the TCB sits immediately above the thread's
+ * TLS block and %fs:0 points at it, so every TLS variable has a negative
+ * offset from %fs.
+ *
+ * aarch64 runs variant 1 with a gap R = max(p_align, 16): the thread
+ * pointer is the base of the mapping, the TLS image starts at TP + R
+ * (the offset the linked code adds to TP), and the TCB follows the
+ * image. The self-pointer lives at TP + 0, so __gs_tcb_self works the
+ * same way from both. CLONE_SETTLS therefore receives TP, not the TCB.
+ * Both targets compile with -ftls-model=local-exec, so no init image
+ * lookup ever happens at run time.
+ *
+ * arch/x86_64/thread_start.S and arch/aarch64/thread_start.S read
+ * tls_block at 8, stack_hi at 24, ctid at 32 and result at 40 by fixed
+ * offsets: keep the first six fields in that order, on both
+ * architectures.
  */
 struct gs_tcb {
     struct gs_tcb *self;
-    void *tls_block;
+    void *tls_block; /* mapping base: the thread pointer on aarch64 */
     unsigned long stack_lo, stack_hi;
     int ctid;
     void *result;
@@ -55,15 +67,16 @@ struct gs_tls_image {
 
 /*
  * Maps the main thread's TLS block and TCB, copies .tdata, zeroes .tbss
- * and sets %fs; returns the TCB, or NULL when there is no TLS image, in
- * which case %fs is left at 0 and arch_prctl is not called.
+ * and installs the thread pointer (x86-64: %fs through arch_prctl,
+ * aarch64: tpidr_el0); returns the TCB, or NULL when there is no TLS
+ * image, in which case no thread pointer is set.
  */
 void *__gs_tls_init(unsigned long stack_top);
 
 /* The TLS image descriptor, or NULL when the program has no TLS. */
 const struct gs_tls_image *__gs_tls_image(void);
 
-/* The TCB of the calling thread, read from %fs:0. */
+/* The TCB of the calling thread, read through the thread pointer. */
 void *__gs_tcb_self(void);
 
 /*

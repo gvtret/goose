@@ -56,8 +56,12 @@ _Static_assert(offsetof(struct gs_phdr, p_filesz) == 32, "PT_TLS p_filesz");
 _Static_assert(offsetof(struct gs_phdr, p_memsz) == 40, "PT_TLS p_memsz");
 _Static_assert(offsetof(struct gs_phdr, p_align) == 48, "PT_TLS p_align");
 
-/* mmap and arch_prctl values, until <sys/mman.h> and the arch header
- * arrive (task 4 and the pthread task). */
+/*
+ * Raw mmap flags and the x86-64 arch_prctl selector for __gs_tls_init:
+ * it runs before any TLS exists, so it cannot call the wrappers from
+ * <sys/mman.h>, which report failure through errno, and errno itself
+ * lives in TLS.
+ */
 #define GS_PROT_READ 0x1
 #define GS_PROT_WRITE 0x2
 #define GS_MAP_PRIVATE 0x2
@@ -70,12 +74,41 @@ static struct gs_tls_image gs_image;
 static int gs_image_valid;
 
 /*
- * x86-64 TLS variant 2 as the linker lays the static block out:
- * align_up(p_memsz, p_align) bytes with the thread pointer at the end, so
- * R_X86_64_TPOFF32 offsets are negative from %fs.
+ * Rounds up to an alignment, as both TLS layouts do for the image.
+ *
+ * x86-64 runs variant 2: align_up(p_memsz, p_align) bytes with the
+ * thread pointer at the end (inside the TCB), so R_X86_64_TPOFF32
+ * offsets are negative from %fs.
+ *
+ * aarch64 runs variant 1: the thread pointer is the mapping base, the
+ * image starts R = max(p_align, 16) bytes above it, because that is the
+ * constant the linker folds into every access (offset(var) =
+ * st_value(var) + R), and the TCB follows the image.
  */
 static unsigned long align_up(unsigned long value, unsigned long align) {
     return (value + align - 1) & ~(align - 1);
+}
+
+/* The gap between the thread pointer and the image start: zero on
+ * x86-64, R on aarch64. */
+static unsigned long tls_gap(unsigned long align) {
+#if defined(__aarch64__)
+    return align > 16 ? align : 16;
+#else
+    (void)align;
+    return 0;
+#endif
+}
+
+/* The image region of a mapping holding memsz bytes at alignment
+ * `align`: padded to the gap on aarch64 so the TCB keeps the alignment
+ * of the largest variable, and to p_align on x86-64. */
+static unsigned long tls_bytes(unsigned long memsz, unsigned long align) {
+#if defined(__aarch64__)
+    return align_up(memsz, tls_gap(align));
+#else
+    return align_up(memsz, align ? align : 1);
+#endif
 }
 
 /* A new TCB starts with no thread-specific values under any key. */
@@ -103,10 +136,12 @@ void *__gs_tls_init(unsigned long stack_top) {
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct gs_phdr *p = &ph[i];
         unsigned long align;
+        unsigned long gap;
         unsigned long size;
         unsigned long total;
         unsigned long k;
         const unsigned char *image;
+        unsigned char *mapping;
         unsigned char *block;
         struct gs_tcb *tcb;
         long r;
@@ -119,9 +154,11 @@ void *__gs_tls_init(unsigned long stack_top) {
             _exit(127);
         }
         align = p->p_align ? p->p_align : 1;
-        size = align_up(p->p_memsz, align);
-        /* mmap is page-aligned, which covers every p_align up to 4096. */
-        total = size + sizeof(struct gs_tcb);
+        gap = tls_gap(align);
+        size = tls_bytes(p->p_memsz, align);
+        /* mmap is page-aligned, which covers every p_align up to 4096
+         * and gives the aarch64 thread pointer its TP % R == 0. */
+        total = gap + size + sizeof(struct gs_tcb);
         r = __gs_syscall6(SYS_mmap, 0, (long)total,
                           GS_PROT_READ | GS_PROT_WRITE,
                           GS_MAP_PRIVATE | GS_MAP_ANONYMOUS, -1, 0);
@@ -130,7 +167,8 @@ void *__gs_tls_init(unsigned long stack_top) {
              * reachable, so the program cannot continue. */
             _exit(127);
         }
-        block = (unsigned char *)r;
+        mapping = (unsigned char *)r;
+        block = mapping + gap;
         image = (const unsigned char *)(uintptr_t)p->p_vaddr;
         for (k = 0; k < p->p_filesz; k++) {
             block[k] = image[k];
@@ -140,7 +178,15 @@ void *__gs_tls_init(unsigned long stack_top) {
         }
         tcb = (struct gs_tcb *)(void *)(block + size);
         tcb->self = tcb;
-        tcb->tls_block = block;
+        /* The mapping base, not the image: on aarch64 it is the thread
+         * pointer clone hands to the kernel, and __gs_tls_tcb_free
+         * unmaps from it. */
+        tcb->tls_block = mapping;
+#if defined(__aarch64__)
+        /* Variant 1 leaves the gap below the image free; its first word
+         * is the self-pointer __gs_tcb_self reads through TP. */
+        *(struct gs_tcb **)(void *)mapping = tcb;
+#endif
         /* __gs_start_c fills stack_lo from RLIMIT_STACK right after
          * this; the top came from crt0. */
         tcb->stack_lo = 0;
@@ -157,10 +203,22 @@ void *__gs_tls_init(unsigned long stack_top) {
         gs_image.memsz = p->p_memsz;
         gs_image.align = align;
         gs_image_valid = 1;
+#if defined(__aarch64__)
+        /* arm64 has no arch_prctl and the kernel leaves tpidr_el0 zero
+         * at _start, so the main thread installs its own thread pointer.
+         * The isb makes the write visible to the TLS accesses that
+         * follow, as the architecture requires after a direct write to
+         * a system register. */
+        __asm__ __volatile__("msr tpidr_el0, %0\n\tisb"
+                             :
+                             : "r"((unsigned long)(void *)mapping)
+                             : "memory");
+#else
         if (__gs_syscall6(SYS_arch_prctl, GS_ARCH_SET_FS, (long)tcb,
                           0, 0, 0, 0) < 0) {
             _exit(127);
         }
+#endif
         return tcb;
     }
     return 0;
@@ -171,24 +229,41 @@ const struct gs_tls_image *__gs_tls_image(void) {
 }
 
 void *__gs_tcb_self(void) {
+#if defined(__aarch64__)
+    unsigned long tp;
+    void *self;
+
+    /* Variant 1: the thread pointer is the mapping base, whose first
+     * word __gs_tls_init and __gs_tls_tcb_new left as the TCB. The
+     * kernel does not fill tpidr_el0 before the first install, so a
+     * zero register means there is no TCB yet. */
+    __asm__ __volatile__("mrs %0, tpidr_el0" : "=r"(tp));
+    if (!tp) {
+        return 0;
+    }
+    __asm__ __volatile__("ldr %0, [%1]" : "=r"(self) : "r"(tp));
+    return self;
+#else
     void *self;
     __asm__ __volatile__("movq %%fs:0, %0" : "=r"(self));
     return self;
+#endif
 }
 
-/* The aligned TLS block size of the program's image, 0 without TLS. */
+/* The image and gap bytes of the program's TLS block, 0 without TLS. */
 static unsigned long tls_block_bytes(void) {
     const struct gs_tls_image *image = __gs_tls_image();
     if (!image) {
         return 0;
     }
-    return align_up(image->memsz, image->align ? image->align : 1);
+    return tls_gap(image->align) + tls_bytes(image->memsz, image->align);
 }
 
 struct gs_tcb *__gs_tls_tcb_new(void) {
     const struct gs_tls_image *image = __gs_tls_image();
-    unsigned long size = tls_block_bytes();
-    unsigned long total = size + sizeof(struct gs_tcb);
+    unsigned long gap = image ? tls_gap(image->align) : 0;
+    unsigned long size = image ? tls_bytes(image->memsz, image->align) : 0;
+    unsigned long total = gap + size + sizeof(struct gs_tcb);
     unsigned char *block;
     struct gs_tcb *tcb;
     unsigned long k;
@@ -199,7 +274,7 @@ struct gs_tcb *__gs_tls_tcb_new(void) {
     if (mapping == MAP_FAILED) {
         return 0;
     }
-    block = (unsigned char *)mapping;
+    block = (unsigned char *)mapping + gap;
     if (image) {
         const unsigned char *source = (const unsigned char *)image->vaddr;
         /* The initial image, not the parent's live block: worker TLS
@@ -213,7 +288,13 @@ struct gs_tcb *__gs_tls_tcb_new(void) {
     }
     tcb = (struct gs_tcb *)(void *)(block + size);
     tcb->self = tcb;
-    tcb->tls_block = block;
+    /* The mapping base, which is the thread pointer clone installs on
+     * aarch64; the self-pointer slot at TP + 0 makes __gs_tcb_self
+     * return the TCB from there too. */
+    tcb->tls_block = mapping;
+#if defined(__aarch64__)
+    *(struct gs_tcb **)(void *)mapping = tcb;
+#endif
     tcb->stack_lo = 0;
     tcb->stack_hi = 0;
     tcb->ctid = 0;

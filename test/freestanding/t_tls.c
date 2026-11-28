@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdint.h>
 #include <unistd.h>
 
 /* Main-thread TLS: .tdata is copied, .tbss is zeroed, and errno lives in
@@ -10,6 +11,11 @@
 
 static __thread int a = 42;
 static __thread int b;
+/* Widened alignment lifts the segment's p_align to 32, so linked code
+ * reads this variable at TP + 32 + st_value: a library that places the
+ * image at TP + 16 loses the seed, and a thread pointer that is not
+ * aligned to the gap puts the address off by 16. */
+static __thread int wide __attribute__((aligned(32))) = 0x2a;
 
 extern void *__gs_tcb_self(void);
 extern unsigned long *__gs_auxv;
@@ -20,9 +26,16 @@ extern unsigned long *__gs_auxv;
 int main(void) {
     unsigned long *aux;
     int pagesz = 0;
+    /* Through a volatile pointer on purpose: `&wide % 32` written
+     * directly folds to a constant 0 by the declared alignment, and the
+     * check would catch nothing. */
+    volatile int *wp = &wide;
 
     if (a != 42 || b != 0) {
         return 1;
+    }
+    if (*wp != 0x2a || (uintptr_t)wp % 32 != 0) {
+        return 9;
     }
     a = 7;
     b = 9;

@@ -11,16 +11,27 @@
 # files; task 7 added the syscall ABI (`arch/aarch64/syscall.S`) and the
 # C side of the entry point (`core/start.c`) with the syscalls a program
 # needs to print and exit (`core/errno.c`, `os/linux/syscalls.c`,
-# `os/linux/file.c`, `os/linux/process.c`). The list stops where the
-# arch-bound code begins: `thread/tls.c` (arch_prctl) and `stdio/file.c`
-# (core/lock.h's pause) are both port task 8, so `__gs_start_c` still has
-# no `__gs_tls_init` to call and `exit` no `fflush`. Task 11 checks the
-# equality with the target's full list; until then this only has to stay
-# a subset of lib_sources (gs_check_target_sources, run by the CMakeLists
-# before the compiler lookup, so a machine without the cross gcc enforces
-# it too). The test libc_discover_test.py parses this one line, so it
-# stays a single literal.
-set(GS_AARCH64_STAGE_SOURCES "core/strings.c;core/qsort.c;core/builtins.c;core/errno.c;core/start.c;arch/aarch64/syscall.S;os/linux/syscalls.c;os/linux/file.c;os/linux/process.c")
+# `os/linux/file.c`, `os/linux/process.c`); task 8 added the thread
+# port: TLS variant 1 (`thread/tls.c`) and the clone bootstrap
+# (`arch/aarch64/thread_start.S`) with everything that reaches it
+# (`thread/pthread.c`, `thread/sync.c`, `thread/deferred.c`,
+# `thread/stackattr.c`, `os/linux/mman.c`, `os/linux/time.c`,
+# `stdio/file.c`, `core/malloc.c` - the last two because `exit` flushes
+# and the flush buffers through malloc, and time because the timed
+# condwait in t_sync reads the clock). With them `__gs_tls_init` and
+# `fflush` are archive symbols and the five thread fixtures - t_hello,
+# t_tls, t_thread, t_sync, t_stackattr - run under qemu, as do t_mem,
+# t_file and t_stdio on the way. What still waits: `stdio/printf.c` and
+# `os/linux/dir.c` (the fixture sweep stops at t_printf), `os/linux/
+# signal.c`, `arch/aarch64/setjmp.S` and the math set (tasks 9 and 11),
+# and a full `check.py --target aarch64-linux`
+# stops even earlier - at the runtime compile that is task 10. Task 11
+# checks the equality with the target's full list; until then this only
+# has to stay a subset of lib_sources (gs_check_target_sources, run by
+# the CMakeLists before the compiler lookup, so a machine without the
+# cross gcc enforces it too). The test libc_discover_test.py parses this
+# one line, so it stays a single literal.
+set(GS_AARCH64_STAGE_SOURCES "core/strings.c;core/qsort.c;core/builtins.c;core/errno.c;core/start.c;core/malloc.c;arch/aarch64/syscall.S;arch/aarch64/thread_start.S;os/linux/syscalls.c;os/linux/file.c;os/linux/process.c;os/linux/mman.c;os/linux/time.c;stdio/file.c;thread/tls.c;thread/pthread.c;thread/sync.c;thread/deferred.c;thread/stackattr.c")
 
 # gs_check_target_sources(<target> <src-list>): the src-list is a subset
 # of the target profile's lib_sources and present in src/libgs_c. A

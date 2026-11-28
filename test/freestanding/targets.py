@@ -339,8 +339,7 @@ TARGETS = {
     "machine": "AArch64",
     "elf_machine": "0xb7",
     "pending_sources": [
-      "arch/aarch64/setjmp.S",
-      "arch/aarch64/thread_start.S"
+      "arch/aarch64/setjmp.S"
     ]
   },
   "aarch64-none": {

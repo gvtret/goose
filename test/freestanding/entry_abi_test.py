@@ -2,27 +2,28 @@
 """Run the aarch64 entry point and syscall ABI against the built target.
 
 Task 7 owns src/libgs_c/arch/aarch64/crt0.S and arch/aarch64/syscall.S.
-No fixture can link with them yet: __gs_start_c calls __gs_tls_init
-(thread/tls.c) and exit calls fflush (stdio/file.c through core/lock.h),
-and all three files are task 8's port. So this probe is the task's
-acceptance: it writes a small program, compiles it with the target's own
-compiler and the profile's own program flags, links it against
-build/libgs_c/aarch64-linux/{crt0.o,libgs_c.a} with -nostdlib -static
--no-pie -Wl,-e,_start, and runs it under the target's qemu.
-
-Two library symbols the stage archive cannot provide yet are defined
-here as temporary shims, and they go away with task 8 (the archive will
-define both, and a second definition is a link error): __gs_tls_init,
-because thread/tls.c still calls SYS_arch_prctl, and fflush, because
-stdio/file.c still instantiates core/lock.h's x86 pause. Neither shim
-takes part in what the probe measures: the unpacking of the initial
-stack and the syscall register shift happen in code this task wrote.
+Since task 8 the stage archive also defines __gs_tls_init (thread/tls.c)
+and fflush (stdio/file.c through core/lock.h), so the probe links the
+whole real entry path: crt0 unpacks the initial stack, __gs_start_c
+installs the thread pointer through the real __gs_tls_init, and exit
+flushes through the real fflush. The probe must never define a library
+symbol of its own: a shim passed on the link line wins over the archive
+member that defines the same name WITHOUT a duplicate-symbol error (the
+member is simply never extracted), so a leftover definition would
+silently turn this probe back into a test of the fake. Task 7 carried
+exactly such shims for __gs_tls_init and fflush; they are gone, and the
+thread-pointer contract below is what proves the archive version ran.
 
 What running the probe proves:
 
 * crt0 unpacked argc, argv and envp from the kernel's initial stack, and
   found the auxiliary vector after envp's NULL terminator - sysconf's
   AT_PAGESZ is the second proof that the vector is the real one;
+* the real __gs_tls_init installed the thread pointer: the kernel leaves
+  tpidr_el0 zero at _start, so a nonzero TP at main entry that carries
+  the TCB in its first word, points its tls_block field back at itself
+  and makes a .tdata seed readable at the linked offset can only come
+  from the library;
 * the sixth argument of __gs_syscall6 arrives in x6 and is moved to x5:
   mmap with offset 0 and mmap with offset 4096 both succeed, and both
   break when `mov x5, x6` is removed from syscall.S, because x5 then
@@ -43,9 +44,11 @@ What running it cannot prove, and is therefore pinned statically:
   `mov x3, sp` and before the relocated `bl __gs_start_c`, and
   arch/aarch64/crt0.S has to carry the same steps, in the same order, as
   arch/x86_64/crt0.S;
-* stack_top. Its only consumer is __gs_tls_init, which task 8 writes, so
-  the value is unobservable here; the disassembly assert pins that crt0
-  passes the SP it found on entry, before it aligns.
+* the stack_top value itself. Its consumer is __gs_tls_init, which
+  stores it into the TCB, but the probe cannot reconstruct the initial
+  SP from inside main; what the disassembly assert pins is that crt0
+  passes the SP it found on entry, before it aligns, and thread/tls.c
+  is reviewed for the field it writes.
 
 Nothing skips. A missing cross compiler, qemu, llvm-objdump, readelf or
 nm, or a build tree without the target's artifacts, is a FAIL.
@@ -83,7 +86,7 @@ CHECKS = [
     "auxv AT_PHNUM is positive",
     "auxv ends in AT_NULL",
     "sysconf reads AT_PAGESZ from auxv",
-    "tpidr_el0 is 0 at entry",
+    "the installed thread pointer carries TCB and image",
     "mmap with offset 0 in x6 maps",
     "mmap with offset 4096 in x6 maps",
     "mmap rejects an unaligned offset",
@@ -148,9 +151,11 @@ static int str_eq(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* The thread pointer: task 8 installs the real one. The kernel leaves it
- * 0 (probed below), and an errno access through local-exec TLS needs
- * writable memory under it, so the probe maps some and points TP at it. */
+/* The thread pointer. The kernel leaves tpidr_el0 zero at _start, so the
+ * only way it is set when main begins is the archive's __gs_tls_init;
+ * the contract below reads what that install left behind, never a value
+ * this probe sets itself (the old temporary shim needed exactly that
+ * cheat, and is gone with it). */
 static unsigned long get_tp(void) {
     unsigned long v;
 
@@ -158,9 +163,10 @@ static unsigned long get_tp(void) {
     return v;
 }
 
-static void set_tp(unsigned long v) {
-    __asm__ __volatile__("msr tpidr_el0, %0" : : "r"(v) : "memory");
-}
+/* A .tdata-bound initializer: the linked code reads it at
+ * TP + R + st_value (R = max(p_align, 16)), so it is visible only if
+ * the real __gs_tls_init put the image under that exact gap. */
+static __thread long tdata_seed = 0x6b1aL;
 
 int main(int argc, char **argv) {
     unsigned long *av = __gs_auxv;
@@ -208,15 +214,29 @@ int main(int argc, char **argv) {
     check("sysconf reads AT_PAGESZ from auxv",
           sysconf(_SC_PAGESIZE) == 4096);
 
-    check("tpidr_el0 is 0 at entry", get_tp() == 0);
+    /* Replaces the old "tpidr_el0 is 0 at entry": with the real
+     * __gs_tls_init in the archive, main must find the installed thread
+     * pointer. TP is the mapping base, so it is at least 16-byte
+     * aligned; its first word names the TCB above the gap; the TCB's
+     * tls_block field (offset 8, pinned by tcb.h's _Static_assert)
+     * points back at the base; and the .tdata seed survives at the
+     * offset the linker computes. A shadowing shim leaves tp zero and
+     * fails the first clause without the later TLS accesses even
+     * running. */
+    {
+        unsigned long tp = get_tp();
+        unsigned long self = tp ? *(volatile unsigned long *)tp : 0;
+        unsigned long block = self ? *(volatile unsigned long *)(self + 8) : 0;
+
+        check("the installed thread pointer carries TCB and image",
+              tp != 0 && tp % 16 == 0 && self > tp && block == tp &&
+              tdata_seed == 0x6b1aL);
+    }
     /* The sixth argument sits in x6 on the way in. Both of these maps
      * fail once `mov x5, x6` leaves syscall.S: x5 would keep a5 = -1,
      * which is not a page-aligned offset. */
     handle = __gs_syscall6(SYS_mmap, 0, 65536, 3, 0x22, -1, 0);
     check("mmap with offset 0 in x6 maps", handle >= 0);
-    if (handle >= 0) {
-        set_tp((unsigned long)handle + 16);
-    }
     check("mmap with offset 4096 in x6 maps",
           __gs_syscall6(SYS_mmap, 0, 4096, 3, 0x22, -1, 4096) >= 0);
     check("mmap rejects an unaligned offset",
@@ -254,24 +274,6 @@ int main(int argc, char **argv) {
      * and refuses a name it does not know. */
     emit(failures == 0 ? "abi: every contract ok\n" : "abi: FAILED\n");
     return failures == 0 ? 0 : 1;
-}
-'''
-
-# Temporary until task 8: the stage archive holds no __gs_tls_init and no
-# fflush because thread/tls.c still calls arch_prctl and stdio/file.c
-# still instantiates core/lock.h's pause. Task 8 drops this file: once the
-# archive defines either symbol, keeping the definition here is a
-# duplicate-symbol link error.
-SHIM_C = r'''
-void *__gs_tls_init(unsigned long stack_top) {
-    (void)stack_top;
-    /* No TCB: __gs_start_c then only skips recording the stack bound. */
-    return 0;
-}
-
-int fflush(void *stream) {
-    (void)stream;
-    return 0;
 }
 '''
 
@@ -356,24 +358,23 @@ def check_tools(spec):
 
 def write_sources(tmp):
     probe = os.path.join(tmp, "entry_probe.c")
-    shim = os.path.join(tmp, "entry_shim.c")
     with open(probe, "w") as f:
         f.write(PROBE_C)
-    with open(shim, "w") as f:
-        f.write(SHIM_C)
-    return probe, shim
+    return probe
 
 
-def build_probe(cc, crt0, archive, probe, shim, exe):
+def build_probe(cc, crt0, archive, probe, exe):
     """The link the harness does for a fixture: the target's compiler,
     its own include set, the profile's program flags, then this task's
-    crt0.o and the stage archive."""
+    crt0.o and the stage archive. Only the probe's own object goes in:
+    the archive must answer every library symbol, because that is what
+    the thread-pointer contract below measures."""
     cflags, ldflags = fixture_run.flags_for(TARGET)
     for flag in ("-nostdlib", "-static", "-no-pie", "-Wl,-e,_start"):
         require(flag in ldflags,
                 "the %s link flags lost %s: %r" % (TARGET, flag, ldflags))
     cmd = ([cc] + cflags + fixture_run.include_flags(cc) + ldflags +
-           [probe, shim, crt0, archive, "-o", exe])
+           [probe, crt0, archive, "-o", exe])
     proc = run_tool(cmd)
     require(proc.returncode == 0 and os.path.isfile(exe),
             "the probe did not link:\n%s\n%s%s"
@@ -439,22 +440,22 @@ def case_exit_code(exe):
 
 
 def case_elf(exe):
-    """(3) A freestanding program of the target: numeric e_machine, EXEC,
-    no undefined symbols."""
-    require(fixture_run.elf_machine_ok(exe, TARGET),
-            "the probe is not a %s ELF (e_machine %s): %s"
-            % (TARGET, targets.TARGETS[TARGET]["elf_machine"], exe))
-    proc = run_tool(["readelf", "-h", "--wide", exe])
-    require(proc.returncode == 0, "readelf -h failed: " + proc.stderr)
-    require("EXEC" in proc.stdout,
-            "the probe is not an EXEC: "
-            + "\n".join(l for l in proc.stdout.splitlines() if "Type" in l))
+    """(3) A freestanding program of the target: run.py's elf_check, the
+    same gate a fixture build passes - the numeric e_machine, the EXEC
+    type, and no INTERP or NEEDED header. This file used to keep a local
+    copy of the checks and had lost the two dynamic assertions, so the
+    delegation is itself a fix. The undefined-symbol assert stays here:
+    an empty list is what proves the probe linked against the archive
+    instead of against definitions passed on the link line."""
+    error = fixture_run.elf_check(exe, TARGET)
+    require(error is None, "the probe is not a freestanding %s program: %s"
+            % (TARGET, error))
     proc = run_tool(["nm", "-u", exe])
     require(proc.returncode == 0, "nm -u failed: " + proc.stderr)
     require(not proc.stdout.strip(),
             "the probe still has undefined symbols:\n" + proc.stdout)
-    print("PASS entry abi: the probe is an AArch64 EXEC with no undefined "
-          "symbol")
+    print("PASS entry abi: the probe passes run.py elf_check (e_machine, "
+          "EXEC, no INTERP, no NEEDED) and has no undefined symbol")
 
 
 def case_crt0_disassembly(crt0):
@@ -552,9 +553,9 @@ def main():
                     "missing " + artifact + "; build the library first "
                     "(cmake -B build), or pass --lib-dir")
         with tempfile.TemporaryDirectory(prefix="gs-entry-abi-") as tmp:
-            probe, shim = write_sources(tmp)
+            probe = write_sources(tmp)
             exe = os.path.join(tmp, "entry_probe")
-            build_probe(cc, crt0, archive, probe, shim, exe)
+            build_probe(cc, crt0, archive, probe, exe)
             case_probe_run(exe)
             case_exit_code(exe)
             case_elf(exe)

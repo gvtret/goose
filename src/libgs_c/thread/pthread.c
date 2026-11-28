@@ -33,10 +33,12 @@
 #define GS_CLONE_CHILD_CLEARTID 0x00200000
 
 /* A thread starts with the parent's memory, file table, signal handlers
- * and one shared address space; SETTLS gives it the new TCB, SETTID and
- * CLEARTID make ctid carry the tid for the whole life. PARENT_SETTID
- * stores the tid in the parent before clone returns, so a join that
- * follows the create never mistakes the still-zero ctid for an exit. */
+ * and one shared address space; SETTLS gives it its own thread pointer:
+ * the TCB on x86-64 (variant 2), the mapping base whose first word names
+ * the TCB on aarch64 (variant 1). SETTID and CLEARTID make ctid carry
+ * the tid for the whole life. PARENT_SETTID stores the tid in the
+ * parent before clone returns, so a join that follows the create never
+ * mistakes the still-zero ctid for an exit. */
 #define GS_THREAD_FLAGS                                                       \
     (GS_CLONE_VM | GS_CLONE_FS | GS_CLONE_FILES | GS_CLONE_SIGHAND |         \
      GS_CLONE_THREAD | GS_CLONE_SYSVSEM | GS_CLONE_SETTLS |                   \
