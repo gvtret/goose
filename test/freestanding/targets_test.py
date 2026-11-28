@@ -150,7 +150,12 @@ def cmake_list_sources():
     if end < 0:
         return None
     body = text[start + len(ADD_LIBRARY):end]
-    return [line.strip() for line in body.splitlines() if line.strip()]
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines or lines[0].startswith("${"):
+        # The literal list is gone (task 2 moves the block to
+        # GS_TARGET_X86_64_LINUX_LIB_SOURCES): there is nothing to match.
+        return None
+    return lines
 
 
 def check_cmake_list(by_name):

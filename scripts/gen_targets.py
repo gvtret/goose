@@ -35,8 +35,6 @@ import argparse
 import difflib
 import json
 import os
-import platform
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,35 +64,25 @@ def fail(message):
     return 1
 
 
-def host_target(spec):
-    """The target of this machine, the way cmake/targets.cmake computes
-    GS_HOST_TARGET: the first Linux target whose arch pattern matches
-    platform.machine(). On a non-Linux host, and where no arch matches,
-    there is none."""
-    if not sys.platform.startswith("linux"):
-        return None
-    machine = platform.machine()
-    for target in spec["targets"]:
-        if target["os"] == "linux" \
-                and re.match(HOST_ARCH_PATTERNS[target["arch"]], machine):
-            return target
-    return None
-
-
-def check_host_sources(spec):
-    """The host target is what this tree builds today, so every path in its
-    lib_sources must exist. Other targets' files arrive with the port tasks
-    (arch/aarch64/* in tasks 7-12), so their absence is allowed."""
-    host = host_target(spec)
-    if host is None:
-        return
+def check_built_sources(spec):
+    """A target whose crt0 source is in src/libgs_c is a target this tree
+    builds, so every path in its lib_sources must be in the tree too.
+    Targets whose crt0 only arrives with the port tasks (arch/aarch64*/
+    crt0.S in tasks 7 and 12) are not checked. The predicate never looks
+    at the machine running the generator: CMakeLists builds libgs_c only
+    on Linux x86-64, and a native aarch64 configure must pass. The
+    GS_HOST_TARGET chain in the generated CMake file is the one place
+    where the host does matter."""
     root = os.path.join(ROOT, "src", "libgs_c")
-    missing = [path for path in host["lib_sources"]
-               if not os.path.isfile(os.path.join(root, path))]
-    if missing:
-        raise RuntimeError("target %r matches this host and these of its "
-                           "lib_sources are not in src/libgs_c: "
-                           % (host["name"]) + ", ".join(missing))
+    for target in spec["targets"]:
+        if not os.path.isfile(os.path.join(root, target["crt0_src"])):
+            continue
+        missing = [path for path in target["lib_sources"]
+                   if not os.path.isfile(os.path.join(root, path))]
+        if missing:
+            raise RuntimeError("target %r is built from this tree and these "
+                               "of its lib_sources are not in src/libgs_c: "
+                               % (target["name"]) + ", ".join(missing))
 
 
 def c_string(value):
@@ -150,7 +138,7 @@ def load_spec():
     if spec.get("default_target") not in names:
         raise RuntimeError("default_target %r is not one of %r"
                            % (spec.get("default_target"), names))
-    check_host_sources(spec)
+    check_built_sources(spec)
     return spec
 
 
