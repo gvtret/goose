@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Check the single source of the build targets and its three views.
+
+Reads src/targets.json and verifies it against the plan's Global
+Constraints: schema 1, exactly the three targets x86_64-linux,
+aarch64-linux and aarch64-none, -fcf-protection=none only on x86 and
+-mno-outline-atomics only on aarch64, qemu empty on x86 and
+qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
+lists (the bare target's core subset) and the default target. Then it
+runs `scripts/gen_targets.py --check`, so a generated
+file that drifted from the JSON fails, and imports the generated
+test/freestanding/targets.py, checking TARGETS, TARGET_SCHEMA and
+default_target() against the same data. --check-git compares the three
+generated working files against HEAD: a difference or a file not
+committed is a FAIL.
+"""
+
+import difflib
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+SPEC = os.path.join(ROOT, "src", "targets.json")
+GENERATOR = os.path.join(ROOT, "scripts", "gen_targets.py")
+# The generated files, relative to the repository root.
+GENERATED = [
+    os.path.join("src", "targets.h"),
+    os.path.join("cmake", "targets.cmake"),
+    os.path.join("test", "freestanding", "targets.py"),
+]
+
+SCHEMA = "1"
+NAMES = ["x86_64-linux", "aarch64-linux", "aarch64-none"]
+QEMU = {"x86_64-linux": "", "aarch64-linux": "qemu-aarch64",
+        "aarch64-none": ""}
+ELF_MACHINE = {"x86_64-linux": "0x3e", "aarch64-linux": "0xb7",
+               "aarch64-none": "0xb7"}
+X86_ONLY = "-fcf-protection=none"
+AARCH64_ONLY = "-mno-outline-atomics"
+# The bare target's core subset, as the plan fixes it.
+BARE_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
+                "math/core.c", "core/errno_bare.c"]
+
+
+def fail(message):
+    print("FAIL: " + message, file=sys.stderr)
+    return 1
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run(cmd):
+    proc = subprocess.run(cmd, timeout=120, capture_output=True, text=True,
+                          cwd=ROOT)
+    return proc
+
+
+def check_json(spec):
+    """The source of truth alone, against the Global Constraints."""
+    require(str(spec.get("schema_version")) == SCHEMA,
+            "schema_version %r, expected %r" % (spec.get("schema_version"), SCHEMA))
+    targets = spec.get("targets")
+    require(isinstance(targets, list), "targets is not a list")
+    require([t.get("name") for t in targets] == NAMES,
+            "target names %r, expected %r" % ([t.get("name") for t in targets], NAMES))
+    by_name = {t["name"]: t for t in targets}
+    require(X86_ONLY in by_name["x86_64-linux"]["cflags"]
+            and AARCH64_ONLY not in by_name["x86_64-linux"]["cflags"],
+            "x86_64-linux cflags %r" % (by_name["x86_64-linux"]["cflags"],))
+    for name in ("aarch64-linux", "aarch64-none"):
+        require(AARCH64_ONLY in by_name[name]["cflags"]
+                and X86_ONLY not in by_name[name]["cflags"],
+                "%s cflags %r" % (name, by_name[name]["cflags"]))
+    for name, want in QEMU.items():
+        require(by_name[name]["qemu"] == want,
+                "%s qemu %r, expected %r" % (name, by_name[name]["qemu"], want))
+    for name, want in ELF_MACHINE.items():
+        require(by_name[name]["elf_machine"] == want,
+                "%s elf_machine %r, expected %r"
+                % (name, by_name[name]["elf_machine"], want))
+    require(spec.get("default_target") == "x86_64-linux",
+            "default_target %r, expected 'x86_64-linux'" % (spec.get("default_target"),))
+    require(by_name["x86_64-linux"]["lib_sources"],
+            "x86_64-linux lib_sources is empty")
+    require(by_name["aarch64-linux"]["lib_sources"],
+            "aarch64-linux lib_sources is empty")
+    require(by_name["aarch64-none"]["lib_sources"] == BARE_SOURCES,
+            "aarch64-none lib_sources %r, expected %r"
+            % (by_name["aarch64-none"]["lib_sources"], BARE_SOURCES))
+    for name in ("aarch64-linux", "aarch64-none"):
+        require(not any(s.startswith("arch/x86_64/")
+                        for s in by_name[name]["lib_sources"]),
+                "%s lib_sources carries an x86_64 arch file" % (name,))
+    require(by_name["aarch64-none"]["crt0"] == "-Wl,-T,link.ld",
+            "aarch64-none crt0 %r, expected '-Wl,-T,link.ld'"
+            % (by_name["aarch64-none"]["crt0"],))
+    print("PASS targets.json: schema 1, three targets, per-target flags, "
+          "qemu, elf_machine, lib_sources, default")
+    return by_name
+
+
+def check_generator():
+    """The committed generated files still match what the JSON holds."""
+    proc = run([sys.executable, GENERATOR, "--check"])
+    require(proc.returncode == 0,
+            "gen_targets.py --check failed:\n" + proc.stdout + proc.stderr)
+    print("PASS gen_targets.py --check: the generated files match the JSON")
+
+
+def check_python_view(by_name):
+    """The generated module agrees with the JSON, field for field."""
+    try:
+        import targets
+    except ImportError as e:
+        raise RuntimeError("cannot import the generated targets.py: " + str(e))
+    require(targets.TARGET_SCHEMA == SCHEMA,
+            "TARGET_SCHEMA %r, expected %r" % (targets.TARGET_SCHEMA, SCHEMA))
+    require(list(targets.TARGETS) == NAMES,
+            "TARGETS keys %r, expected %r" % (list(targets.TARGETS), NAMES))
+    for name, spec_target in by_name.items():
+        require(targets.TARGETS[name] == spec_target,
+                "TARGETS[%r] differs from targets.json" % (name,))
+    require(targets.default_target() == "x86_64-linux",
+            "default_target() %r, expected 'x86_64-linux'"
+            % (targets.default_target(),))
+    print("PASS targets.py: TARGET_SCHEMA, TARGETS, default_target()")
+
+
+def check_git():
+    """The working generated files are the ones committed at HEAD."""
+    for rel in GENERATED:
+        proc = subprocess.run(["git", "show", "HEAD:" + rel],
+                              cwd=ROOT, capture_output=True)
+        require(proc.returncode == 0, "%s is not committed at HEAD" % (rel,))
+        with open(os.path.join(ROOT, rel), "rb") as f:
+            work = f.read()
+        if proc.stdout != work:
+            diff = difflib.unified_diff(
+                proc.stdout.decode().splitlines(keepends=True),
+                work.decode().splitlines(keepends=True),
+                fromfile="HEAD:" + rel, tofile=rel)
+            raise RuntimeError("%s differs from HEAD:\n" % (rel,)
+                               + "".join(diff))
+        print("PASS " + rel + ": matches HEAD")
+
+
+def main(argv):
+    try:
+        if "--check-git" in argv:
+            check_git()
+            print("PASS targets generated files match the commit")
+            return 0
+        if not os.path.isfile(SPEC):
+            return fail("missing " + os.path.relpath(SPEC, ROOT))
+        if not os.path.isfile(GENERATOR):
+            return fail("missing " + os.path.relpath(GENERATOR, ROOT))
+        with open(SPEC) as f:
+            spec = json.load(f)
+        by_name = check_json(spec)
+        check_generator()
+        check_python_view(by_name)
+        print("PASS targets data source and its three views")
+        return 0
+    except RuntimeError as e:
+        return fail(str(e))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

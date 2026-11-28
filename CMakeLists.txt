@@ -109,6 +109,10 @@ find_package(Threads REQUIRED)
 target_link_libraries(goose PRIVATE Threads::Threads)
 # The library the process runner (process.cpp) is built on.
 target_include_directories(goose PRIVATE third_party/subprocess)
+# The interpreter gen_targets.py runs on: it regenerates the target
+# profile files (src/targets.json) at configure and the Python harness
+# runs on the same one.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 # A program run in-process runs on the main thread (main.cpp), whose stack the
 # executable sets: 64 MB reserved, as for the compile thread, where Windows
@@ -180,6 +184,36 @@ else()
     set(GOOSE_LIBC_CRT0 "" CACHE FILEPATH "crt0.o")
     set(GOOSE_LIBC_INCLUDE "" CACHE PATH "libgs_c's headers")
 endif()
+# The build targets are data: src/targets.json, with its three generated
+# views (src/targets.h, cmake/targets.cmake, test/freestanding/targets.py)
+# committed beside it. A stale tree is refused here, before anything reads
+# the variables or the header; rerunning the generator is then all it takes.
+# Editing the JSON re-enters configure even with no other change.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/targets.json")
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_targets.py"
+            --check
+    RESULT_VARIABLE gs_targets_check
+    OUTPUT_VARIABLE gs_targets_check_out
+    ERROR_VARIABLE gs_targets_check_err)
+if(NOT gs_targets_check EQUAL 0)
+    message(FATAL_ERROR
+        "The generated target files do not match src/targets.json. Run\n"
+        "    python3 scripts/gen_targets.py\n"
+        "and commit the result.\n" "${gs_targets_check_out}" "${gs_targets_check_err}")
+endif()
+# The check writes nothing, so a second run places the copy of the CMake
+# view that configure includes, in the build directory.
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_targets.py"
+            --out-cmake "${CMAKE_BINARY_DIR}/targets.cmake"
+    RESULT_VARIABLE gs_targets_gen)
+if(NOT gs_targets_gen EQUAL 0)
+    message(FATAL_ERROR "gen_targets.py failed to write targets.cmake into the build tree")
+endif()
+include("${CMAKE_BINARY_DIR}/targets.cmake")
+
 goose_c_string(goose_tcc_lib_path "${GOOSE_TCC_LIB_PATH}")
 goose_c_string(goose_stdlib_path "${GOOSE_STDLIB_PATH}")
 goose_c_string(goose_libc_path "${GOOSE_LIBC_PATH}")
