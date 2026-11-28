@@ -11,6 +11,13 @@
 #include <cstdint>
 #include <cstring>
 
+// The one target whose pre-target search root held its artifacts
+// directly; FindGsLibc takes flat candidates for it (and for any
+// directory named after the target). Everything else needs the
+// subdirectory. The same constant drives libc_dir in the Python
+// view.
+#define GS_FLAT_TARGET "x86_64-linux"
+
 struct TargetSpec {
     const char* name;
     const char* arch;

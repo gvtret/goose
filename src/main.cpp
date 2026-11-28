@@ -231,15 +231,33 @@ bool FindGsLibc(string &archive, string &crt0, string &include,
         #ifdef GOOSE_LIBC_PATH
             add(GOOSE_LIBC_PATH);
         #endif
-        // Within a directory, the target's subdirectory comes first and the
-        // directory itself second: the flat form is where pre-target builds
-        // left their x86-64 artifacts, and a foreign target's files found
-        // that way fail the e_machine check below rather than being linked.
+        // Candidate order: every root's per-target subdirectory first,
+        // then the roots that are themselves directories of artifacts.
+        // That order is what keeps a stale flat archive beside the
+        // compiler from masking the per-target files the same build now
+        // writes: `cmake --build` never removes the old outputs, and an
+        // out-of-date flat candidate would otherwise win the directory it
+        // sits in. The flat form of a root is taken only where it can
+        // legitimately hold this target's files: the pre-target layout of
+        // the x86-64 target, and a directory named for the target itself
+        // (GOOSE_LIBC_PATH may point straight at one, as the per-target
+        // build default and a package's libgs_c/<target>/ do). The
+        // e_machine check below is the second line: it rejects files of
+        // another architecture that sit in either accepted form.
+        auto base_name = [](const string &path) {
+            auto pos = path.find_last_of("/\\");
+            return pos == string::npos ? path : path.substr(pos + 1);
+        };
         vector<string> archives, crt0s, includes;
         for (auto &dir : dirs) {
             archives.push_back(cat(dir, "/", target->name, "/libgs_c.a"));
             crt0s.push_back(cat(dir, "/", target->name, "/crt0.o"));
             includes.push_back(cat(dir, "/", target->name, "/include"));
+        }
+        for (auto &dir : dirs) {
+            if (std::strcmp(target->name, GS_FLAT_TARGET) != 0 &&
+                    base_name(dir) != target->name)
+                continue;
             archives.push_back(cat(dir, "/libgs_c.a"));
             crt0s.push_back(cat(dir, "/crt0.o"));
             includes.push_back(cat(dir, "/include"));

@@ -5,13 +5,23 @@ It builds nothing: it runs `goose build --freestanding --dry-run` on a probe
 with GOOSE_LIBC_PATH set, first to the per-target root build/libgs_c (the
 target's subdirectory must be found), then to a flat directory without any
 subdirectory (the pre-target fall-back, which for the default target must
-keep working). It checks the build's target crt0.o has the target's numeric
-elf_machine, then plants a foreign aarch64 crt0.o, and a foreign archive
-made from one, into the target directory: each must be rejected with "not
-this target" - the directory name is not evidence, the ELF header is. The
-foreign object is compiled here with aarch64-linux-gnu-gcc; without that
-cross-compiler the test fails loudly, it never skips. Finally it exercises
-targets.libc_dir, the harness view of the same layout.
+keep working). A tree holding both a stale flat archive and the per-target
+subdirectory must name the fresh one: per-target candidates take priority
+over flat candidates across all roots, so the search of a stale build root
+cannot mask the artifacts CMake moved. It checks the build's target crt0.o
+has the target's numeric elf_machine, then plants a foreign aarch64 crt0.o,
+and a foreign archive made from one, into the target directory: each must be
+rejected with "not this target" - the directory name is not evidence, the
+ELF header is. A flat directory of foreign-architecture files is likewise
+not accepted as the fall-back, while a directory named after the target is
+(every root that IS the target's own directory takes its files directly).
+The flat candidates that survive are the x86-64 legacy root and directories
+named for the target - the same rule targets.libc_dir encodes. The foreign
+object is compiled here with aarch64-linux-gnu-gcc; without that
+cross-compiler the test fails loudly, it never skips. The cases that
+inspect a search root of their own run a copy of the compiler from an
+isolated directory, because the real build tree's per-target artifacts
+would otherwise win the per-target pass from the roots beside the binary.
 """
 
 import os
@@ -65,18 +75,32 @@ def elf_machine(head):
     return head[18] | (head[19] << 8)
 
 
-def goose_dryrun(libc_path, tmp):
+def relocated_goose(root):
+    """A copy of the built compiler two directories deep of `root`: the
+    search starts beside the binary, and an isolated tree keeps the real
+    build tree's per-target artifacts from answering before the candidate
+    under test. Nothing but a goose binary is needed for a dry-run."""
+    bindir = os.path.join(root, "run", "goosebin")
+    os.makedirs(bindir, exist_ok=True)
+    exe = os.path.join(bindir, "goose")
+    shutil.copy2(GOOSE, exe)
+    return exe
+
+
+def goose_dryrun(libc_path, tmp, exe=None):
     """`goose build --freestanding --dry-run` on a probe, with GOOSE_LIBC_PATH
-    at `libc_path` and the GOOSE_LIBC_* overrides and the GOOSE_HOME of the
-    developer's tree kept out of the environment."""
+    at `libc_path` (None leaves the variable out, as for a tree that must
+    answer from its own directories) and the GOOSE_LIBC_* overrides and the
+    GOOSE_HOME of the developer's tree kept out of the environment."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("GOOSE_LIBC_")}
     env["GOOSE_HOME"] = os.path.join(tmp, "home")
-    env["GOOSE_LIBC_PATH"] = libc_path
+    if libc_path is not None:
+        env["GOOSE_LIBC_PATH"] = libc_path
     probe = os.path.join(tmp, "probe.goose")
     with open(probe, "w") as f:
         f.write("fn main() {}\n")
-    return run([GOOSE, "build", "--freestanding", "--dry-run", probe],
+    return run([exe or GOOSE, "build", "--freestanding", "--dry-run", probe],
                cwd=tmp, env=env)
 
 
@@ -118,16 +142,18 @@ def main():
               "subdirectory")
 
         # (b) The flat form still works for the x86-64 target: a directory
-        # holding libgs_c.a, crt0.o and include/ with no subdirectory.
-        # (Foreign targets take no flat form: their artifacts would fail
-        # the e_machine check, which cases (d) and (e) drive.)
+        # holding libgs_c.a, crt0.o and include/ with no subdirectory. The
+        # compiler runs from an isolated copy: the real tree's per-target
+        # artifacts win the per-target pass beside their own binary, and
+        # that priority is exactly what case (g) pins.
         with tempfile.TemporaryDirectory(prefix="gs-disc-") as tmp:
+            exe = relocated_goose(tmp)
             flat = os.path.join(tmp, "flat")
             os.makedirs(flat)
             shutil.copy2(os.path.join(per_target, "libgs_c.a"), flat)
             shutil.copy2(os.path.join(per_target, "crt0.o"), flat)
             os.symlink(INCLUDE, os.path.join(flat, "include"))
-            code, out = goose_dryrun(flat, tmp)
+            code, out = goose_dryrun(flat, tmp, exe)
             require(code == 0, "dry-run with a flat directory failed:\n" + out)
             require(os.path.join(flat, "libgs_c.a") in out,
                     "the flat directory was not used:\n" + out)
@@ -204,6 +230,71 @@ def main():
                     "libc_dir took the flat fall-back for a foreign target")
         print("PASS discovery: targets.libc_dir resolves the per-target "
               "layout with the x86 fall-back")
+
+        # (g) A stale tree where the compiler's own directory still holds
+        # the flat pre-target artifacts beside the per-target subdirectory:
+        # every root's <target>/ candidate is considered before any flat
+        # one, so the fresh archive in libgs_c/<target>/ is named and the
+        # stale flat file is not. (Both files are valid x86-64; only the
+        # precedence distinguishes them, as the e_machine check cannot.)
+        with tempfile.TemporaryDirectory(prefix="gs-disc-") as tmp:
+            exe = relocated_goose(tmp)
+            bindir = os.path.dirname(exe)
+            for name in ("libgs_c.a", "crt0.o"):
+                shutil.copy2(os.path.join(per_target, name), bindir)
+            os.symlink(INCLUDE, os.path.join(bindir, "include"))
+            fresh = os.path.join(bindir, "libgs_c", TARGET)
+            shutil.copytree(per_target, fresh)
+            code, out = goose_dryrun(None, tmp, exe)
+            require(code == 0, "dry-run in a stale-mixed tree failed:\n" + out)
+            require(os.path.join(fresh, "libgs_c.a") in out,
+                    "the per-target archive was not preferred:\n" + out)
+            require(os.path.join(bindir, "libgs_c.a") not in out,
+                    "the stale flat archive masked the per-target one:\n" + out)
+        print("PASS discovery: the target subdirectory wins over a stale "
+              "flat archive")
+
+        # (h) A flat directory holding aarch64 artifacts is not accepted
+        # as the fall-back of the x86-64 target: the e_machine check
+        # refuses it whatever the layout. (For a foreign target the flat
+        # candidate is additionally never added at all, the rule case (i)
+        # and the generator's libc_dir state; that half becomes observable
+        # only when --target names a foreign target.)
+        with tempfile.TemporaryDirectory(prefix="gs-disc-") as tmp:
+            exe = relocated_goose(tmp)
+            bindir = os.path.dirname(exe)
+            bad = os.path.join(work, "flat-foreign.a")
+            code, out = run(["ar", "qc", bad, foreign])
+            require(code == 0, "ar qc failed:\n" + out)
+            shutil.copy2(bad, os.path.join(bindir, "libgs_c.a"))
+            shutil.copy2(foreign, os.path.join(bindir, "crt0.o"))
+            os.symlink(INCLUDE, os.path.join(bindir, "include"))
+            code, out = goose_dryrun(None, tmp, exe)
+            require(code != 0,
+                    "a flat directory of foreign artifacts was accepted:\n"
+                    + out)
+            require("not this target" in out,
+                    "the refusal does not say 'not this target':\n" + out)
+        print("PASS discovery: a foreign flat directory is not a fall-back")
+
+        # (i) A directory whose name is the target's own answers directly
+        # from it: GOOSE_LIBC_PATH may name the target's directory (the
+        # per-target default this build configures, a package's
+        # libgs_c/<target>/, or a hand-set root), and its flat file names
+        # are then the target's files.
+        with tempfile.TemporaryDirectory(prefix="gs-disc-") as tmp:
+            exe = relocated_goose(tmp)
+            named = os.path.join(tmp, "shipped", TARGET)
+            os.makedirs(named)
+            shutil.copy2(os.path.join(per_target, "libgs_c.a"), named)
+            shutil.copy2(os.path.join(per_target, "crt0.o"), named)
+            os.symlink(INCLUDE, os.path.join(named, "include"))
+            code, out = goose_dryrun(named, tmp, exe)
+            require(code == 0, "a directory named for the target failed:\n"
+                    + out)
+            require(os.path.join(named, "libgs_c.a") in out,
+                    "the target-named directory was not used:\n" + out)
+        print("PASS discovery: a directory named for the target is accepted")
     except RuntimeError as e:
         return fail(str(e))
     finally:

@@ -128,11 +128,13 @@ def libgs_c_targets(build, config):
     made: build/libgs_c/<target>/ (src/libgs_c/CMakeLists.txt).
 
     libgs_c is built only where the target table names a host target
-    (src/libgs_c/CMakeLists.txt is added just there). A multi-config
-    generator writes the archive under the configuration directory while
-    the custom-command crt0.o stays beside the target directory, so the
-    two artifacts are looked up on their own; a target missing either one
-    is not listed."""
+    (src/libgs_c/CMakeLists.txt is added just there). The archive output
+    directory carries a `$<0:>` suffix, so even a multi-config generator
+    writes it into the target directory, beside the custom-command crt0.o;
+    each artifact is still looked up on its own across the configuration
+    root too, so a tree made by an older or unusual layout is used rather
+    than silently dropped, and a target missing either artifact is not
+    listed."""
     roots = [build / "libgs_c", build / config / "libgs_c"]
     found = []
     seen = set()

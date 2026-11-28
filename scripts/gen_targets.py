@@ -47,8 +47,10 @@ DEFAULT_PY = os.path.join(ROOT, "test", "freestanding", "targets.py")
 SCHEMA_VERSION = 1
 
 # The target whose pre-target builds left libgs_c.a and crt0.o in the search
-# root itself: the only one whose flat fall-back libc_dir (and the driver's
-# candidate list) keeps. Any other target needs its own subdirectory.
+# root itself: libc_dir's flat fall-back serves it alone. The driver's
+# candidate list adds it, and additionally any directory named after the
+# target itself (GOOSE_LIBC_PATH may point straight at one); every other
+# root only offers the per-target subdirectory.
 FLAT_FALLBACK_TARGET = "x86_64-linux"
 
 # The per-target fields every representation carries, in this order.
@@ -191,6 +193,13 @@ def render_h(spec):
     out.append("#include <cstddef>")
     out.append("#include <cstdint>")
     out.append("#include <cstring>")
+    out.append("")
+    out.append("// The one target whose pre-target search root held its artifacts")
+    out.append("// directly; FindGsLibc takes flat candidates for it (and for any")
+    out.append("// directory named after the target). Everything else needs the")
+    out.append("// subdirectory. The same constant drives libc_dir in the Python")
+    out.append("// view.")
+    out.append("#define GS_FLAT_TARGET " + c_string(FLAT_FALLBACK_TARGET))
     out.append("")
     out.append("struct TargetSpec {")
     out.append("    const char* name;")

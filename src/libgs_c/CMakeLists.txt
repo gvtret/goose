@@ -157,10 +157,16 @@ add_library(libgs_c STATIC
     thread/sync.c
     thread/tls.c)
 # The target is libgs_c, the archive is libgs_c.a in the target directory
-# under the build directory.
+# under the build directory. The `$<0:>` suffix pins that directory even on
+# a multi-config generator, which would otherwise append the configuration
+# subdirectory to a set output directory: the layout is
+# build/libgs_c/<target>/ on every generator, which is what FindGsLibc and
+# scripts/package_release.py look for. crt0.o and the manifest are written
+# by custom commands to absolute paths, so no generator appends a config
+# directory to them.
 set_target_properties(libgs_c PROPERTIES
     OUTPUT_NAME gs_c
-    ARCHIVE_OUTPUT_DIRECTORY "${GS_LIBC_OUT}")
+    ARCHIVE_OUTPUT_DIRECTORY "${GS_LIBC_OUT}/$<0:>")
 # -nostdinc first, then the compiler headers and ours.
 target_compile_options(libgs_c PRIVATE
     "SHELL:${GS_C_INCLUDE_LINE}"

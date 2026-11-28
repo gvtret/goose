@@ -205,10 +205,21 @@ include("${CMAKE_BINARY_DIR}/targets.cmake")
 # its compiler, which the search finds without these. Empty on a host the
 # target table names no Linux target for.
 if(GS_HOST_TARGET)
-    set(GOOSE_LIBC_PATH "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}"
-        CACHE PATH "libgs_c.a's directory")
-    set(GOOSE_LIBC_CRT0 "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}/crt0.o"
-        CACHE FILEPATH "crt0.o")
+    set(gs_libc_default "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}")
+    if(GOOSE_LIBC_PATH STREQUAL "${CMAKE_BINARY_DIR}")
+        # A cache from before the artifacts moved, holding the old default,
+        # not a value anyone chose: follow the artifacts. Without FORCE a
+        # CACHE entry keeps its stale value, and the flat directory it
+        # names holds the previous build's archive. A directory someone
+        # set for packaging is left alone, as is a tree already at the
+        # per-target default.
+        set(GOOSE_LIBC_PATH "${gs_libc_default}" CACHE PATH
+            "libgs_c.a's directory" FORCE)
+        set(GOOSE_LIBC_CRT0 "${gs_libc_default}/crt0.o" CACHE FILEPATH
+            "crt0.o" FORCE)
+    endif()
+    set(GOOSE_LIBC_PATH "${gs_libc_default}" CACHE PATH "libgs_c.a's directory")
+    set(GOOSE_LIBC_CRT0 "${gs_libc_default}/crt0.o" CACHE FILEPATH "crt0.o")
     set(GOOSE_LIBC_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/src/libgs_c/include"
         CACHE PATH "libgs_c's headers")
 else()
