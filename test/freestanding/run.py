@@ -130,11 +130,17 @@ def fail(message):
 
 
 def run_cmd(cmd, timeout=60, what=None, **kwargs):
-    """subprocess.run with a timeout; a hang raises RuntimeError
-    ("<what> timed out after Ns") instead of TimeoutExpired, so callers
-    print FAIL rather than a traceback."""
+    """subprocess.run with a timeout. A hang raises RuntimeError
+    ("<what> timed out after Ns") instead of TimeoutExpired, and a
+    program that is not in PATH raises RuntimeError ("<tool> is not
+    installed") instead of FileNotFoundError, so callers print FAIL
+    rather than a traceback: the harness fails on a missing tool, it
+    never skips past one."""
     try:
         return subprocess.run(cmd, timeout=timeout, **kwargs)
+    except FileNotFoundError:
+        raise RuntimeError("%s is not installed"
+                           % os.path.basename(str(cmd[0]))) from None
     except subprocess.TimeoutExpired:
         if what is None:
             what = " ".join(os.path.basename(str(part)) for part in cmd[:2])

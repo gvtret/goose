@@ -215,14 +215,20 @@ def require(condition, message):
 
 def required_tools(spec):
     """The tools the gates below run by name for this target. check.py
-    checks them before anything else: a missing required tool is a FAIL,
-    never a silent skip. The disassembler depends on the architecture:
-    GNU objdump cannot read aarch64 on some hosts, llvm-objdump can."""
-    tools = ["file", "readelf", "nm", "ldd", "strace", "ar"]
+    checks them before anything else: a missing required tool is a
+    FAIL, never a silent skip. The compilers belong here too - the
+    target's own (what run.py will exec: $CC for the default target,
+    its default_cc otherwise) and the aarch64-linux cross compiler the
+    ABI probe compiles with inside every gate run. The disassembler
+    depends on the architecture: GNU objdump cannot read aarch64 on
+    some hosts, llvm-objdump can."""
+    tools = [fixture_run.cc_for(spec["name"]),
+             targets.TARGETS["aarch64-linux"]["default_cc"]]
+    tools += ["file", "readelf", "nm", "ldd", "strace", "ar"]
     tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
     if spec["qemu"]:
         tools.append(spec["qemu"])
-    return tools
+    return list(dict.fromkeys(tools))  # keep order, drop the duplicate cc
 
 
 def _is_static(path):
@@ -325,12 +331,19 @@ def defined_symbols(path):
     return names
 
 
-# Link-end markers the target's linker emits as globals and the manifest
-# (correctly) does not name: link artifacts, not library symbols. The
-# x86-64 set is the historical one in check_manifest; aarch64's bfd adds
-# these spellings. A target absent from this map gets no extra.
+# Link-end/bss-boundary markers the target's linker emits as globals
+# but the manifest (correctly) does not name: link artifacts, not
+# library symbols. Provenance: nm -g --defined-only on the real
+# aarch64-linux links of this profile (2026-11-28) - x86-64's ld
+# leaves these anonymous or local, aarch64's bfd writes the extra
+# spellings. A target absent from this map gets no extra.
 EXPECTED_MANIFEST_EXTRA = {
-    "aarch64-linux": {"__bss_end__", "__end__", "_bss_end__"},
+    "aarch64-linux": {
+        "__bss_start__",   # start of the .bss block
+        "__bss_end__",     # end of the .bss block
+        "__end__",         # end of the data image (program break)
+        "_bss_end__",      # legacy spelling of the .bss end
+    },
 }
 
 
@@ -353,6 +366,21 @@ def check_markers(path):
         require(marker not in text, "glibc marker in binary: " + marker)
 
 
+def chroot_route_refused(proc):
+    """True only when the route tools themselves said no: lines with the
+    concrete prefixes unshare: and chroot: (Operation not permitted is
+    the usual reason). A payload that merely printed one of these words
+    while failing on its own must not trigger the sudo retry."""
+    if proc.returncode == 0:
+        return False
+    for line in proc.stderr.splitlines():
+        if line.startswith("unshare:"):
+            return True
+        if line.startswith("chroot:") and "Operation not permitted" in line:
+            return True
+    return False
+
+
 def chroot_run(path, tmp, spec):
     """Copy the binary into an empty root and run it there.
 
@@ -361,8 +389,9 @@ def chroot_run(path, tmp, spec):
     with sudo env. A target that cannot run natively needs its emulator
     inside the root too: the static qemu is copied in and becomes the
     interpreter of the chrooted command. unshare -r is tried first (no
-    password), sudo chroot as the fallback; a machine with neither
-    fails with a message, not a traceback.
+    password), sudo chroot as the fallback; which() decides which route
+    exists, and a machine with neither fails with a message, not a
+    traceback.
     """
     root = os.path.join(tmp, "root")
     os.makedirs(root, exist_ok=True)
@@ -376,27 +405,23 @@ def chroot_run(path, tmp, spec):
         prefix = ["/" + os.path.basename(qemu)]
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    try:
-        # The payload runs under sh, not as the namespace's pid 1: the
-        # kernel refuses the default action of a fatal signal for pid 1,
-        # so a binary that dies on a trap (or a segfault) would hang the
-        # chroot run until the timeout instead of reporting its death
-        # through sh's exit status.
+    proc = None
+    # The payload runs under sh, not as the namespace's pid 1: the
+    # kernel refuses the default action of a fatal signal for pid 1,
+    # so a binary that dies on a trap (or a segfault) would hang the
+    # chroot run until the timeout instead of reporting its death
+    # through sh's exit status.
+    if shutil.which("unshare"):
         proc = run(["unshare", "-r", "-m", "-p", "-f", "sh", "-c", '"$@"',
                     "--", "chroot", root] + prefix + ["/" + name],
                    env=env, timeout=60)
-    except FileNotFoundError:
-        proc = None
-    if proc is None or (proc.returncode != 0 and
-                        ("Operation not permitted" in proc.stderr or
-                         "unshare" in proc.stderr)):
-        try:
-            proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
-                        root] + prefix + ["/" + name], timeout=60)
-        except FileNotFoundError:
-            raise RuntimeError("no chroot path: neither the unshare -r -m -p -f "
-                               "route nor the sudo chroot fallback is "
-                               "available (fail, not skip)")
+    if proc is None or chroot_route_refused(proc):
+        if not shutil.which("sudo"):
+            raise RuntimeError("no chroot path: neither the unshare "
+                               "-r -m -p -f route nor the sudo chroot "
+                               "fallback is available (fail, not skip)")
+        proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
+                    root] + prefix + ["/" + name], timeout=60)
     return proc
 
 
@@ -443,7 +468,8 @@ def check_strace(path, tmp, spec):
     a cross target the traced command is the static qemu with the program
     in its argv ([qemu, path]): the static emulator keeps the trace free
     of the host loader's own opens, and "started" flips when the execve
-    line carries the program's path there."""
+    line carries the program's path there. If the trace never names the
+    program the check fails too - a vacuous pass is not a pass."""
     prefix = []
     if spec["qemu"]:
         prefix = [chroot_qemu(spec)]
@@ -460,11 +486,17 @@ def check_strace(path, tmp, spec):
     started = False
     for line in (proc.stdout + proc.stderr).splitlines():
         rest = re.sub(r'^(?:\[pid\s+\d+\]|\d+)\s+', "", line)
-        if rest.startswith("execve(") and prog in rest:
+        if rest.startswith("execve(") and (path in rest or prog in rest):
             started = True
             continue
         if started and bad.search(rest) and "= -1" not in rest:
             raise RuntimeError("program opened a system library: " + line)
+    # A trace that never named the program in any execve argv proves
+    # nothing: the gate must fail, not pass vacuously. (path as given
+    # and its realpath both match, so a symlinked TMPDIR cannot hide
+    # the run.)
+    require(started, "strace never reported the execve of " + path
+            + " in argv: the system-library check did not run")
 
 
 def check_program(goose, path, expected, sym, tmp, spec):
