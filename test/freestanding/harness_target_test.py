@@ -164,23 +164,40 @@ def case_strace_argv_full():
     string to 32 bytes without -s. A native run matches on the
     filename; a cross run names the program inside qemu's argv, so the
     full guest path only appears when the traced command raises the
-    limit. The binary is built by run.py itself against the tree's
-    aarch64 artifacts, exactly as the gate builds it, and it stays a
-    stub that traps - check_strace only parses the trace."""
+    limit.
+
+    The binary here is a two-instruction aarch64 stub, not the t_hello
+    fixture: the case is about how check_strace parses qemu's argv, and
+    the fixture only links once the port has its TLS and stdio tasks
+    (the harness gate must not depend on how far the port has got). The
+    stub is built with the same compiler and the same target flags the
+    fixture link uses, so a change to either still reaches this case."""
     spec = targets.TARGETS["aarch64-linux"]
     with tempfile.TemporaryDirectory(prefix="gs-strace-cut-") as tmp:
         exe = os.path.join(tmp, "t_hello")
         require(len(exe) > 32,
                 "the case needs a guest path past strace's 32-byte "
                 "default cut, got: " + exe)
-        proc = subprocess.run([sys.executable, os.path.join(HERE, "run.py"),
-                               "--fixture", "t_hello", "--target",
-                               spec["name"], "--exe", exe],
-                              cwd=HERE, capture_output=True, text=True,
-                              timeout=600)
-        require(os.path.isfile(exe),
-                "run.py --fixture t_hello --target " + spec["name"]
-                + " left no binary to trace:\n" + proc.stdout + proc.stderr)
+        src = os.path.join(tmp, "entry.S")
+        with open(src, "w") as f:
+            # exit_group(0): the program has to start, that is all.
+            f.write("    .text\n"
+                    "    .globl _start\n"
+                    "_start:\n"
+                    "    mov x8, #94\n"
+                    "    mov x0, #0\n"
+                    "    svc #0\n")
+        compile_flags, link_flags = fixture_run.flags_for(spec["name"])
+        cmd = ([fixture_run.cc_for(spec["name"])] + compile_flags +
+               link_flags + [src, "-o", exe])
+        proc = subprocess.run(cmd, cwd=HERE, capture_output=True,
+                              text=True, timeout=600)
+        require(proc.returncode == 0 and os.path.isfile(exe),
+                " ".join(cmd) + " left no binary to trace:\n"
+                + proc.stdout + proc.stderr)
+        require(fixture_run.elf_machine_ok(exe, spec["name"]),
+                "the stub is not an " + spec["name"] + " ELF:\n"
+                + " ".join(cmd))
         acceptance.check_strace(exe, tmp, spec)
     print("PASS harness: check_strace matches the full guest path "
           "inside qemu's argv")

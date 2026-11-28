@@ -6,15 +6,21 @@
 # ...) in src/libgs_c/CMakeLists.txt, where $<TARGET_FILE:libgs_c> feeds
 # libgs_c-sym-check and `cmake --build --target libgs_c` keeps working.
 
-# The first stage of the aarch64-linux port: the arch-neutral core files
-# that compile for aarch64 as they are. The port tasks 7-9 grow this
-# list to GS_TARGET_AARCH64_LINUX_LIB_SOURCES; task 11 checks the
-# equality, so until then the list only has to stay a subset of the
-# target's lib_sources (gs_check_target_sources, run by the
-# CMakeLists before the compiler lookup, so a machine without the cross
-# gcc enforces it too). The test libc_discover_test.py parses this one
-# line, so it stays a single literal.
-set(GS_AARCH64_STAGE_SOURCES "core/strings.c;core/qsort.c;core/builtins.c")
+# The aarch64-linux port's stage list: the sources that compile for
+# aarch64 as they are. Task 4 started it with the arch-neutral core
+# files; task 7 added the syscall ABI (`arch/aarch64/syscall.S`) and the
+# C side of the entry point (`core/start.c`) with the syscalls a program
+# needs to print and exit (`core/errno.c`, `os/linux/syscalls.c`,
+# `os/linux/file.c`, `os/linux/process.c`). The list stops where the
+# arch-bound code begins: `thread/tls.c` (arch_prctl) and `stdio/file.c`
+# (core/lock.h's pause) are both port task 8, so `__gs_start_c` still has
+# no `__gs_tls_init` to call and `exit` no `fflush`. Task 11 checks the
+# equality with the target's full list; until then this only has to stay
+# a subset of lib_sources (gs_check_target_sources, run by the CMakeLists
+# before the compiler lookup, so a machine without the cross gcc enforces
+# it too). The test libc_discover_test.py parses this one line, so it
+# stays a single literal.
+set(GS_AARCH64_STAGE_SOURCES "core/strings.c;core/qsort.c;core/builtins.c;core/errno.c;core/start.c;arch/aarch64/syscall.S;os/linux/syscalls.c;os/linux/file.c;os/linux/process.c")
 
 # gs_check_target_sources(<target> <src-list>): the src-list is a subset
 # of the target profile's lib_sources and present in src/libgs_c. A

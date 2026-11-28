@@ -340,7 +340,6 @@ TARGETS = {
     "elf_machine": "0xb7",
     "pending_sources": [
       "arch/aarch64/setjmp.S",
-      "arch/aarch64/syscall.S",
       "arch/aarch64/thread_start.S"
     ]
   },
