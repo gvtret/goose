@@ -214,7 +214,9 @@ The profile's limits are deliberate:
   that needs another compiler helper does not link.
 - Float formatting is basic: `%f`, `%e` and `%g` keep at most 18 fraction
   digits, `%g` does not trim trailing zeros, and `fma` computes `x*y+z`
-  without the fused rounding.
+  with two roundings - except on aarch64 and on x86-64 built for AVX2 or
+  past it, where the target has the fused instruction and `mul_add`
+  rounds once (`GS_MUL_ADD_BASE`).
 - Math comes from the vendored musl 1.2.5 subset
   (`src/libgs_c/math/musl`): the 40 transcendental functions the runtime
   calls plus `scalbn`/`scalbnf`. Accuracy is held within 2 ULP of a

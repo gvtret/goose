@@ -580,10 +580,16 @@ def goose_apps_case(goose, name, target):
 
 
 def compile_runtime_case(goose, target):
-    """Compile goose's emitted runtime against our headers, at -O2 and -O0."""
+    """Compile goose's emitted runtime against our headers, at -O2 and -O0,
+    and run the division probe on the target's own instructions."""
     program_target(target)
+    # Any outlined-atomic helper (__aarch64_ldadd4_acq_rel and
+    # __aarch64_ldadd8_acq_rel, measured at both levels) appears as soon as
+    # -mno-outline-atomics is dropped from the target's profile, so the
+    # prefix guards that flag instead of a bug already fixed. __multi3 stays
+    # out: the 128-bit multiply lowers to mul/umulh and never calls it.
     bad = ("__libc_start_main", "__tls_get_addr", "__uflow",
-           "__stack_chk_fail", "__udivti3", "__umodti3")
+           "__stack_chk_fail", "__udivti3", "__umodti3", "__aarch64_")
     with tempfile.TemporaryDirectory(prefix="gs-runtime-") as tmp:
         src = os.path.join(tmp, "runtime.c")
         proc = run_cmd([goose, "--emit-runtime", src], timeout=600,
@@ -599,7 +605,7 @@ def compile_runtime_case(goose, target):
             if proc.returncode != 0 or helper not in proc.stdout:
                 raise RuntimeError("libgs_c.a does not provide " + helper)
         cc = cc_for(target)
-        cflags, _ = flags_for(target)
+        cflags, ldflags = flags_for(target)
         for opt in ("-O2", "-O0"):
             obj = os.path.join(tmp, "runtime%s.o" % opt.replace("-", ""))
             cmd = ([cc] + cflags + [opt] + include_flags(cc) +
@@ -616,6 +622,31 @@ def compile_runtime_case(goose, target):
             for name in bad:
                 if name in proc.stdout:
                     raise RuntimeError("%s is referenced at %s" % (name, opt))
+        # rt_divu.c checks the 128/64 division behind GS_DIVU on the
+        # target's own instructions: the composite path against x / d and
+        # the direct call against q * d + rem == hi:0...0, with 64-bit
+        # arithmetic only. Build and run it at the runtime's two levels.
+        spec = spec_for(target)
+        lib_dir = targets.libc_dir(target)
+        crt0 = os.path.join(lib_dir, spec["crt0"])
+        archive = os.path.join(lib_dir, "libgs_c.a")
+        probe = os.path.join(HERE, "rt_divu.c")
+        for opt in ("-O2", "-O0"):
+            exe = os.path.join(tmp, "rt_divu" + opt.replace("-", ""))
+            cmd = ([cc] + cflags + [opt] + include_flags(cc) + ldflags +
+                   [probe, crt0, archive, "-o", exe])
+            proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
+                           what=cc + " rt_divu " + opt)
+            if proc.returncode != 0:
+                raise RuntimeError("rt_divu %s failed to build:\n" % opt +
+                                   proc.stdout + proc.stderr)
+            proc = run_cmd(qemu_prefix(target) + [exe], timeout=300,
+                           capture_output=True, text=True,
+                           what="rt_divu " + opt)
+            if proc.returncode != 0:
+                raise RuntimeError("rt_divu %s exited %d: stdout=%r stderr=%r"
+                                   % (opt, proc.returncode, proc.stdout,
+                                      proc.stderr))
         print("PASS --compile-runtime: runtime compiles freestanding at -O2 and -O0")
     return 0
 

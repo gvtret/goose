@@ -742,6 +742,25 @@ static uint64_t gs_div128_u64(uint64_t hi, uint64_t d, uint64_t *rem) {
     __asm__("divq %[d]" : "=a"(q), "=d"(r) : [d] "r"(d), "a"((uint64_t)0), "d"(hi));
     *rem = r;
     return q;
+#elif defined(__aarch64__)
+    /* aarch64 divides 64 bits by 64 (`udiv`/`msub`), never 128 by 64, and
+       no libgcc helper may be linked in. hi < d, so the high half leaves
+       the remainder at hi, and 64 shift-subtract steps on the zero low
+       half give the quotient. The remainder stays below d, but its shift
+       can carry out of 64 bits when d > 2^63; the carry means the value
+       is already >= d, and one subtraction (mod 2^64) brings it below d
+       again. */
+    uint64_t q = 0, r = hi;
+    for (int i = 63; i >= 0; --i) {
+        uint64_t carry = r >> 63;
+        r <<= 1;
+        if (carry || r >= d) {
+            r -= d;
+            q |= (uint64_t)1 << i;
+        }
+    }
+    *rem = r;
+    return q;
 #else
     unsigned __int128 n = (unsigned __int128)hi << 64;
     *rem = (uint64_t)(n % d);
