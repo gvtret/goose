@@ -441,7 +441,8 @@ Expected: `ok hello`, `ok tls`, `ok thread`, rc 0. Worker-seed проверяе�
 
 - [ ] **Step 5: Коммит**
 
-Run: `python3 test/freestanding/check.py --target aarch64-linux` (пока без selftest и приложений: ожидаемо падает на сигналах и математике - это задачи 9 и 11) и `python3 test/freestanding/check.py --exe build/goose`.
+Run: `python3 test/freestanding/check.py --target aarch64-linux` (пока без selftest и приложений: фактически встаёт раньше - на `--compile-runtime`
+  (`__udivti3`, задача 10), а не на сигналах и математике; проверено в задаче 8) и `python3 test/freestanding/check.py --exe build/goose`.
 Commit: `libc: thread-local storage and pthreads for aarch64`
 
 ### Task 9: Сигналы, setjmp, математика
