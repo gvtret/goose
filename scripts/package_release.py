@@ -10,8 +10,10 @@ directory:
   goose[.exe]          the compiler, with the blessed packages compiled in
   stdlib/              the standard library
   tcclib/              TinyCC's headers and support archive, for in-process runs
-  libgs_c/             the freestanding profile's archive, startup object and
-                       headers (Linux x86-64 builds only; other hosts skip it)
+  libgs_c/             the freestanding profile's shared headers, plus the
+                       archive and startup object of each target the build
+                       made in a libgs_c/<target>/ directory (hosts that
+                       build no libgs_c skip the whole directory)
   pkg/<package>/       each builtin package's Goose sources, sidecar, docs and
                        license, without its vendored dependencies (third_party/);
                        lib/ holding the static libraries a `goose build` of a
@@ -121,18 +123,33 @@ def host_builds_libgs_c():
         "x86_64", "amd64")
 
 
-def libgs_c_artifacts(build, config):
-    """(libgs_c.a, crt0.o) as this build made them, each looked up on its
-    own; None marks one the build did not make.
+def libgs_c_targets(build, config):
+    """[(target, libgs_c.a, crt0.o)] for every target directory the build
+    made: build/libgs_c/<target>/ (src/libgs_c/CMakeLists.txt).
 
-    libgs_c is built only on Linux x86-64 (src/libgs_c/CMakeLists.txt is
-    added just there). A multi-config generator writes libgs_c.a under the
-    configuration directory (the parent CMakeLists.txt appends the config)
-    while crt0.o stays in the build directory, so the two artifacts are not
-    necessarily side by side."""
-    directories = (build / config, build)
-    return (first_existing(directories, "libgs_c.a"),
-            first_existing(directories, "crt0.o"))
+    libgs_c is built only where the target table names a host target
+    (src/libgs_c/CMakeLists.txt is added just there). A multi-config
+    generator writes the archive under the configuration directory while
+    the custom-command crt0.o stays beside the target directory, so the
+    two artifacts are looked up on their own; a target missing either one
+    is not listed."""
+    roots = [build / "libgs_c", build / config / "libgs_c"]
+    found = []
+    seen = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for directory in sorted(root.iterdir()):
+            name = directory.name
+            if name in seen or not directory.is_dir():
+                continue
+            seen.add(name)
+            directories = [other / name for other in roots if other.is_dir()]
+            archive = first_existing(directories, "libgs_c.a")
+            crt0 = first_existing(directories, "crt0.o")
+            if archive and crt0:
+                found.append((name, archive, crt0))
+    return found
 
 
 def package_libraries(name, rspdir, build, out):
@@ -210,26 +227,28 @@ def main():
         fail(f"{tcclib} is incomplete: build the compiler first")
     shutil.copytree(tcclib, out / "tcclib")
 
-    # The freestanding library and its startup object travel beside the
-    # compiler, where FindGsLibc looks for them (libgs_c/ next to goose).
-    # Both exist only for a Linux x86-64 build; any other host, or a build
-    # that skipped the target, ships no freestanding profile.
-    libc, crt0 = libgs_c_artifacts(build, args.config)
-    if libc and crt0:
+    # The freestanding libraries and their startup objects travel beside
+    # the compiler, one directory per target, where FindGsLibc looks for
+    # them (libgs_c/<target>/ next to goose; the headers stay shared).
+    # Only hosts of a target-table arch build them; any other host, or a
+    # build that skipped the target, ships no freestanding profile.
+    libc_targets = libgs_c_targets(build, args.config)
+    if libc_targets:
         inc = REPO_ROOT / "src" / "libgs_c" / "include"
-        (out / "libgs_c").mkdir()
-        copy_file(libc, out / "libgs_c" / "libgs_c.a")
-        copy_file(crt0, out / "libgs_c" / "crt0.o")
+        for name, archive, crt0 in libc_targets:
+            target_out = out / "libgs_c" / name
+            target_out.mkdir(parents=True)
+            copy_file(archive, target_out / "libgs_c.a")
+            copy_file(crt0, target_out / "crt0.o")
         shutil.copytree(inc, out / "libgs_c" / "include")
     else:
-        missing = [name for path, name in ((libc, "libgs_c.a"),
-                                           (crt0, "crt0.o")) if not path]
         if not host_builds_libgs_c():
             print("skip libgs_c: the freestanding profile is "
                   "Linux x86-64 only")
         else:
-            print("skip libgs_c: this Linux x86-64 build has no " +
-                  " or ".join(missing) + "; build the freestanding target")
+            print("skip libgs_c: this build made no "
+                  "build/libgs_c/<target>/ artifacts; build the "
+                  "freestanding target")
 
     packages = builtin_packages(build)
     for name, srcdir in packages:

@@ -57,6 +57,7 @@
 #include "lsp_workspace.h"
 #include "lsp_features.h"
 #include "lsp.h"
+#include "targets.h"  // the generated target table: this is its one TU
 
 namespace goose {
 
@@ -73,17 +74,148 @@ string DirOf(const string &path) {
 // starts there however the compiler was started.
 static string compilerpath;
 
-bool FindGsLibc(string &archive, string &crt0, string &include) {
+// The table's arch of the machine this compiler was built for, mirroring
+// cmake/targets.cmake's GS_HOST_TARGET chain: a Linux host of an arch the
+// table knows, and nothing else.
+static const char *HostArch() {
+    #if defined(__linux__) && defined(__x86_64__)
+        return "x86_64";
+    #elif defined(__linux__) && defined(__aarch64__)
+        return "aarch64";
+    #else
+        return nullptr;
+    #endif
+}
+
+// The target profile of this host: the first Linux target of src/targets.json
+// whose arch matches, as GS_HOST_TARGET is chosen in cmake/targets.cmake.
+// Null when the table has no target for this host.
+static const TargetSpec *HostTarget() {
+    auto arch = HostArch();
+    if (!arch) return nullptr;
+    for (size_t i = 0; i < kTargetCount; ++i)
+        if (std::strcmp(kTargets[i].arch, arch) == 0 &&
+            std::strcmp(kTargets[i].os, "linux") == 0)
+            return &kTargets[i];
+    return nullptr;
+}
+
+// The e_machine of an ELF header: bytes 18-19, little-endian. 0 when the
+// bytes are shorter than that or are not an ELF header - a value no target
+// of the table carries. The numeric field, never readelf's "Machine:" text,
+// whose spelling changes with the binutils version.
+static uint16_t ElfHeadMachine(const char *data, size_t size) {
+    if (size < 20 || data[0] != '\x7f' || data[1] != 'E' ||
+            data[2] != 'L' || data[3] != 'F')
+        return 0;
+    return (uint16_t)((unsigned char)data[18] | ((unsigned char)data[19] << 8));
+}
+
+// An e_machine as it reads in a diagnostic.
+static string HexMachine(uint16_t machine) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%x", (unsigned)machine);
+    return buf;
+}
+
+// Whether the file `path` is an ELF object for machine `expected`. `found`
+// takes its e_machine, 0 when the file is not a readable ELF header.
+static bool ElfIsMachine(const string &path, uint16_t expected, uint16_t &found) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        found = 0;
+        return false;
+    }
+    char head[20];
+    size_t n = std::fread(head, 1, sizeof(head), f);
+    std::fclose(f);
+    found = ElfHeadMachine(head, n);
+    return found == expected;
+}
+
+// The first real member of `ar t`'s listing: the GNU index entries ("/" and
+// "//") and the BSD symbol table name symbols, not objects. "" when the
+// listing holds none.
+static string FirstObjectMember(const string &listing) {
+    size_t pos = 0;
+    while (pos < listing.size()) {
+        auto end = listing.find('\n', pos);
+        auto line = listing.substr(pos, end == string::npos ? string::npos : end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line != "/" && line != "//" &&
+                line.rfind("__.SYMDEF", 0) != 0)
+            return line;
+        if (end == string::npos) break;
+        pos = end + 1;
+    }
+    return "";
+}
+
+// Whether the first object member of `archive` is an ELF for `expected`:
+// an archive is only as good as the objects inside it, and the directory
+// or file name proves nothing. `found` takes the member's e_machine, and
+// `member` its name; `why` carries a failure to look at all (a missing or
+// failing `ar`), empty when the verdict came from the header itself.
+static bool ArchiveIsMachine(const string &archive, uint16_t expected,
+                             uint16_t &found, string &member, string &why) {
+    found = 0;
+    member.clear();
+    ProcessResult listing = RunProcess({"ar", "t", archive});
+    if (!listing.started) {
+        why = cat("cannot run ar on ", archive, ": ", listing.output);
+        return false;
+    }
+    if (listing.code != 0) {
+        why = cat("ar t ", archive, " failed: ", listing.output);
+        return false;
+    }
+    member = FirstObjectMember(listing.output);
+    if (member.empty()) {
+        why = cat("ar t lists no object member of ", archive);
+        return false;
+    }
+    ProcessResult object = RunProcess({"ar", "p", archive, member});
+    if (!object.started) {
+        why = cat("cannot run ar on ", archive, ": ", object.output);
+        return false;
+    }
+    if (object.code != 0) {
+        why = cat("ar p ", archive, " ", member, " failed: ", object.output);
+        return false;
+    }
+    found = ElfHeadMachine(object.output.data(), object.output.size());
+    return found == expected;
+}
+
+// Whether the target's libgs_c.a, crt0.o and headers can be found, and
+// whether they are the target's own. `target` names the profile to match;
+// null means this host's. Both artifacts must carry the target's numeric
+// e_machine - the crt0.o directly, the archive through its first member -
+// and a mismatch fails with the path and the values in `err`, because a
+// foreign-architecture library would only break the link or, worse, the
+// program. False, with the reason in `err`, when either artifact or the
+// headers are missing or wrong.
+bool FindGsLibc(string &archive, string &crt0, string &include,
+                const TargetSpec *target, string &err) {
     #if !defined(__linux__)
         (void)archive;
         (void)crt0;
         (void)include;
+        (void)target;
+        err = "this host has no libgs_c target";
         return false;
     #else
-        // Directories that may hold libgs_c.a and crt0.o: an explicit
-        // GOOSE_LIBC_PATH, the build tree's own, then beside the compiler
-        // and in the libgs_c/ directory a release carries, up to the source
-        // tree three levels above a build directory.
+        if (!target) target = HostTarget();
+        if (!target) {
+            err = "no target of the target table matches this host";
+            return false;
+        }
+        // Directories that may hold the target's artifacts, as roots with
+        // subdirectories or themselves as the target's directory: an
+        // explicit GOOSE_LIBC_PATH, the tree this build was configured
+        // with, and beside the compiler - a release ships the library
+        // there (scripts/package_release.py) - up to the source tree three
+        // levels above a build directory.
         vector<string> dirs;
         auto add = [&](string dir) {
             while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
@@ -99,8 +231,15 @@ bool FindGsLibc(string &archive, string &crt0, string &include) {
         #ifdef GOOSE_LIBC_PATH
             add(GOOSE_LIBC_PATH);
         #endif
+        // Within a directory, the target's subdirectory comes first and the
+        // directory itself second: the flat form is where pre-target builds
+        // left their x86-64 artifacts, and a foreign target's files found
+        // that way fail the e_machine check below rather than being linked.
         vector<string> archives, crt0s, includes;
         for (auto &dir : dirs) {
+            archives.push_back(cat(dir, "/", target->name, "/libgs_c.a"));
+            crt0s.push_back(cat(dir, "/", target->name, "/crt0.o"));
+            includes.push_back(cat(dir, "/", target->name, "/include"));
             archives.push_back(cat(dir, "/libgs_c.a"));
             crt0s.push_back(cat(dir, "/crt0.o"));
             includes.push_back(cat(dir, "/include"));
@@ -111,7 +250,8 @@ bool FindGsLibc(string &archive, string &crt0, string &include) {
             if (!path.empty()) v.insert(v.begin(), path);
         };
         // The build's defaults first, then the variables, which prepend
-        // again: an explicit override always wins.
+        // again: an explicit override always wins, over the discovery
+        // order but never over the architecture check.
         #ifdef GOOSE_LIBC_CRT0
             crt0s.push_back(GOOSE_LIBC_CRT0);
         #endif
@@ -128,7 +268,38 @@ bool FindGsLibc(string &archive, string &crt0, string &include) {
                 }
             return false;
         };
-        return first(archives, archive) && first(crt0s, crt0) && first(includes, include);
+        if (!first(archives, archive)) {
+            err = cat("no libgs_c.a for target ", target->name,
+                      " among the searched directories; set GOOSE_LIBC_PATH");
+            return false;
+        }
+        if (!first(crt0s, crt0)) {
+            err = cat("no crt0.o beside ", archive,
+                      "; set GOOSE_LIBC_PATH or GOOSE_LIBC_CRT0");
+            return false;
+        }
+        if (!first(includes, include)) {
+            err = cat("no libgs_c headers beside ", archive,
+                      "; set GOOSE_LIBC_PATH or GOOSE_LIBC_INCLUDE");
+            return false;
+        }
+        uint16_t found = 0;
+        if (!ElfIsMachine(crt0, target->elf_machine, found)) {
+            err = cat("not this target: ", crt0, " has e_machine ",
+                      HexMachine(found), " but target ", target->name, " is ",
+                      HexMachine(target->elf_machine));
+            return false;
+        }
+        string member, why;
+        if (!ArchiveIsMachine(archive, target->elf_machine, found, member, why)) {
+            err = !why.empty()
+                ? why
+                : cat("not this target: ", archive, " (member ", member,
+                      ") has e_machine ", HexMachine(found), " but target ",
+                      target->name, " is ", HexMachine(target->elf_machine));
+            return false;
+        }
+        return true;
     #endif
 }
 
@@ -1631,12 +1802,15 @@ int Main(int argc, char **argv) {
     }
     if (freestanding) {
         // The profile compiles with the host's headers replaced and links
-        // libgs_c's own crt0: Linux x86-64's syscalls are what that library
-        // and its startup code are written against.
-        #if !defined(__linux__) || !defined(__x86_64__)
-            fprintf(stderr, "the freestanding profile is only for Linux x86-64\n");
+        // libgs_c's own crt0: the target it builds is this host's entry of
+        // src/targets.json, the table that says what the library and its
+        // startup code are written against. A host the table names no
+        // Linux target for has no profile.
+        if (!HostTarget()) {
+            fprintf(stderr, "the freestanding profile is only for Linux "
+                            "targets of the target table\n");
             return 1;
-        #endif
+        }
         if (verb != "build") {
             fprintf(stderr, "the freestanding profile is an option of goose build\n");
             return 1;

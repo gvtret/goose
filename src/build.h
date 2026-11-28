@@ -5,6 +5,10 @@
 // source unless -o says otherwise.
 #pragma once
 
+// The generated target table (src/targets.h, one translation unit of its
+// definitions): a target profile, named here only as a pointer.
+struct TargetSpec;
+
 namespace goose {
 
 // In main.cpp: the runtime's text hash, the runtime object's C, and a path's directory.
@@ -12,11 +16,14 @@ string RuntimeVersion();
 string RuntimeObjectSource();
 string DirOf(const string &path);
 
-// In main.cpp: the freestanding library's artifacts, found through
+// In main.cpp: the freestanding artifacts of one target, found through
 // GOOSE_LIBC_PATH/GOOSE_LIBC_CRT0/GOOSE_LIBC_INCLUDE, the paths this build
-// was configured with, or beside the compiler. False when any of them is
-// missing; the three outputs are then unchanged.
-bool FindGsLibc(string &archive, string &crt0, string &include);
+// was configured with, or beside the compiler. `target` names the profile
+// the artifacts must carry, null for this host's. A found crt0.o or archive
+// of a different e_machine is a refusal, not a fallback: `err` then says
+// which file and the values. False when anything is missing or wrong.
+bool FindGsLibc(string &archive, string &crt0, string &include,
+                const TargetSpec *target, string &err);
 
 struct BuildOptions {
     bool debug = false;       // --debug: GS_DEBUG=1, debug information, no C optimization
@@ -49,10 +56,11 @@ inline string CompilerIncludeDir(const string &cc) {
 // What a freestanding runtime object was built for: the contents of
 // libgs_c.a and every header under its include directory. A change to
 // either rebuilds the object rather than reusing one built for the old
-// library. "" when the artifacts cannot be found.
-inline string FreestandingRuntimeHash() {
+// library. "" when the artifacts cannot be found or are not the target's,
+// with that reason in `err`.
+inline string FreestandingRuntimeHash(string &err) {
     string archive, crt0, include, text, blob;
-    if (!FindGsLibc(archive, crt0, include)) return "";
+    if (!FindGsLibc(archive, crt0, include, nullptr, err)) return "";
     if (!LoadFile(archive, text)) return "";
     Append(blob, archive, "\n", text);
     vector<string> headers;
@@ -137,14 +145,14 @@ struct Builder {
     // internal include directory of the selected compiler, then libgs_c's
     // own POSIX headers. Also names the crt0 and the archive a link takes,
     // when the caller asks for them. False, after saying why, when the
-    // library is not where FindGsLibc looks or the compiler cannot name its
-    // include directory.
+    // library is not where FindGsLibc looks, is not of the target's
+    // architecture, or the compiler cannot name its include directory.
     bool FreestandingIncludes(vector<string> &argv, string *crt0 = nullptr,
                               string *archive = nullptr) const {
-        string a, c, include;
-        if (!FindGsLibc(a, c, include)) {
-            ProgressPrint("cannot find libgs_c.a, crt0.o or the libgs_c headers; "
-                          "set GOOSE_LIBC_PATH, GOOSE_LIBC_CRT0 and GOOSE_LIBC_INCLUDE\n");
+        string a, c, include, err;
+        if (!FindGsLibc(a, c, include, nullptr, err)) {
+            ProgressPrint(cat("cannot build the freestanding profile: ",
+                              err.empty() ? "no libgs_c for this host" : err, "\n"));
             return false;
         }
         auto internal = CompilerIncludeDir(tc.cc);
@@ -302,10 +310,11 @@ inline string RuntimeObject(const Builder &b) {
         // compiled with the freestanding flags and against libgs_c's headers.
         // The library's contents are in the key, so a rebuilt archive or an
         // edited header is never paired with an object built for the old one.
-        auto hash = FreestandingRuntimeHash();
+        string err;
+        auto hash = FreestandingRuntimeHash(err);
         if (hash.empty()) {
-            ProgressPrint("cannot hash libgs_c.a and its headers; "
-                          "set GOOSE_LIBC_PATH, GOOSE_LIBC_CRT0 and GOOSE_LIBC_INCLUDE\n");
+            ProgressPrint(cat("cannot hash the freestanding library: ",
+                              err.empty() ? "libgs_c.a and its headers are unreadable" : err, "\n"));
             return "";
         }
         config += cat("-fs", hash);

@@ -2,7 +2,9 @@
 """Harness for the freestanding libgs_c fixtures.
 
 A fixture is a C program linked without the system libc: the program
-object, crt0.o and libgs_c.a from the compiler build directory.
+object, crt0.o and libgs_c.a from the build tree's directory of the
+default target (test/freestanding/targets.py: libc_dir, which keeps the
+pre-target flat layout as a fall-back for x86_64-linux).
 """
 
 import argparse
@@ -13,10 +15,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+import targets
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build")
 LIBGS_INCLUDE = os.path.join(ROOT, "src", "libgs_c", "include")
+
+# Until --target reaches the harness (task 6), every path is the table's
+# default target's: its artifacts, its flags below.
+TARGET = targets.default_target()
+LIBC_DIR = targets.libc_dir(TARGET)
 
 CC = os.environ.get("CC", "cc")
 
@@ -112,13 +121,13 @@ def build(exe, name):
     if not os.path.exists(src):
         return "no such fixture: " + src
     for artifact in ("libgs_c.a", "crt0.o"):
-        path = os.path.join(BUILD, artifact)
+        path = os.path.join(LIBC_DIR, artifact)
         if not os.path.exists(path):
-            return ("missing build/" + artifact +
+            return ("missing " + path +
                     "; build the library first (cmake -B build)")
     cmd = ([CC] + CFLAGS + include_flags() + LDFLAGS +
-           [src, os.path.join(BUILD, "crt0.o"),
-            os.path.join(BUILD, "libgs_c.a"), "-o", exe])
+           [src, os.path.join(LIBC_DIR, "crt0.o"),
+            os.path.join(LIBC_DIR, "libgs_c.a"), "-o", exe])
     proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
                    what="cc build of " + name)
     if proc.returncode != 0:
@@ -294,7 +303,8 @@ def docs_case(package_dir):
     require(package.is_absolute(),
             "--package must be absolute: docs_case runs the packaged "
             "goose with cwd=tempdir")
-    for rel in ("libgs_c/libgs_c.a", "libgs_c/crt0.o", "libgs_c/include/stdio.h",
+    for rel in ("libgs_c/" + TARGET + "/libgs_c.a",
+                "libgs_c/" + TARGET + "/crt0.o", "libgs_c/include/stdio.h",
                 "licenses/musl/COPYRIGHT", "licenses/musl/NOTICE"):
         require((package / rel).exists(), "release package lacks " + rel)
     with tempfile.TemporaryDirectory(prefix="gs-docs-") as tmp:
@@ -371,7 +381,7 @@ def compile_runtime_case(goose):
         if proc.returncode != 0:
             raise RuntimeError("goose --emit-runtime failed:\n" +
                                proc.stdout + proc.stderr)
-        lib = os.path.join(BUILD, "libgs_c.a")
+        lib = os.path.join(LIBC_DIR, "libgs_c.a")
         proc = run_cmd(["nm", "-g", "--defined-only", lib], timeout=60,
                        capture_output=True, text=True)
         for helper in ("__popcountdi2", "__popcountsi2"):
@@ -409,16 +419,16 @@ def math_accuracy_case(out_dir):
     if not os.path.exists(src):
         raise RuntimeError("no such fixture: " + src)
     for artifact in ("libgs_c.a", "crt0.o"):
-        if not os.path.exists(os.path.join(BUILD, artifact)):
-            raise RuntimeError("missing build/" + artifact +
+        if not os.path.exists(os.path.join(LIBC_DIR, artifact)):
+            raise RuntimeError("missing " + os.path.join(LIBC_DIR, artifact) +
                                "; build the library first (cmake -B build)")
     out = os.path.abspath(out_dir)
     os.makedirs(out, exist_ok=True)
     variants = [
         ("freestanding", [CC] + CFLAGS + ["-DGS_MATH_FREESTANDING"] +
          include_flags() + LDFLAGS +
-         [src, os.path.join(BUILD, "crt0.o"),
-          os.path.join(BUILD, "libgs_c.a"), "-o",
+         [src, os.path.join(LIBC_DIR, "crt0.o"),
+          os.path.join(LIBC_DIR, "libgs_c.a"), "-o",
           os.path.join(out, "freestanding")]),
         ("hosted", [CC, "-O2", "-DGS_MATH_GLIBC", src, "-lm",
                     "-o", os.path.join(out, "hosted")]),

@@ -4,6 +4,16 @@
 
 enable_language(ASM)
 
+# The artifacts live under build/libgs_c/<target>/ (design, 4.2). The parent
+# CMakeLists.txt adds this directory only on hosts that build the library;
+# cmake/targets.cmake names that host's target in GS_HOST_TARGET.
+if(NOT GS_HOST_TARGET)
+    message(FATAL_ERROR
+        "GS_HOST_TARGET is empty: cmake/targets.cmake names no target for this host")
+endif()
+set(GS_LIBC_OUT "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}")
+file(MAKE_DIRECTORY "${GS_LIBC_OUT}")
+
 # stddef.h, stdarg.h and the other compiler headers are not copied into
 # libgs_c (design, 5.1): with -nostdinc they come from the internal
 # include directory of the compiler that builds the library.
@@ -146,10 +156,11 @@ add_library(libgs_c STATIC
     thread/stackattr.c
     thread/sync.c
     thread/tls.c)
-# The target is libgs_c, the archive is libgs_c.a, next to the goose binary.
+# The target is libgs_c, the archive is libgs_c.a in the target directory
+# under the build directory.
 set_target_properties(libgs_c PROPERTIES
     OUTPUT_NAME gs_c
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    ARCHIVE_OUTPUT_DIRECTORY "${GS_LIBC_OUT}")
 # -nostdinc first, then the compiler headers and ours.
 target_compile_options(libgs_c PRIVATE
     "SHELL:${GS_C_INCLUDE_LINE}"
@@ -165,7 +176,7 @@ target_include_directories(libgs_c PRIVATE
 
 # crt0.o is built only from crt0.S: __gs_start_c and environ must live in
 # libgs_c.a so that the manifest lists them.
-set(GS_CRT0 "${CMAKE_BINARY_DIR}/crt0.o")
+set(GS_CRT0 "${GS_LIBC_OUT}/crt0.o")
 add_custom_command(
     OUTPUT "${GS_CRT0}"
     COMMAND ${CMAKE_C_COMPILER} ${GS_C_INCLUDE_FLAGS} ${GS_C_CFLAGS}
@@ -184,7 +195,7 @@ add_custom_target(libgs_c-crt0 ALL DEPENDS "${GS_CRT0}")
 # right after the archive, so the manifest can never lag a fresh library
 # (the former ALL custom target did not run on targeted builds).
 add_custom_command(TARGET libgs_c POST_BUILD
-    COMMAND sh -c "nm -g --defined-only ${CMAKE_BINARY_DIR}/libgs_c.a | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${CMAKE_BINARY_DIR}/libgs_c.sym"
+    COMMAND sh -c "nm -g --defined-only $<TARGET_FILE:libgs_c> | awk 'NF==3 && $2 ~ /^[A-Za-z]$/ {print $3}' | sort -u > ${GS_LIBC_OUT}/libgs_c.sym"
     VERBATIM
     COMMENT "Writing libgs_c.sym")
 
@@ -195,7 +206,7 @@ add_custom_command(TARGET libgs_c POST_BUILD
 # the check must also run when the archive itself was not rebuilt.
 add_custom_target(libgs_c-sym-check ALL
     COMMAND ${CMAKE_COMMAND}
-        -DSYM=${CMAKE_BINARY_DIR}/libgs_c.sym
+        -DSYM=${GS_LIBC_OUT}/libgs_c.sym
         -DARCHIVE=$<TARGET_FILE:libgs_c>
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_sym_check.cmake"
     VERBATIM

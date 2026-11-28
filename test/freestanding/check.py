@@ -9,8 +9,8 @@ checks the stack-reserve behavior. It also drives run.py's --profile,
 mathcheck.py and the recorded ULP baseline), so one command covers the
 whole freestanding profile; --docs --package stays a separate pre-merge
 check. The gates accept only --exe build/goose: run.py drives them with
-build/goose, and the math gate also depends on build/libgs_c.a and
-build/crt0.o.
+build/goose, and the math gate also depends on the default target's
+libgs_c.a and crt0.o (test/freestanding/targets.py: libc_dir).
 """
 
 import argparse
@@ -21,6 +21,7 @@ import sys
 import tempfile
 
 import run as fixture_run
+import targets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -514,13 +515,13 @@ def main(argv):
         require(os.path.abspath(args.exe) == os.path.join(BUILD, "goose"),
                 "--exe must be build/goose for the freestanding gates; "
                 "run.py drives the profile, runtime and math gates with "
-                "build/goose, and the math gate also depends on "
-                "build/libgs_c.a and build/crt0.o")
+                "build/goose, and the math gate also depends on the "
+                "target's libgs_c.a and crt0.o under build/libgs_c/<target>")
         goose = os.path.abspath(args.exe)
         if not os.path.isfile(goose):
             return fail("missing compiler: " + goose)
-        build = os.path.dirname(goose)
-        sym = os.path.join(build, "libgs_c.sym")
+        sym = os.path.join(targets.libc_dir(targets.default_target()),
+                           "libgs_c.sym")
         if not os.path.isfile(sym):
             return fail("missing manifest: " + sym)
         uncovered = sorted(

@@ -169,21 +169,6 @@ set(GOOSE_TCC_LIB_PATH "${TCC_STAGE}" CACHE PATH "TinyCC's runtime directory")
 # directories around its executable (StdlibDirs in src/main.cpp); empty, it
 # names no such directory.
 set(GOOSE_STDLIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/stdlib" CACHE PATH "The standard library's directory")
-# libgs_c's artifacts for the --freestanding profile (src/build.h,
-# FindGsLibc in src/main.cpp): where this build tree puts them. A release
-# carries the three beside its compiler, which the search finds without
-# these. Empty on a host that builds no libgs_c.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set(GOOSE_LIBC_PATH "${CMAKE_BINARY_DIR}" CACHE PATH "libgs_c.a's directory")
-    set(GOOSE_LIBC_CRT0 "${CMAKE_BINARY_DIR}/crt0.o" CACHE FILEPATH "crt0.o")
-    set(GOOSE_LIBC_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/src/libgs_c/include"
-        CACHE PATH "libgs_c's headers")
-else()
-    set(GOOSE_LIBC_PATH "" CACHE PATH "libgs_c.a's directory")
-    set(GOOSE_LIBC_CRT0 "" CACHE FILEPATH "crt0.o")
-    set(GOOSE_LIBC_INCLUDE "" CACHE PATH "libgs_c's headers")
-endif()
 # The build targets are data: src/targets.json, with its three generated
 # views (src/targets.h, cmake/targets.cmake, test/freestanding/targets.py)
 # committed beside it. A stale tree is refused here, before anything reads
@@ -213,6 +198,24 @@ if(NOT gs_targets_gen EQUAL 0)
     message(FATAL_ERROR "gen_targets.py failed to write targets.cmake into the build tree")
 endif()
 include("${CMAKE_BINARY_DIR}/targets.cmake")
+
+# libgs_c's artifacts for the --freestanding profile (src/build.h,
+# FindGsLibc in src/main.cpp): the directory this build tree puts the host
+# target's archive, crt0.o and manifest in. A release carries them beside
+# its compiler, which the search finds without these. Empty on a host the
+# target table names no Linux target for.
+if(GS_HOST_TARGET)
+    set(GOOSE_LIBC_PATH "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}"
+        CACHE PATH "libgs_c.a's directory")
+    set(GOOSE_LIBC_CRT0 "${CMAKE_BINARY_DIR}/libgs_c/${GS_HOST_TARGET}/crt0.o"
+        CACHE FILEPATH "crt0.o")
+    set(GOOSE_LIBC_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/src/libgs_c/include"
+        CACHE PATH "libgs_c's headers")
+else()
+    set(GOOSE_LIBC_PATH "" CACHE PATH "libgs_c.a's directory")
+    set(GOOSE_LIBC_CRT0 "" CACHE FILEPATH "crt0.o")
+    set(GOOSE_LIBC_INCLUDE "" CACHE PATH "libgs_c's headers")
+endif()
 
 goose_c_string(goose_tcc_lib_path "${GOOSE_TCC_LIB_PATH}")
 goose_c_string(goose_stdlib_path "${GOOSE_STDLIB_PATH}")
