@@ -57,105 +57,13 @@ set(GS_C_CFLAGS
     -Wall
     -Wextra)
 
-add_library(libgs_c STATIC
-    arch/x86_64/setjmp.S
-    arch/x86_64/sigreturn.S
-    arch/x86_64/start.c
-    arch/x86_64/syscall.S
-    arch/x86_64/thread_start.S
-    core/builtins.c
-    core/errno.c
-    core/malloc.c
-    core/qsort.c
-    core/strings.c
-    math/core.c
-    math/musl/__cos.c
-    math/musl/__cosdf.c
-    math/musl/__expo2.c
-    math/musl/__expo2f.c
-    math/musl/__math_divzero.c
-    math/musl/__math_divzerof.c
-    math/musl/__math_invalid.c
-    math/musl/__math_invalidf.c
-    math/musl/__math_oflow.c
-    math/musl/__math_oflowf.c
-    math/musl/__math_uflow.c
-    math/musl/__math_uflowf.c
-    math/musl/__math_xflow.c
-    math/musl/__math_xflowf.c
-    math/musl/__rem_pio2.c
-    math/musl/__rem_pio2_large.c
-    math/musl/__rem_pio2f.c
-    math/musl/__sin.c
-    math/musl/__sindf.c
-    math/musl/__tan.c
-    math/musl/__tandf.c
-    math/musl/acos.c
-    math/musl/acosf.c
-    math/musl/asin.c
-    math/musl/asinf.c
-    math/musl/atan.c
-    math/musl/atan2.c
-    math/musl/atan2f.c
-    math/musl/atanf.c
-    math/musl/cbrt.c
-    math/musl/cbrtf.c
-    math/musl/cos.c
-    math/musl/cosf.c
-    math/musl/cosh.c
-    math/musl/coshf.c
-    math/musl/exp.c
-    math/musl/exp2.c
-    math/musl/exp2f.c
-    math/musl/exp2f_data.c
-    math/musl/exp_data.c
-    math/musl/expf.c
-    math/musl/expm1.c
-    math/musl/expm1f.c
-    math/musl/hypot.c
-    math/musl/hypotf.c
-    math/musl/log.c
-    math/musl/log10.c
-    math/musl/log10f.c
-    math/musl/log1p.c
-    math/musl/log1pf.c
-    math/musl/log2.c
-    math/musl/log2_data.c
-    math/musl/log2f.c
-    math/musl/log2f_data.c
-    math/musl/log_data.c
-    math/musl/logf.c
-    math/musl/logf_data.c
-    math/musl/pow.c
-    math/musl/pow_data.c
-    math/musl/powf.c
-    math/musl/powf_data.c
-    math/musl/scalbn.c
-    math/musl/scalbnf.c
-    math/musl/sin.c
-    math/musl/sinf.c
-    math/musl/sinh.c
-    math/musl/sinhf.c
-    math/musl/tan.c
-    math/musl/tanf.c
-    math/musl/tanh.c
-    math/musl/tanhf.c
-    os/linux/dir.c
-    os/linux/dlfcn.c
-    os/linux/env.c
-    os/linux/file.c
-    os/linux/process.c
-    os/linux/signal.c
-    os/linux/time.c
-    os/linux/mman.c
-    stdio/file.c
-    stdio/printf.c
-    os/linux/syscalls.c
-    thread/deferred.c
-    thread/pthread.c
-    thread/stackattr.c
-    thread/sync.c
-    thread/tls.c)
+# The host archive is built from the target profile itself: the same
+# GS_TARGET_<stem>_LIB_SOURCES that cmake/targets.cmake generates from
+# src/targets.json, so the library build and the profiles can never list
+# different sources (targets_test.py pins that no literal list returns).
+string(TOUPPER "${GS_HOST_TARGET}" GS_HOST_STEM)
+string(REPLACE "-" "_" GS_HOST_STEM "${GS_HOST_STEM}")
+add_library(libgs_c STATIC ${GS_TARGET_${GS_HOST_STEM}_LIB_SOURCES})
 # The target is libgs_c, the archive is libgs_c.a in the target directory
 # under the build directory. The `$<0:>` suffix pins that directory even on
 # a multi-config generator, which would otherwise append the configuration
@@ -180,15 +88,15 @@ target_include_directories(libgs_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(libgs_c PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/math/musl")
 
-# crt0.o is built only from crt0.S: __gs_start_c and environ must live in
-# libgs_c.a so that the manifest lists them.
+# crt0.o is built only from the target's crt0_src: __gs_start_c and
+# environ must live in libgs_c.a so that the manifest lists them.
 set(GS_CRT0 "${GS_LIBC_OUT}/crt0.o")
 add_custom_command(
     OUTPUT "${GS_CRT0}"
     COMMAND ${CMAKE_C_COMPILER} ${GS_C_INCLUDE_FLAGS} ${GS_C_CFLAGS}
-            -c "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64/crt0.S"
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/${GS_TARGET_${GS_HOST_STEM}_CRT0_SRC}"
             -o "${GS_CRT0}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64/crt0.S" "${CMAKE_C_COMPILER}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${GS_TARGET_${GS_HOST_STEM}_CRT0_SRC}" "${CMAKE_C_COMPILER}"
     COMMENT "Building crt0.o")
 add_custom_target(libgs_c-crt0 ALL DEPENDS "${GS_CRT0}")
 
@@ -218,3 +126,37 @@ add_custom_target(libgs_c-sym-check ALL
     VERBATIM
     COMMENT "Checking libgs_c.sym")
 add_dependencies(libgs_c-sym-check libgs_c)
+
+# Non-host targets: cmake/libgs_c_cross.cmake assembles their archives,
+# crt0.o and manifests with each target's own compiler through custom
+# commands (one project, one CMAKE_C_COMPILER, so no add_library for
+# them). GS_EXTRA_TARGETS names the targets to add; a target whose
+# compiler is not installed is skipped with a status line and stays out
+# of ALL, leaving the host build untouched.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
+
+set(GS_EXTRA_TARGETS "aarch64-linux" CACHE STRING
+    "Non-host targets whose libgs_c artifacts this build assembles")
+set(GS_AARCH64_CC "aarch64-linux-gnu-gcc" CACHE STRING
+    "The compiler program for the aarch64 targets")
+find_program(GS_AARCH64_CC_PROGRAM "${GS_AARCH64_CC}")
+
+foreach(gs_extra ${GS_EXTRA_TARGETS})
+    if(gs_extra STREQUAL GS_HOST_TARGET)
+        # The host target's archive is the add_library() above.
+        continue()
+    endif()
+    if(gs_extra STREQUAL "aarch64-linux")
+        if(NOT GS_AARCH64_CC_PROGRAM)
+            message(STATUS "aarch64-linux skipped: no ${GS_AARCH64_CC}")
+            continue()
+        endif()
+        gs_build_libc_for_target("${gs_extra}" "${GS_AARCH64_CC_PROGRAM}"
+            "${GS_AARCH64_STAGE_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+    else()
+        message(FATAL_ERROR
+            "GS_EXTRA_TARGETS names ${gs_extra}, which has no cross recipe "
+            "yet: the bare-metal port adds it")
+    endif()
+endforeach()

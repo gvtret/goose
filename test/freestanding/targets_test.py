@@ -10,11 +10,12 @@ lists (the bare target's core subset) and the default target. It
 checks pending_sources against the tree in both directions (a pending
 path must be missing, a lib_sources path must be present or pending),
 compiles the generated src/targets.h at -std=c++20 -Wall -Wextra -Werror
-(a missing C++ compiler fails, never a skip), checks the x86_64-linux
-lib_sources against the add_library block of
-src/libgs_c/CMakeLists.txt (a loud SKIP once task 2 replaces that
-block), and runs `scripts/gen_targets.py --check`, so a generated
-file that drifted from the JSON fails, and imports the generated
+(a missing C++ compiler fails, never a skip), checks that
+src/libgs_c/CMakeLists.txt builds libgs_c from the generated
+GS_TARGET_${GS_HOST_STEM}_LIB_SOURCES (while a literal source block is
+still in the file it is matched against lib_sources), and runs
+`scripts/gen_targets.py --check`, so a generated file that drifted from
+the JSON fails, and imports the generated
 test/freestanding/targets.py, checking TARGETS, TARGET_SCHEMA and
 default_target() against the same data. --check-git compares the three
 generated working files against HEAD: a difference or a file not
@@ -24,6 +25,7 @@ committed is a FAIL.
 import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,8 +54,14 @@ AARCH64_ONLY = "-mno-outline-atomics"
 BARE_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
                 "math/core.c", "core/errno_bare.c"]
 # The library's literal source block, while src/libgs_c/CMakeLists.txt
-# still lists it; task 2 replaces it with the generated variable.
+# still lists it; the task 4 rewrite moved the block to the generated
+# variable, and the check then turns to that variable's use.
 ADD_LIBRARY = "add_library(libgs_c STATIC"
+# The spelling the moved block must carry instead of a literal list: the
+# generated per-target variable, expanded through the host stem.
+ADD_LIBRARY_VAR = re.compile(
+    r"add_library\(libgs_c STATIC \$\{GS_TARGET_\$\{GS_HOST_STEM\}"
+    r"_LIB_SOURCES\}\)")
 # A translation unit compiled against the generated header, so a defect
 # in render_h (a swapped initializer, a wrong field type, a missing
 # include) fails this test instead of the build in task 3.
@@ -177,18 +185,27 @@ def cmake_list_sources():
     body = text[start + len(ADD_LIBRARY):end]
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     if not lines or lines[0].startswith("${"):
-        # The literal list is gone (task 2 moves the block to
-        # GS_TARGET_X86_64_LINUX_LIB_SOURCES): there is nothing to match.
+        # The literal list is gone (task 4 moved the block to
+        # GS_TARGET_${GS_HOST_STEM}_LIB_SOURCES): there is nothing to match.
         return None
     return lines
 
 
 def check_cmake_list(by_name):
-    """The x86_64-linux lib_sources and the library build must not drift
-    apart while the CMakeLists still lists the sources literally."""
+    """The library build must not drift apart from the x86_64-linux
+    profile: while the block lists sources literally they must equal
+    lib_sources, and once they are gone the block must build from the
+    generated variable, so the profile stays the single source."""
+    path = os.path.join(ROOT, "src", "libgs_c", "CMakeLists.txt")
     sources = cmake_list_sources()
     if sources is None:
-        print("SKIP: CMakeLists no longer lists sources")
+        text = open(path, encoding="utf-8").read()
+        require(ADD_LIBRARY_VAR.search(text),
+                "src/libgs_c/CMakeLists.txt has no literal source list and "
+                "does not build libgs_c from the generated "
+                "GS_TARGET_${GS_HOST_STEM}_LIB_SOURCES")
+        print("PASS lib_sources: the add_library block names the generated "
+              "target variable")
         return
     want = by_name["x86_64-linux"]["lib_sources"]
     if sources != want:

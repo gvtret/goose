@@ -74,9 +74,9 @@ TARGETS = {
     "lib_sources": [
       "arch/x86_64/setjmp.S",
       "arch/x86_64/sigreturn.S",
-      "arch/x86_64/start.c",
       "arch/x86_64/syscall.S",
       "arch/x86_64/thread_start.S",
+      "core/start.c",
       "core/builtins.c",
       "core/errno.c",
       "core/malloc.c",
@@ -341,8 +341,7 @@ TARGETS = {
     "pending_sources": [
       "arch/aarch64/setjmp.S",
       "arch/aarch64/syscall.S",
-      "arch/aarch64/thread_start.S",
-      "core/start.c"
+      "arch/aarch64/thread_start.S"
     ]
   },
   "aarch64-none": {

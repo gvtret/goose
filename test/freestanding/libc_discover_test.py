@@ -22,9 +22,15 @@ cross-compiler the test fails loudly, it never skips. The cases that
 inspect a search root of their own run a copy of the compiler from an
 isolated directory, because the real build tree's per-target artifacts
 would otherwise win the per-target pass from the roots beside the binary.
+The last cases read the cross artifacts CMake built: the aarch64 archive
+must hold the stage list of cmake/libgs_c_cross.cmake under flat unique
+member names (`ar` keeps only base names, so os/linux/file.c and
+stdio/file.c would collide as file.c.o), every member must read as
+AArch64, and the target's crt0.o and libgs_c.sym must sit beside it.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -119,6 +125,21 @@ def build_foreign_object(tmp):
     require(elf_machine(elf_head(obj)) == AARCH64_MACHINE,
             "the cross object is not aarch64")
     return obj
+
+
+def cross_stage_sources():
+    """The stage list cmake/libgs_c_cross.cmake assembles the aarch64
+    archive from. A missing file or a missing set() line is a failure,
+    never a skip: the archive cases below have nothing to check against
+    without it."""
+    path = os.path.join(ROOT, "cmake", "libgs_c_cross.cmake")
+    require(os.path.isfile(path), "missing " + path)
+    with open(path, encoding="utf-8") as f:
+        match = re.search(r'set\(GS_AARCH64_STAGE_SOURCES "([^"]*)"\)',
+                          f.read())
+    require(match,
+            "cmake/libgs_c_cross.cmake sets no GS_AARCH64_STAGE_SOURCES")
+    return match.group(1).split(";")
 
 
 def main():
@@ -295,6 +316,63 @@ def main():
             require(os.path.join(named, "libgs_c.a") in out,
                     "the target-named directory was not used:\n" + out)
         print("PASS discovery: a directory named for the target is accepted")
+
+        # (j) The cross archive of the task 4 mechanism: CMake assembles
+        # build/libgs_c/aarch64-linux/libgs_c.a from the stage list in
+        # cmake/libgs_c_cross.cmake with the target's own compiler. Every
+        # member must carry the flat unique name `<dir>_<base>.o`: `ar`
+        # stores base names only, and the host archive shows the cost -
+        # os/linux/file.c and stdio/file.c are both file.c.o there.
+        cross = os.path.join(BUILD, "libgs_c", "aarch64-linux")
+        archive = os.path.join(cross, "libgs_c.a")
+        require(os.path.isfile(archive),
+                "the cross archive was not built: missing " + archive)
+        stage = cross_stage_sources()
+        require(stage, "GS_AARCH64_STAGE_SOURCES is empty")
+        cross_libs = targets.TARGETS["aarch64-linux"]["lib_sources"]
+        for src in stage:
+            require(src in cross_libs,
+                    "the aarch64 stage list names " + src
+                    + ", which is not in the target's lib_sources")
+        code, out = run(["ar", "t", archive])
+        require(code == 0, "ar t failed:\n" + out)
+        members = out.split()
+        expected = [src.replace("/", "_") + ".o" for src in stage]
+        require(members == expected,
+                "the cross archive members %r, expected the stage list "
+                "under flat unique names %r" % (members, expected))
+        code, out = run(["readelf", "-h", archive])
+        require(code == 0, "readelf -h failed:\n" + out)
+        machines = [line.split(":", 1)[1].strip()
+                    for line in out.splitlines() if "Machine:" in line]
+        require(len(machines) == len(members),
+                "readelf named %d headers for %d members"
+                % (len(machines), len(members)))
+        require(all(m == "AArch64" for m in machines),
+                "the cross archive members report %r, expected AArch64"
+                % (sorted(set(machines))))
+        print("PASS discovery: the cross archive holds the stage list "
+              "under flat unique member names")
+
+        # (k) Beside the archive: the target's crt0.o has the target's
+        # numeric e_machine (the stub of task 4, the real startup later),
+        # and libgs_c.sym is sorted, unique, and names the arch-neutral
+        # symbols of the stage files.
+        cross_crt0 = os.path.join(cross, "crt0.o")
+        require(os.path.isfile(cross_crt0), "no cross crt0.o at " + cross_crt0)
+        found = elf_machine(elf_head(cross_crt0))
+        require(found == AARCH64_MACHINE,
+                "the cross crt0.o is e_machine 0x%x, expected 0x%x"
+                % (found, AARCH64_MACHINE))
+        sym = os.path.join(cross, "libgs_c.sym")
+        require(os.path.isfile(sym), "no cross manifest at " + sym)
+        with open(sym, encoding="utf-8") as f:
+            names = [line.strip() for line in f if line.strip()]
+        require(names == sorted(set(names)),
+                "the cross manifest is not sorted and unique")
+        for name in ("memcpy", "qsort", "strlen"):
+            require(name in names, "the cross manifest lacks " + name)
+        print("PASS discovery: the cross crt0.o and manifest are built")
     except RuntimeError as e:
         return fail(str(e))
     finally:
