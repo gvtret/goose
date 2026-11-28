@@ -340,22 +340,34 @@ Commit: `test: teach the freestanding harness about build targets`
 - Consumes: `__gs_start_c(int argc, char **argv, char **envp, unsigned long stack_top, unsigned long *auxv)` - контракт как у x86 (`src/libgs_c/arch/x86_64/crt0.S`), аргументы по AAPCS64 в `x0..x4`, возврат не ожидается (после вызова `brk #0`; `ud2` - это x86).
 - Produces: `_start` (align SP 16, argc/argv/envp/auxv из начального стека, вызов `__gs_start_c`, `exit_group`), `__gs_syscall6` (`x8` номер, `x0-x5` аргументы, `svc #0`, `-errno` контракт сохраняется), `write`, `close`, `read`, `exit`, `_Exit`, `_exit`, `pause`.
 
-- [ ] **Step 1: Фикстура как тест**
+- [ ] **Step 1: ABI-проба как тест**
+
+Зелёная `t_hello` в этой задаче НЕдостижима: `__gs_start_c` зовёт `__gs_tls_init`
+(`thread/tls.c:160` - `SYS_arch_prctl` не определён для aarch64), а `exit` идёт через
+`fflush` -> `core/lock.h:12`, который при инстанциации даёт `Error: unknown mnemonic
+'pause'`. Оба файла относятся к задаче 8. Проверено на этом HEAD обе ошибки. Значит
+критерий задачи 7 - самостоятельная проба, а фикстура переезжает в задачу 8.
 
 ```bash
 python3 test/freestanding/run.py --fixture t_hello --target aarch64-linux --check-elf --exe /tmp/gs-a64-hello
 qemu-aarch64 /tmp/gs-a64-hello; echo "rc=$?"
 ```
-Expected до правки: линковка не находит `_start`/`__gs_syscall6` цели.
+Expected до правки: линковка находит `_start` (это заглушка задачи 4 с `brk #0xf000`), но
+запуск под qemu падает по сигналу - заглушка не вызывает `__gs_start_c`.
 
 - [ ] **Step 2: Написать asm**
 
 `crt0.S`: argc берётся из `(sp)`, `argv = sp+8`, `envp` - проход до NULL (`pop` на aarch64 нет), `auxv` - после NULL-терминатора envp, начальный SP сохраняется как `stack_top`; выравнивание стека - `mov x9, sp`, `and x9, x9, #-16`, `mov sp, x9`: форма `and sp, sp, #-16` не ассемблируется (проверено `aarch64-linux-gnu-gcc -c` -> `Error: expected an integer or zero register at operand 2`), SP недопустим как источник AND (immediate); затем `bl __gs_start_c`, `brk #0`. `syscall.S`: обёртка AAPCS64 - номер приходит в `x0`, аргументы `a1..a6` в `x1..x6`, значит `mov x8, x0` и сдвиг `x0..x5` вверх (шестой аргумент берётся из `x6`, а не из стека, как в x86-версии); контракт возврата `-errno` сохраняется.
 
-- [ ] **Step 3: Проверить**
+- [ ] **Step 3: Проверить пробу**
 
-Expected: вывод `ok hello`, rc 0, `readelf -h` -> `Machine: AArch64`, `Type: EXEC`, `nm -u` пуст.
-Run: `python3 test/freestanding/run.py --fixture t_hello --target aarch64-linux --check-elf --exe /tmp/gs-a64-hello && qemu-aarch64 /tmp/gs-a64-hello`.
+Собирается минимальный TU (`-nostdlib -static -no-pie -Wl,-e,_start`), который через новые
+`crt0.S`/`syscall.S` проверяет: распаковку argc/argv/envp/auxv из начального стека,
+`write(1, ...)` через `__gs_syscall6`, возврат `-errno` (открытия несуществующего файла
+дают `ENOENT = 2`), шестью аргументами работает сдвиг `x1..x6` -> `x0..x5`, и выход через
+`exit_group` с заданным кодом.
+Expected: все пробы ok, rc пробы = ожидаемому коду выхода, `readelf -h` -> `Machine:
+AArch64`, `Type: EXEC`, `nm -u` пуст. Зелёной `t_hello` здесь нет - она в шаге 1 задачи 8.
 
 - [ ] **Step 4: Коммит**
 
@@ -365,6 +377,8 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
 
 **Files:**
 - Modify: `src/libgs_c/thread/tcb.h`, `src/libgs_c/thread/tls.c`, `src/libgs_c/thread/pthread.c`
+- Modify: `src/libgs_c/core/lock.h` (`pause` -> `yield`, нужен уже здесь: `exit` идёт
+  через `fflush`, а `fflush` берёт этот lock)
 - Create: `src/libgs_c/arch/aarch64/thread_start.S`
 - Modify: `cmake/libgs_c_cross.cmake` (список aarch64 растёт)
 - Modify: `src/targets.json` (убрать `arch/aarch64/thread_start.S` из `pending_sources`)
@@ -375,11 +389,15 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
 
 - [ ] **Step 1: Тест**
 
+Первым делом - зелёная `t_hello`, перенесённая из задачи 7: она требует ровно этой задачи
+(`__gs_tls_init` без `arch_prctl` и `yield` вместо `pause` в `core/lock.h`).
+
 ```bash
+python3 test/freestanding/run.py --fixture t_hello --target aarch64-linux --check-elf --exe /tmp/gs-a64-hello && qemu-aarch64 /tmp/gs-a64-hello
 python3 test/freestanding/run.py --fixture t_tls --target aarch64-linux --exe /tmp/gs-a64-tls && qemu-aarch64 /tmp/gs-a64-tls; echo "rc=$?"
 python3 test/freestanding/run.py --fixture t_thread --target aarch64-linux --exe /tmp/gs-a64-thread && qemu-aarch64 /tmp/gs-a64-thread; echo "rc=$?"
 ```
-Expected: `ok tls`, `ok thread`, rc 0. Worker-seed проверяется в `t_thread` (это он создаёт поток), `t_tls` проверяет main TP; чтение обязано идти из `TP + R`, а не из `TP + 16`.
+Expected: `ok hello`, `ok tls`, `ok thread`, rc 0. Worker-seed проверяется в `t_thread` (это он создаёт поток), `t_tls` проверяет main TP; чтение обязано идти из `TP + R`, а не из `TP + 16`.
 
 - [ ] **Step 2: Реализовать layout**
 
