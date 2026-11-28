@@ -13,6 +13,16 @@
 ## Global Constraints
 
 - Цели: `x86_64-linux` (по умолчанию для `--freestanding`), `aarch64-linux`, `aarch64-none`. `--target` вне `--freestanding` отвергается; `aarch64-none` не принимается драйвером вообще (только CMake и харнесс).
+- У каждой цели в `src/targets.json` есть `pending_sources` - ровно те пути из
+`lib_sources`, которых ещё нет в дереве: для `aarch64-linux` это
+`arch/aarch64/setjmp.S`, `arch/aarch64/syscall.S`, `arch/aarch64/thread_start.S`,
+`core/start.c`, для `aarch64-none` - `core/errno_bare.c`, для `x86_64-linux` - пусто.
+Генератор требует: каждый элемент `lib_sources` либо существует, либо перечислен в
+`pending_sources`; каждый элемент `pending_sources` обязан НЕ существовать. Задача,
+которая создаёт файл, убирает его из `pending_sources` в том же коммите. Предикат по
+хост-машине и по наличию `crt0.S` запрещены: `CMakeLists.txt:296-300` собирает
+`libgs_c` только на Linux x86-64, а `arch/aarch64/crt0.S` появляется в задаче 7 -
+раньше, чем остальные файлы цели.
 - Единый источник целей - `src/targets.json` с `schema_version: 1`; производные `src/targets.h`, `cmake/targets.cmake`, `test/freestanding/targets.py` генерируются на configure и не правятся руками; тест сверяет regenerate-vs-committed.
 - Общий набор флагов: `-std=c11 -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -ftls-model=local-exec -ffunction-sections -fdata-sections -ffp-contract=off -Wall -Wextra`; пер-целевые дополнения: `-fcf-protection=none` только x86, `-mno-outline-atomics` только aarch64.
 - Линковка программы: `-nostdlib -nostartfiles -static -no-pie -Wl,-e,_start -Wl,--build-id=none -Wl,--gc-sections`; без libc, libm, libgcc.
@@ -81,7 +91,7 @@ Expected: FAIL - `src/targets.json` и генератор ещё не сущес
 
 - [ ] **Step 2: Реализовать JSON и генератор**
 
-`gen_targets.py` принимает `--out-h/--out-cmake/--out-py` (по умолчанию пути репозитория) и режим `--check`: перегенерирует во временные файлы и сравнивает с коммитированными, падая с диффом. Генератор не форматирует "красиво", он детерминирован: ключи в порядке JSON, список флагов - как в JSON. Валидация: три списка обязаны быть списками строк (`isinstance(value, list)` до обхода - строка иначе раскладывается по символам), `name` - строка, `elf_machine` - hex-строка; `lib_sources` цели проверяются на существование только если цель реально собирается в этом дереве, то есть если её `crt0_src` существует (x86-64 - да, aarch64 - нет до задач 7 и 12): предикат по хост-машине запрещён, потому что `CMakeLists.txt:296-300` собирает `libgs_c` лишь на Linux x86-64 и на нативном aarch64 configure падал бы.
+`gen_targets.py` принимает `--out-h/--out-cmake/--out-py` (по умолчанию пути репозитория) и режим `--check`: перегенерирует во временные файлы и сравнивает с коммитированными, падая с диффом. Генератор не форматирует "красиво", он детерминирован: ключи в порядке JSON, список флагов - как в JSON. Валидация: три списка обязаны быть списками строк (`isinstance(value, list)` до обхода - строка иначе раскладывается по символам), `name` - строка, `elf_machine` - hex-строка. Существующее на сегодня и планируемое разделяет поле `pending_sources` (Global Constraints): каждый путь из `lib_sources` обязан либо существовать под `src/libgs_c/`, либо быть перечислен в `pending_sources` цели, и наоборот - путь из `pending_sources` не должен существовать. Никакой привязки к машине или к наличию `crt0.S`: на нативном aarch64-Linux `--check` обязан проходить, а на x86-64 отсутствующий файл в списке x86-цели - падать.
 
 - [ ] **Step 3: Подключить configure**
 
@@ -205,11 +215,11 @@ Expected: FAIL - кросс-архив не собирается.
 
 - [ ] **Step 2: Реализовать механизм на arch-neutral файлах**
 
-Первым этапом в список aarch64 входят только `core/strings.c`, `core/qsort.c`, `core/builtins.c` (остальные добавятся в задачах 7-9), `crt0` - заглушка `arch/aarch64/crt0.S` из одной метки (полный - в задаче 7). Механизм: цикл `add_custom_command(OUTPUT ...)` по списку + `add_custom_target` с `ALL`.
+Первым этапом в сборку aarch64 входят только `core/strings.c`, `core/qsort.c`, `core/builtins.c` (остальные добавятся в задачах 7-9), `crt0` - заглушка `arch/aarch64/crt0.S` из одной метки (полный - в задаче 7). Этапный список живёт в `cmake/libgs_c_cross.cmake` и НЕ равен `lib_sources` цели: `lib_sources` - финальный замысел цели, этапный список растёт до него. Задача 11 обязана проверить равенство (иначе незадействованный исходник молча остаётся вне архива): `GS_TARGET_AARCH64_LINUX_LIB_SOURCES` и то, что реально попало в архив. Механизм: цикл `add_custom_command(OUTPUT ...)` по списку + `add_custom_target` с `ALL`.
 
 - [ ] **Step 3: Перенести `start.c`**
 
-`git mv src/libgs_c/arch/x86_64/start.c src/libgs_c/core/start.c`, обновить `CMakeLists.txt` и include-путь; поведение `__gs_start_c` не меняется.
+`git mv src/libgs_c/arch/x86_64/start.c src/libgs_c/core/start.c`, обновить `CMakeLists.txt` и include-путь, убрать `core/start.c` из `pending_sources` цели `aarch64-linux`; поведение `__gs_start_c` не меняется.
 
 - [ ] **Step 4: Проверить и закоммитить**
 
@@ -305,6 +315,9 @@ Commit: `test: teach the freestanding harness about build targets`
 **Files:**
 - Create: `src/libgs_c/arch/aarch64/crt0.S`
 - Create: `src/libgs_c/arch/aarch64/syscall.S`
+- Modify: `src/targets.json` (убрать `arch/aarch64/syscall.S` из `pending_sources`
+  цели `aarch64-linux`; `core/start.c` уходит в задаче 4, `thread_start.S` - в 8,
+  `setjmp.S` - в 9)
 - Modify: `src/libgs_c/CMakeLists.txt`/`cmake/libgs_c_cross.cmake` (полный список целей aarch64)
 - Modify: `test/freestanding/run.py` (aarch64-цель перестаёт быть заглушкой)
 
@@ -339,6 +352,7 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
 - Modify: `src/libgs_c/thread/tcb.h`, `src/libgs_c/thread/tls.c`, `src/libgs_c/thread/pthread.c`
 - Create: `src/libgs_c/arch/aarch64/thread_start.S`
 - Modify: `cmake/libgs_c_cross.cmake` (список aarch64 растёт)
+- Modify: `src/targets.json` (убрать `arch/aarch64/thread_start.S` из `pending_sources`)
 
 **Interfaces:**
 - Consumes: `PT_TLS` из `__ehdr_start`, `__gs_syscall6(SYS_clone, ...)`.
@@ -375,6 +389,7 @@ Commit: `libc: thread-local storage and pthreads for aarch64`
 - Modify: `src/libgs_c/include/signal.h`, `src/libgs_c/os/linux/signal.c`
 - Create: `src/libgs_c/arch/aarch64/setjmp.S` (файла restorer нет: arm64 возвращает
   обработчик через trampoline ядра в сигнальном фрейме, `sigreturn.S` остаётся x86-64)
+- Modify: `src/targets.json` (убрать `arch/aarch64/setjmp.S` из `pending_sources`)
 - Modify: `src/libgs_c/include/setjmp.h`, `src/libgs_c/math/core.c`
   (`core/lock.h` правится в задаче 8 - `pthread.c`/`sync.c` включают его уже тогда)
 - Modify: `test/freestanding/posix_selftest.c`, `test/freestanding/abi_test.py`
@@ -442,7 +457,11 @@ Commit: `runtime: link the aarch64 runtime without libgcc helpers`
 - Rename: `math_ulp_baseline.txt` -> `math_ulp_baseline.x86_64-linux.txt`, `math_case_counts.txt` ->
   `math_case_counts.x86_64-linux.txt` (`git mv`); потребители: `check.py:501`,
   `mathcheck.py:336,464`, `mathcheck_selftest.py:208,227` - все переводятся на цель
-- Modify: `.github/workflows/ci.yml` (снять `continue-on-error` с полного шага)
+- Modify: `.github/workflows/ci.yml` (снять `continue-on-error` с полного шага,
+  добавить шаг `check.py --target aarch64-none` из задачи 12, если он ещё не стоит)
+- Проверить: этапный список `cmake/libgs_c_cross.cmake` равен
+  `GS_TARGET_AARCH64_LINUX_LIB_SOURCES` (все файлы цели собраны, `pending_sources`
+  пуст), иначе незакрытый исходник молча остаётся вне архива
 
 - [ ] **Step 1: Прогон всех фикстур**
 
@@ -484,6 +503,8 @@ Commit: `test: accept libgs_c on aarch64 under qemu`
 **Files:**
 - Create: `src/libgs_c/arch/aarch64-none/{crt0.S,link.ld}`
 - Create: `src/libgs_c/core/errno_bare.c`
+- Modify: `src/targets.json` (убрать `core/errno_bare.c` из `pending_sources` цели
+  `aarch64-none`)
 - Create: `test/freestanding/t_bare.c`
 - Modify: `cmake/libgs_c_cross.cmake` (сборка цели `aarch64-none`), `.github/workflows/ci.yml` (шаг `check.py --target aarch64-none` после aarch64-linux), `test/freestanding/run.py` (`--target aarch64-none`, запуск не выполняется), `test/freestanding/check.py` (bare-секция: вызывается из того же `check.py --target aarch64-none`, отдельного флага `--bare-only` не появляется), `src/targets.json` (список `lib_sources` цели)
 
