@@ -49,7 +49,7 @@ SCHEMA_VERSION = 1
 # The per-target fields every representation carries, in this order.
 FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
           "crt0", "crt0_src", "lib_sources", "qemu", "machine",
-          "elf_machine"]
+          "elf_machine", "pending_sources"]
 
 # CMAKE_SYSTEM_PROCESSOR values that select a target of an arch; the
 # x86-64 pattern is the one the root CMakeLists has always used.
@@ -64,25 +64,31 @@ def fail(message):
     return 1
 
 
-def check_built_sources(spec):
-    """A target whose crt0 source is in src/libgs_c is a target this tree
-    builds, so every path in its lib_sources must be in the tree too.
-    Targets whose crt0 only arrives with the port tasks (arch/aarch64*/
-    crt0.S in tasks 7 and 12) are not checked. The predicate never looks
-    at the machine running the generator: CMakeLists builds libgs_c only
-    on Linux x86-64, and a native aarch64 configure must pass. The
-    GS_HOST_TARGET chain in the generated CMake file is the one place
-    where the host does matter."""
+def check_pending_sources(spec):
+    """Every lib_sources path is either in the tree or declared in the
+    target's pending_sources (the files the port tasks 7-12 will add);
+    every pending path must still be missing, or the pending list is
+    stale. The predicate looks at the tree only, never at the machine
+    running the generator, so a native aarch64 configure behaves exactly
+    like an x86-64 one. The GS_HOST_TARGET chain in the generated CMake
+    file is the one place where the host does matter."""
     root = os.path.join(ROOT, "src", "libgs_c")
     for target in spec["targets"]:
-        if not os.path.isfile(os.path.join(root, target["crt0_src"])):
-            continue
+        pending = set(target["pending_sources"])
         missing = [path for path in target["lib_sources"]
-                   if not os.path.isfile(os.path.join(root, path))]
+                   if path not in pending
+                   and not os.path.isfile(os.path.join(root, path))]
         if missing:
-            raise RuntimeError("target %r is built from this tree and these "
-                               "of its lib_sources are not in src/libgs_c: "
-                               % (target["name"]) + ", ".join(missing))
+            raise RuntimeError("target %r lists these lib_sources that are "
+                               "neither in src/libgs_c nor in "
+                               "pending_sources: " % (target["name"])
+                               + ", ".join(missing))
+        arrived = [path for path in target["pending_sources"]
+                   if os.path.isfile(os.path.join(root, path))]
+        if arrived:
+            raise RuntimeError("target %r: pending_sources are stale, the "
+                               "creating task added them: "
+                               % (target["name"]) + ", ".join(arrived))
 
 
 def c_string(value):
@@ -119,7 +125,7 @@ def load_spec():
         if target["arch"] not in HOST_ARCH_PATTERNS:
             raise RuntimeError("target %r has arch %r, which maps to no "
                                "host processor pattern" % (name, target["arch"]))
-        for field in ("cflags", "link_flags", "lib_sources"):
+        for field in ("cflags", "link_flags"):
             value = target[field]
             # A joined string of flags iterates as single characters and
             # would pass an element-only check; it is a schema error.
@@ -129,8 +135,22 @@ def load_spec():
             if not all(isinstance(item, str) and item for item in value):
                 raise RuntimeError("target %r: %s is not a list of non-empty "
                                    "strings" % (name, field))
+        for field in ("lib_sources", "pending_sources"):
+            value = target[field]
+            if not isinstance(value, list):
+                raise RuntimeError("target %r: %s is not a list of source "
+                                   "paths, it is %r" % (name, field, value))
+            if not all(isinstance(item, str) and item for item in value):
+                raise RuntimeError("target %r: %s is not a list of non-empty "
+                                   "strings" % (name, field))
         if not target["lib_sources"]:
             raise RuntimeError("target %r has an empty lib_sources" % name)
+        outside = [path for path in target["pending_sources"]
+                   if path not in target["lib_sources"]]
+        if outside:
+            raise RuntimeError("target %r: pending_sources lists paths that "
+                               "are not in lib_sources: " % name
+                               + ", ".join(outside))
         if not isinstance(target["elf_machine"], str) \
                 or not target["elf_machine"].startswith("0x"):
             raise RuntimeError("target %r: elf_machine %r is not a hex string "
@@ -138,7 +158,7 @@ def load_spec():
     if spec.get("default_target") not in names:
         raise RuntimeError("default_target %r is not one of %r"
                            % (spec.get("default_target"), names))
-    check_built_sources(spec)
+    check_pending_sources(spec)
     return spec
 
 
@@ -158,7 +178,8 @@ def render_h(spec):
     out.append("// target profiles. Do not edit; change the JSON and run the generator.")
     out.append("// Include it in exactly one translation unit (src/main.cpp), as")
     out.append("// jit_symbols.inc is included in one: the definitions below are not")
-    out.append("// inline. The cflags and link_flags arrays end with NULL.")
+    out.append("// inline. The cflags, link_flags and pending_sources arrays end")
+    out.append("// with NULL.")
     out.append("")
     out.append("#pragma once")
     out.append("")
@@ -181,6 +202,9 @@ def render_h(spec):
     out.append("    const char* qemu;")
     out.append("    const char* machine;")
     out.append("    uint16_t elf_machine;")
+    out.append("    // lib_sources paths that are not in the tree yet; the port")
+    out.append("    // tasks add them, and the generator refuses a stale list.")
+    out.append("    const char* const* pending_sources;")
     out.append("};")
     out.append("")
     out.append("extern const TargetSpec kTargets[];")
@@ -189,10 +213,10 @@ def render_h(spec):
     out.append("")
     for target in spec["targets"]:
         stem = c_identifier(target["name"])
-        for field in ("cflags", "link_flags"):
+        for field in ("cflags", "link_flags", "pending_sources"):
             out.append("static const char* const gs_%s_%s[] = {" % (stem, field))
-            for flag in target[field]:
-                out.append("    " + c_string(flag) + ",")
+            for item in target[field]:
+                out.append("    " + c_string(item) + ",")
             out.append("    NULL,")
             out.append("};")
             out.append("")
@@ -210,6 +234,7 @@ def render_h(spec):
         out.append("        %s, %s, %s," % (
             c_string(target["qemu"]), c_string(target["machine"]),
             target["elf_machine"]))
+        out.append("        gs_%s_pending_sources," % stem)
         out.append("    },")
     out.append("};")
     out.append("")
@@ -253,6 +278,8 @@ def render_cmake(spec):
                    % (stem, c_string(target["machine"])))
         out.append("set(GS_TARGET_%s_ELF_MACHINE %s)"
                    % (stem, c_string(target["elf_machine"])))
+        out.append("set(GS_TARGET_%s_PENDING_SOURCES %s)"
+                   % (stem, c_string(";".join(target["pending_sources"]))))
         out.append("")
     # The host's target: the first Linux target whose arch matches the host
     # processor, empty on a host that builds no libgs_c. Bare-metal targets

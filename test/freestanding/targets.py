@@ -141,7 +141,8 @@ TARGETS = {
     ],
     "qemu": "",
     "machine": "Advanced Micro Devices X86-64",
-    "elf_machine": "0x3e"
+    "elf_machine": "0x3e",
+    "pending_sources": []
   },
   "aarch64-linux": {
     "name": "aarch64-linux",
@@ -279,7 +280,13 @@ TARGETS = {
     ],
     "qemu": "qemu-aarch64",
     "machine": "AArch64",
-    "elf_machine": "0xb7"
+    "elf_machine": "0xb7",
+    "pending_sources": [
+      "arch/aarch64/setjmp.S",
+      "arch/aarch64/syscall.S",
+      "arch/aarch64/thread_start.S",
+      "core/start.c"
+    ]
   },
   "aarch64-none": {
     "name": "aarch64-none",
@@ -325,7 +332,10 @@ TARGETS = {
     ],
     "qemu": "",
     "machine": "AArch64",
-    "elf_machine": "0xb7"
+    "elf_machine": "0xb7",
+    "pending_sources": [
+      "core/errno_bare.c"
+    ]
   }
 }
 

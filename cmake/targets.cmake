@@ -14,6 +14,7 @@ set(GS_TARGET_X86_64_LINUX_LIB_SOURCES "arch/x86_64/setjmp.S;arch/x86_64/sigretu
 set(GS_TARGET_X86_64_LINUX_QEMU "")
 set(GS_TARGET_X86_64_LINUX_MACHINE "Advanced Micro Devices X86-64")
 set(GS_TARGET_X86_64_LINUX_ELF_MACHINE "0x3e")
+set(GS_TARGET_X86_64_LINUX_PENDING_SOURCES "")
 
 set(GS_TARGET_AARCH64_LINUX_ARCH "aarch64")
 set(GS_TARGET_AARCH64_LINUX_OS "linux")
@@ -26,6 +27,7 @@ set(GS_TARGET_AARCH64_LINUX_LIB_SOURCES "arch/aarch64/setjmp.S;arch/aarch64/sysc
 set(GS_TARGET_AARCH64_LINUX_QEMU "qemu-aarch64")
 set(GS_TARGET_AARCH64_LINUX_MACHINE "AArch64")
 set(GS_TARGET_AARCH64_LINUX_ELF_MACHINE "0xb7")
+set(GS_TARGET_AARCH64_LINUX_PENDING_SOURCES "arch/aarch64/setjmp.S;arch/aarch64/syscall.S;arch/aarch64/thread_start.S;core/start.c")
 
 set(GS_TARGET_AARCH64_NONE_ARCH "aarch64")
 set(GS_TARGET_AARCH64_NONE_OS "none")
@@ -38,6 +40,7 @@ set(GS_TARGET_AARCH64_NONE_LIB_SOURCES "core/strings.c;core/builtins.c;core/qsor
 set(GS_TARGET_AARCH64_NONE_QEMU "")
 set(GS_TARGET_AARCH64_NONE_MACHINE "AArch64")
 set(GS_TARGET_AARCH64_NONE_ELF_MACHINE "0xb7")
+set(GS_TARGET_AARCH64_NONE_PENDING_SOURCES "core/errno_bare.c")
 
 # GS_HOST_TARGET: the target of the host this build tree configures
 # on, empty where no Linux target matches. libgs_c's artifacts live

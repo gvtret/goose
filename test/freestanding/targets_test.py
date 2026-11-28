@@ -7,6 +7,8 @@ aarch64-linux and aarch64-none, -fcf-protection=none only on x86 and
 -mno-outline-atomics only on aarch64, qemu empty on x86 and
 qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
 lists (the bare target's core subset) and the default target. It
+checks pending_sources against the tree in both directions (a pending
+path must be missing, a lib_sources path must be present or pending),
 compiles the generated src/targets.h at -std=c++20 -Wall -Wextra -Werror
 (a missing C++ compiler fails, never a skip), checks the x86_64-linux
 lib_sources against the add_library block of
@@ -130,6 +132,29 @@ def check_json(spec):
     return by_name
 
 
+def check_pending(by_name):
+    """pending_sources is a promise of absence, read from the tree
+    independently of the generator: every pending path must be missing,
+    every lib_sources path must be present or pending. The generator
+    enforces the same rule; this check is the tests own look."""
+    root = os.path.join(ROOT, "src", "libgs_c")
+    for name, target in by_name.items():
+        pending = set(target["pending_sources"])
+        require(pending <= set(target["lib_sources"]),
+                "%s: pending_sources paths outside lib_sources" % name)
+        for path in target["lib_sources"]:
+            present = os.path.isfile(os.path.join(root, path))
+            if present:
+                require(path not in pending,
+                        "%s: pending_sources lists %s, but the creating task "
+                        "has already added it" % (name, path))
+            else:
+                require(path in pending,
+                        "%s: lib_sources lists %s, which is neither in the "
+                        "tree nor in pending_sources" % (name, path))
+    print("PASS pending_sources: the declared absence matches the tree")
+
+
 def check_generator():
     """The committed generated files still match what the JSON holds."""
     proc = run([sys.executable, GENERATOR, "--check"])
@@ -249,6 +274,7 @@ def main(argv):
         with open(SPEC) as f:
             spec = json.load(f)
         by_name = check_json(spec)
+        check_pending(by_name)
         check_python_view(by_name)
         # Before the byte-level --check: a corrupted header must be caught
         # by the compiler, not only by the diff.

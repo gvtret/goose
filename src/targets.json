@@ -139,7 +139,8 @@
       ],
       "qemu": "",
       "machine": "Advanced Micro Devices X86-64",
-      "elf_machine": "0x3e"
+      "elf_machine": "0x3e",
+      "pending_sources": []
     },
     {
       "name": "aarch64-linux",
@@ -277,7 +278,13 @@
       ],
       "qemu": "qemu-aarch64",
       "machine": "AArch64",
-      "elf_machine": "0xb7"
+      "elf_machine": "0xb7",
+      "pending_sources": [
+        "arch/aarch64/setjmp.S",
+        "arch/aarch64/syscall.S",
+        "arch/aarch64/thread_start.S",
+        "core/start.c"
+      ]
     },
     {
       "name": "aarch64-none",
@@ -323,7 +330,10 @@
       ],
       "qemu": "",
       "machine": "AArch64",
-      "elf_machine": "0xb7"
+      "elf_machine": "0xb7",
+      "pending_sources": [
+        "core/errno_bare.c"
+      ]
     }
   ]
 }
