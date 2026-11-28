@@ -17,7 +17,7 @@
 - Общий набор флагов: `-std=c11 -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -ftls-model=local-exec -ffunction-sections -fdata-sections -ffp-contract=off -Wall -Wextra`; пер-целевые дополнения: `-fcf-protection=none` только x86, `-mno-outline-atomics` только aarch64.
 - Линковка программы: `-nostdlib -nostartfiles -static -no-pie -Wl,-e,_start -Wl,--build-id=none -Wl,--gc-sections`; без libc, libm, libgcc.
 - Артефакты: `build/libgs_c/<target>/{libgs_c.a,crt0.o,libgs_c.sym}`, заголовки общие (`src/libgs_c/include`); плоская форма остаётся fall-back только для `x86_64-linux`; `GOOSE_LIBC_CRT0`/плоский путь принимаются только при совпадении `e_machine` цели.
-- Syscall-номера x86-64 остаются как есть. Номера aarch64 (asm-generic, сверено с `/usr/include/asm-generic/unistd.h` 2026-11-28): `getcwd 17, dup 23, dup3 24, fcntl 25, ioctl 29, mkdirat 34, unlinkat 35, symlinkat 36, linkat 37, renameat 38, faccessat 48, chdir 49, fchmod 52, fchmodat 53, openat 56, close 57, getdents64 61, lseek 62, read 63, write 64, readv 65, writev 66, pread64 67, pwrite64 68, ppoll 73, newfstatat 79, fstat 80, fsync 82, fdatasync 83, exit 93, exit_group 94, set_tid_address 96, futex 98, set_robust_list 99, nanosleep 101, clock_gettime 113, clock_nanosleep 115, sched_getaffinity 123, sched_yield 124, kill 129, tgkill 131, sigaltstack 132, rt_sigsuspend 133, rt_sigaction 134, rt_sigprocmask 135, rt_sigreturn 139, uname 160, getrlimit 163, setrlimit 164, getpid 172, getppid 173, gettid 178, brk 214, munmap 215, mremap 216, clone 220, execve 221, mmap 222, mprotect 226, madvise 233, getrandom 278, truncate 45, ftruncate 46`.
+- Syscall-номера x86-64 остаются как есть. Номера aarch64 (asm-generic, сверено с `/usr/include/asm-generic/unistd.h` 2026-11-28): `getcwd 17, dup 23, dup3 24, fcntl 25, ioctl 29, mkdirat 34, unlinkat 35, symlinkat 36, linkat 37, renameat 38, faccessat 48, chdir 49, fchmod 52, fchmodat 53, openat 56, close 57, getdents64 61, lseek 62, read 63, write 64, readv 65, writev 66, pread64 67, pwrite64 68, ppoll 73, readlinkat 78, newfstatat 79, fstat 80, fsync 82, fdatasync 83, exit 93, exit_group 94, set_tid_address 96, futex 98, set_robust_list 99, nanosleep 101, clock_gettime 113, clock_nanosleep 115, sched_getaffinity 123, sched_yield 124, kill 129, tgkill 131, sigaltstack 132, rt_sigsuspend 133, rt_sigaction 134, rt_sigprocmask 135, rt_sigreturn 139, uname 160, getrlimit 163, setrlimit 164, getpid 172, getppid 173, gettid 178, brk 214, munmap 215, mremap 216, clone 220, execve 221, mmap 222, mprotect 226, madvise 233, getrandom 278, truncate 45, ftruncate 46`.
 - На aarch64 НЕТ `open, stat, lstat, access, chmod, mkdir, rmdir, unlink, symlink, readlink, rename, link, dup2, pause, poll, select, fork, time, getdents, arch_prctl` (сверено с asm-generic). Из них код `src/libgs_c` уже зовёт `*at`-формы (`openat`, `newfstatat`, `mkdirat`, `unlinkat`, `renameat`, `readlinkat`), поэтому реальных правок две: `pause` (`os/linux/syscalls.c:44`) и `arch_prctl` (`thread/tls.c:160`). `pause` на aarch64 - `ppoll(NULL, 0, NULL, NULL)` (как в glibc `sysdeps/unix/sysv/linux/pause.c`), контракт `-1/EINTR` сохраняется; вариант через `rt_sigsuspend 133` требует сначала прочитать текущую маску (`rt_sigprocmask(SIG_BLOCK, NULL, &set, 8)`), иначе временно разблокируются все сигналы. Неиспользуемые на aarch64 имена (`SYS_dup2`, `SYS_fork`, `SYS_time`, `SYS_access`, `SYS_chmod`, `SYS_open`, `SYS_stat`, `SYS_lstat`, `SYS_mkdir`, `SYS_rmdir`, `SYS_unlink`, `SYS_symlink`, `SYS_readlink`, `SYS_rename`) под `#if defined(__x86_64__)`; обёрток `dup2`/`fork` в библиотеке нет, так что ничего не переносится. `fchmod` остаётся `SYS_fchmod` (x86 91, aarch64 52) - `fchmodat2 452` не используется. `syscall()` остаётся сырым pass-through. Под qemu-user 10.1 `clone3` (435) и `set_robust_list` (99) дают `ENOSYS`: приёмка и smoke на них не опираются, библиотека их не вызывает. Под qemu-user 10.1 `clone3` (435) и
 `set_robust_list` (99) дают `ENOSYS`, поэтому ни приёмка, ни smoke на них не опираются.
 - TLS aarch64: регистр `tpidr_el0` пишется из EL0 (`msr tpidr_el0, x0`) и под qemu-aarch64 10.1, и на ядре 6.18 - проверено прогоном `msr`/`mrs` 2026-11-28; при входе в `_start` и `tpidr_el0`, и `tpidrro_el0` равны 0 (qemu-user их не заполняет), поэтому `__gs_tls_init` обязан выставить TP сам, а не читать его у ядра.
@@ -66,7 +66,7 @@
 
 **Interfaces:**
 - Consumes: ничего.
-- Produces: `src/targets.h` -> `struct TargetSpec { const char* name; const char* arch; const char* os; const char* default_cc; const char* const* cflags; const char* const* link_flags; const char* crt0; const char* crt0_src; const char* lib_sources; const char* qemu; const char* machine; uint16_t elf_machine; }`, `extern const TargetSpec kTargets[]; extern const size_t kTargetCount; const TargetSpec* FindTargetSpec(const char* name); const char* kTargetSchemaVersion;`; `cmake/targets.cmake` -> `GS_TARGET_NAMES`, `GS_TARGET_<NAME>_CC/CFLAGS/LINK/CRT0_SRC/QEMU/MACHINE/ARCH`, `GS_TARGET_<NAME>_ELF_MACHINE`; `test/freestanding/targets.py` -> `TARGETS: dict[str, dict]`, `TARGET_SCHEMA: str`, `default_target() -> str`.
+- Produces: `src/targets.h` -> `struct TargetSpec { const char* name; const char* arch; const char* os; const char* default_cc; const char* const* cflags; const char* const* link_flags; const char* crt0; const char* crt0_src; const char* lib_sources; const char* qemu; const char* machine; uint16_t elf_machine; }`, `extern const TargetSpec kTargets[]; extern const size_t kTargetCount; const TargetSpec* FindTargetSpec(const char* name);`; `cmake/targets.cmake` -> `GS_TARGET_NAMES`, `GS_HOST_TARGET` (имя цели хоста), `GS_TARGET_<NAME>_LIB_SOURCES`, `GS_TARGET_<NAME>_CC/CFLAGS/LINK/CRT0_SRC/QEMU/MACHINE/ARCH`, `GS_TARGET_<NAME>_ELF_MACHINE`; `test/freestanding/targets.py` -> `TARGETS: dict[str, dict]`, `TARGET_SCHEMA: str`, `default_target() -> str`.
 - Имена целей и значения JSON - из Global Constraints; `elf_machine`: `0x3e` (x86-64), `0xb7` (AArch64).
 
 - [ ] **Step 1: Написать падающий тест**
@@ -82,7 +82,7 @@ Expected: FAIL - `src/targets.json` и генератор ещё не сущес
 
 - [ ] **Step 3: Подключить configure**
 
-В `CMakeLists.txt` (в проектном `find_package`-блоке) добавить `find_package(Python3 COMPONENTS Interpreter REQUIRED)` - сейчас Python в CMake не ищется вообще; перед `goose_c_string(...)` (183-187) - `execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_targets.py --check RESULT_VARIABLE ...)` с `FATAL_ERROR` при отличии порождённых файлов от коммитированных, затем `include(${CMAKE_BINARY_DIR}/targets.cmake)` (генератор пишет и копию в build-дир). Режим `--check-git` в `targets_test.py` = сравнение рабочих копий трёх порождённых файлов с `git show HEAD:<путь>` (отличия - FAIL, отсутствующий в HEAD файл - FAIL). Поле `schema_version` читает генератор (неизвестная версия -> падение) и сверяет `targets_test.py`; отдельного `kTargetSchemaVersion` в C не нужно, из `TargetSpec` его убираем.
+В `CMakeLists.txt` (в проектном `find_package`-блоке) добавить `find_package(Python3 COMPONENTS Interpreter REQUIRED)` - сейчас Python в CMake не ищется вообще; перед `goose_c_string(...)` (183-187) - `execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_targets.py --check RESULT_VARIABLE ...)` с `FATAL_ERROR` при отличии порождённых файлов от коммитированных, и ОТДЕЛЬНЫЙ `execute_process(... gen_targets.py --out-cmake ${CMAKE_BINARY_DIR}/targets.cmake ...)`, который пишет рабочий копию в build-дир - один только `--check` ничего в `${CMAKE_BINARY_DIR}` не кладёт, и `include(${CMAKE_BINARY_DIR}/targets.cmake)` на чистом configure упал бы. Режим `--check-git` в `targets_test.py` = сравнение рабочих копий трёх порождённых файлов с `git show HEAD:<путь>` (отличия - FAIL, отсутствующий в HEAD файл - FAIL). Поле `schema_version` читает генератор (неизвестная версия -> падение) и сверяет `targets_test.py`; отдельного `kTargetSchemaVersion` в C не нужно, из `TargetSpec` его убираем.
 
 - [ ] **Step 4: Проверить и закоммитить**
 
@@ -90,10 +90,11 @@ Expected: FAIL - `src/targets.json` и генератор ещё не сущес
 python3 scripts/gen_targets.py
 python3 test/freestanding/targets_test.py
 cmake -B build && cmake --build build --target goose -j8
-python3 test/freestanding/targets_test.py --check-git   # порождённые файлы совпадают с коммитом
 ```
-Expected: тест зелёный, configure не меняет файлы (`git status` чист по ним).
+Expected: тест зелёный, configure не меняет файлы в дереве (`git status` чист по порождённым), `${CMAKE_BINARY_DIR}/targets.cmake` существует.
 Commit: `build: describe build targets as data`
+
+Затем, уже после коммита: `python3 test/freestanding/targets_test.py --check-git` - до коммита он обязан падать (порождённых файлов ещё нет в HEAD), после коммита - проходить.
 
 ### Task 2: Артефакты по цели и проверка e_machine
 
@@ -110,7 +111,7 @@ Commit: `build: describe build targets as data`
 
 - [ ] **Step 1: Написать падающий тест**
 
-`libc_discover_test.py`: (а) с `GOOSE_LIBC_PATH=build/libgs_c` (корень с подкаталогами) dry-run `goose build --freestanding` находит архив цели; (б) плоский `GOOSE_LIBC_PATH` без подкаталога работает только для `x86_64-linux`; (в) в каталоге цели лежит `crt0.o` с `e_machine == 0x3e`; (г) подставленный в каталог цели `crt0.o` с `e_machine == 0xb7` (собрать `aarch64-linux-gnu-gcc -c` из `.empty` asm в /tmp) даёт отказ с `not this target`.
+`libc_discover_test.py`: (а) с `GOOSE_LIBC_PATH=build/libgs_c` (корень с подкаталогами) dry-run `goose build --freestanding` находит архив цели; (б) плоский `GOOSE_LIBC_PATH` без подкаталога работает только для `x86_64-linux`; (в) в каталоге цели лежит `crt0.o` с `e_machine == 0x3e`; (г) подставленный в каталог цели `crt0.o` с `e_machine == 0xb7` (собрать `aarch64-linux-gnu-gcc -c` из пустого asm в /tmp) даёт отказ с `not this target`; (д) то же для архива: в каталог цели кладётся `libgs_c.a`, собранный `ar qc` из aarch64-объекта, - отказ.
 Run: `python3 test/freestanding/libc_discover_test.py`
 Expected: FAIL на (а) - подкаталогов цели пока нет.
 
@@ -120,7 +121,7 @@ CMake: `LIBRARY_OUTPUT_DIRECTORY`/custom-команды пишут в `${CMAKE_B
 
 - [ ] **Step 3: `ElfIsMachine` в драйвере**
 
-Чтение 20 байт заголовка ELF, `e_machine` @18 little-endian; проверка для `crt0.o` (объект) и `libgs_c.a` (первый член `.symtab` не нужен - проверяется `crt0.o` и имя архива каталога цели). Сообщение об ошибке содержит путь, найденное и ожидаемое значения.
+Чтение 20 байт заголовка ELF, `e_machine` @18 little-endian. Проверяются ОБА артефакта: `crt0.o` напрямую, а архив - через первого члена (`ar t <a> | head -1`, затем `ar p <a> <member>` и тот же заголовок). Имя каталога цели доказательством не считается: архив чужой архитектуры при правильном `crt0.o` обязан быть отвергнут. Сообщение об ошибке содержит путь, найденное и ожидаемое значения.
 
 - [ ] **Step 4: Проверить и закоммитить**
 
@@ -191,13 +192,13 @@ Commit: `driver: select the freestanding target from a profile table`
 
 - [ ] **Step 1: Написать падающий тест**
 
-В `libc_discover_test.py` добавить: `build/libgs_c/aarch64-linux/libgs_c.a` содержит `strings.c.o` (`ar` хранит базовые имена - в текущем x86-архиве 98 членов и уже есть дубликат `file.c.o` из `os/linux/file.c` и `stdio/file.c`), поэтому объект в out-dir обязан называться уникально: `os_linux_strings.c.o`, `stdio_file.c.o` (плоская схема `<dir>_<base>.o`), а тест сверяет именно этот список; `readelf -h` даёт `Machine: AArch64`.
+В `libc_discover_test.py` добавить: `build/libgs_c/aarch64-linux/libgs_c.a` содержит `core_strings.c.o` (`ar` хранит базовые имена - в текущем x86-архиве 98 членов и уже есть дубликат `file.c.o` из `os/linux/file.c` и `stdio/file.c`), поэтому объект в out-dir обязан называться уникально: `os_linux_strings.c.o`, `stdio_file.c.o` (плоская схема `<dir>_<base>.o`), а тест сверяет именно этот список; `readelf -h` даёт `Machine: AArch64`.
 Run: `cmake --build build -j8 && python3 test/freestanding/libc_discover_test.py`
 Expected: FAIL - кросс-архив не собирается.
 
 - [ ] **Step 2: Реализовать механизм на arch-neutral файлах**
 
-Первым этапом в список aarch64 входят только `core/strings.c`, `core/qsort.c`, `core/builtins.c` (остальные добавятся в задачах 5-9), `crt0` - заглушка `arch/aarch64/crt0.S` из одной метки (полный - в задаче 7). Механизм: цикл `add_custom_command(OUTPUT ...)` по списку + `add_custom_target` с `ALL`.
+Первым этапом в список aarch64 входят только `core/strings.c`, `core/qsort.c`, `core/builtins.c` (остальные добавятся в задачах 7-9), `crt0` - заглушка `arch/aarch64/crt0.S` из одной метки (полный - в задаче 7). Механизм: цикл `add_custom_command(OUTPUT ...)` по списку + `add_custom_target` с `ALL`.
 
 - [ ] **Step 3: Перенести `start.c`**
 
@@ -218,14 +219,16 @@ Commit: `build: assemble per-target libgs_c archives`
 
 **Files:**
 - Modify: `src/libgs_c/include/sys/syscall.h`
-- Modify: `src/libgs_c/include/fcntl.h`, `src/libgs_c/include/sys/stat.h`, `src/libgs_c/include/signal.h` (`sigsetsize`), `src/libgs_c/include/unistd.h` (`pause`)
-- Modify: `src/libgs_c/os/linux/{file.c,dir.c,syscalls.c,time.c,process.c,signal.c}`
+- Modify: `src/libgs_c/include/fcntl.h`, `src/libgs_c/include/sys/stat.h`, `src/libgs_c/include/unistd.h` (`pause`)
+- Modify: `src/libgs_c/os/linux/syscalls.c` (единственный вызов `SYS_pause` на 44)
+(`include/signal.h` и `os/linux/signal.c` здесь НЕ меняются: `GS_KERNEL_SIGSET_SIZE` живёт в `os/linux/signal.c:8`, а раскладка `sigaction` общая - это задача 9. `file.c`/`dir.c`/`time.c`/`process.c` правок не требуют: они уже зовут `openat`/`newfstatat`/`mkdirat`/`unlinkat`/`renameat`/`readlinkat` и `clock_gettime`.)
 - Modify: `test/freestanding/posix_selftest.c` (raw-syscall места под `#if`)
 - Create: `test/freestanding/abi_test.py`
 
 **Interfaces:**
 - Consumes: `__gs_syscall6` (общий контракт).
-- Produces: таблица `SYS_*` aarch64 по значениям из Global Constraints (в том числе `readlinkat 78`, `truncate 45`, `ftruncate 46`), отсутствующие на цели имена под `#if defined(__x86_64__)`; `pause` через `ppoll` в `os/linux/syscalls.c:44` (`-1/EINTR`); `fchmod` без изменений (`SYS_fchmod` 52); заголовки с `_Static_assert` на `sizeof(struct stat)`, `offsetof(st_size)`, `offsetof(st_mode)` и на `O_DIRECTORY`/`O_DIRECT` цели. Раскладка `sigaction` здесь не трогается (она общая 32-байтовая), её проверка - задача 9.
+- Не потребляет: сборка aarch64-объектов начинается только в задаче 7 (`cmake/libgs_c_cross.cmake` здесь не трогается), поэтому проверка задачи 5 - компиляция `-fsyntax-only` и x86-приёмка, а не aarch64-архив.
+- Produces: таблица `SYS_*` aarch64 по значениям из Global Constraints, отсутствующие на цели имена (`SYS_pause`, `SYS_arch_prctl`, `SYS_dup2`, `SYS_fork`, `SYS_time`, `SYS_access`, `SYS_chmod`, `SYS_open`, `SYS_stat`, `SYS_lstat`, `SYS_mkdir`, `SYS_rmdir`, `SYS_unlink`, `SYS_symlink`, `SYS_readlink`, `SYS_rename`, `SYS_link`) - только под `#if defined(__x86_64__)`; `pause` через `ppoll` в `os/linux/syscalls.c:44` (`-1/EINTR`); `fchmod` без изменений (`SYS_fchmod` 52); заголовки с `_Static_assert` на `sizeof(struct stat)`, `offsetof(st_size)`, `offsetof(st_mode)` и на `O_DIRECTORY`/`O_DIRECT` цели. Раскладка `sigaction` здесь не трогается (она общая 32-байтовая), её проверка - задача 9.
 
 - [ ] **Step 1: Написать падающий тест**
 
@@ -235,7 +238,7 @@ Expected: FAIL - aarch64-компиляция падает (заголовки �
 
 - [ ] **Step 2: Ввести `#if defined(__aarch64__)` в заголовки**
 
-Таблица `SYS_*` целиком дублируется под `#elif defined(__aarch64__)` из asm-generic (значения из Global Constraints); `__x86_64__` остаётся веткой по умолчанию; неизвестная арх-макрос - `#error`.
+Общие имена и их aarch64-номера - под `#elif defined(__aarch64__)` (значения из Global Constraints); имена, которых на aarch64 нет, остаются только в x86-ветке; неизвестный арх-макрос - `#error`. Пустое определение `SYS_pause`/`SYS_arch_prctl` для aarch64 - именно то, что ловит этот пункт: без гейта aarch64-`SYS_pause` стал бы `mkdirat` (номер 34).
 
 - [ ] **Step 3: Переписать обёртки без второй копии файла**
 
@@ -254,7 +257,7 @@ Commit: `libc: describe the aarch64 syscall and ABI surface`
 ### Task 6: Харнесс знает цель: qemu, Machine, отказ вместо skip
 
 **Files:**
-- Modify: `test/freestanding/run.py` (`--target`, флаги из `targets.py`, пути цели, `qemu` при запуске, `libgcc`-стоп-лист)
+- Modify: `test/freestanding/run.py` (`--target`, флаги из `targets.py` через `flags_for(target)`, пути цели, `qemu` при запуске)
 - Modify: `test/freestanding/check.py` (`--target`, обязательная `Machine` на каждом артефакте, `llvm-objdump` для aarch64, chroot с qemu, strace по argv цели, `EXPECTED_MANIFEST_EXTRA` для aarch64, отсутствие инструмента -> FAIL)
 - Modify: `test/freestanding/mathcheck.py` (`--target` выбирает baseline цели, `--baseline` остаётся явным переопределением; сейчас он `required=True` на 463-464, а `case_counts_path()` на 333-336 возвращает фиксированное `math_case_counts.txt` - имя счёта должно выводиться из имени baseline)
 - Create: `test/freestanding/harness_target_test.py`
@@ -264,7 +267,7 @@ Commit: `libc: describe the aarch64 syscall and ABI surface`
 
 **Interfaces:**
 - Consumes: `TARGETS`, артефакты `build/libgs_c/<target>/`.
-- Produces: `run.py --fixture NAME --target T [--exe OUT]`, `check.py --target T --exe build/goose`, `elf_machine_ok(path, target) -> bool`, запуск фикстуры как `[qemu, exe]` при непустом `qemu`.
+- Produces: `run.py --fixture NAME --target T [--exe OUT]`, `check.py --target T --exe build/goose`, `elf_machine_ok(path, target) -> bool`, запуск фикстуры как `[qemu, exe]` при непустом `qemu`. `elf_machine_ok` обязана вызываться и для бинарей `--math-accuracy` (`out/freestanding`), и для `--goose-apps`, и для bare.
 
 - [ ] **Step 1: Написать падающие тесты гейта**
 
@@ -278,7 +281,7 @@ Expected: FAIL - параметра `--target` нет.
 
 - [ ] **Step 3: CI-скелет**
 
-`freestanding-aarch64`: apt `gcc-aarch64-linux-gnu qemu-user qemu-user-static llvm strace`, configure+build, затем `test/freestanding/smoke.sh` - шаг, который падает на недостающих инструментах: `aarch64-linux-gnu-gcc -dumpmachine` даёт `aarch64-linux-gnu`, `qemu-aarch64 -version` печатает версию и `file` подтверждает статичность, `llvm-objdump --version` доступен, компилятор принимает `-mno-outline-atomics` (x86 `cc` - нет), собранный `-nostdlib` hello с `exit_group 94` завершается под qemu кодом 0, `fchmod` (52) ставит режим 0600 и он виден через `newfstatat`. Работоспособность chroot проверяется так же, как выбирает `check.py:312-316` (`unshare -r -m -p -f chroot` или `sudo chroot`), отдельного требования к `unshare` нет. После smoke - `check.py --target aarch64-linux`: зелёным он станет только после задачи 10 (внутри прогона есть `compile_runtime_check`, требующий runtime без libgcc), поэтому у этого шага `continue-on-error: true` до задачи 10, у smoke - нет.
+`freestanding-aarch64`: apt `gcc-aarch64-linux-gnu qemu-user qemu-user-static llvm strace`, configure+build, затем `test/freestanding/smoke.sh` - шаг, который падает на недостающих инструментах: `aarch64-linux-gnu-gcc -dumpmachine` даёт `aarch64-linux-gnu`, `qemu-aarch64 -version` печатает версию и `file` подтверждает статичность, `llvm-objdump --version` доступен, компилятор принимает `-mno-outline-atomics` (x86 `cc` - нет), собранный `-nostdlib` hello с `exit_group 94` завершается под qemu кодом 0, `fchmod` (52) ставит режим 0600 и он виден через `newfstatat`. Работоспособность chroot проверяется так же, как выбирает `check.py:312-316` (`unshare -r -m -p -f chroot` или `sudo chroot`), отдельного требования к `unshare` нет. После smoke - `check.py --target aarch64-linux`: зелёным он станет только к концу задачи 11 (прогон включает `compile_runtime_check`, aarch64-baseline и goose-приложения), поэтому у этого шага `continue-on-error: true` до задачи 11, у smoke - нет.
 
 - [ ] **Step 4: Проверить и закоммитить**
 
@@ -287,7 +290,7 @@ python3 test/freestanding/harness_target_test.py
 python3 test/freestanding/run.py --fixture t_hello --target aarch64-linux --check-elf --exe /tmp/gs-a64-hello && qemu-aarch64 /tmp/gs-a64-hello; echo "rc=$?"
 python3 test/freestanding/check.py --exe build/goose
 ```
-Expected: тесты зелёные; aarch64-сборка `t_hello` пока падает на отсутствующих объектах цели (ожидается и печатается как явная причина), x86-приёмка 134 PASS.
+Expected: тесты зелёные; aarch64-сборка `t_hello` пока падает на отсутствующих символах цели (ожидается и печатается как явная причина), x86-приёмка 134 PASS.
 Commit: `test: teach the freestanding harness about build targets`
 
 ### Task 7: crt0 и syscall ABI aarch64 - первый зелёный `t_hello`
@@ -312,7 +315,7 @@ Expected до правки: линковка не находит `_start`/`__gs_
 
 - [ ] **Step 2: Написать asm**
 
-`crt0.S`: argc берётся из `(sp)`, `argv = sp+8`, `envp` - проход до NULL (`ldp`/`add sp, sp, #16`, `pop` на aarch64 нет), `auxv` - после NULL envp, начальный SP сохраняется как `stack_top`; далее `and sp, sp, #-16`, `bl __gs_start_c`, `brk #0`. `syscall.S`: обёртка AAPCS64 - номер приходит в `x0`, аргументы `a1..a6` в `x1..x6`, значит `mov x8, x0` и сдвиг `x0..x5` вверх (шестой аргумент берётся из `x6`, а не из стека, как в x86-версии); контракт возврата `-errno` сохраняется.
+`crt0.S`: argc берётся из `(sp)`, `argv = sp+8`, `envp` - проход до NULL (`pop` на aarch64 нет), `auxv` - после NULL-терминатора envp, начальный SP сохраняется как `stack_top`; выравнивание стека - `mov x9, sp`, `and x9, x9, #-16`, `mov sp, x9`: форма `and sp, sp, #-16` не ассемблируется (проверено `aarch64-linux-gnu-gcc -c` -> `Error: expected an integer or zero register at operand 2`), SP недопустим как источник AND (immediate); затем `bl __gs_start_c`, `brk #0`. `syscall.S`: обёртка AAPCS64 - номер приходит в `x0`, аргументы `a1..a6` в `x1..x6`, значит `mov x8, x0` и сдвиг `x0..x5` вверх (шестой аргумент берётся из `x6`, а не из стека, как в x86-версии); контракт возврата `-errno` сохраняется.
 
 - [ ] **Step 3: Проверить**
 
@@ -332,7 +335,7 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
 
 **Interfaces:**
 - Consumes: `PT_TLS` из `__ehdr_start`, `__gs_syscall6(SYS_clone, ...)`.
-- Produces: `void* __gs_tcb_self(void)` (aarch64: `mrs tpidr_el0` + чтение `TP + 0`), `__gs_tls_init` (main) и `__gs_tls_tcb_new` (worker) с образом в `TP + R` (`R = max(p_align, 16)`) и TCB за образом, смещения полей TCB под `_Static_assert` (имена макросов - существующие поля `struct gs_tcb`, новых `GS_TLS_FIELD_*` не вводится), `clone` с `CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID`; порядок аргументов различается и задаётся per-arch: aarch64 `(flags, stack, ptid, tls, ctid)` (tls - 4-й, `x3`), x86-64 `(flags, stack, ptid, ctid, tls)` (tls - 4-й `%r8`, ctid - 5-й). Проба под qemu: `ptid` во 3-м слоте равен tid ребёнка, `ctid` в 5-м обнуляется при выходе ребёнка. `ctid`-ожидание на `futex` 98, `pthread_exit` -> `exit` 93.
+- Produces: `void* __gs_tcb_self(void)` (aarch64: `mrs tpidr_el0` + чтение `TP + 0`), `__gs_tls_init` (main) и `__gs_tls_tcb_new` (worker) с образом в `TP + R` (`R = max(p_align, 16)`) и TCB за образом, смещения полей TCB под `_Static_assert` (имена макросов - существующие поля `struct gs_tcb`, новых `GS_TLS_FIELD_*` не вводится), `clone` с `CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID`; порядок аргументов различается и задаётся per-arch: aarch64 `(flags, stack, ptid, tls, ctid)` (tls - 4-й, `x3`; ctid - 5-й, `x4`), x86-64 `(flags, stack, ptid, ctid, tls)` (ctid - 4-й `%r10`, tls - 5-й `%r8`; так в `arch/x86_64/thread_start.S`). Проба под qemu: `ptid` во 3-м слоте равен tid ребёнка, `ctid` в 5-м обнуляется при выходе ребёнка. `ctid`-ожидание на `futex` 98, `pthread_exit` -> `exit` 93.
 
 - [ ] **Step 1: Тест**
 
@@ -340,19 +343,19 @@ Commit: `libc: add the aarch64 entry and syscall ABI`
 python3 test/freestanding/run.py --fixture t_tls --target aarch64-linux --exe /tmp/gs-a64-tls && qemu-aarch64 /tmp/gs-a64-tls; echo "rc=$?"
 python3 test/freestanding/run.py --fixture t_thread --target aarch64-linux --exe /tmp/gs-a64-thread && qemu-aarch64 /tmp/gs-a64-thread; echo "rc=$?"
 ```
-Expected: `ok tls`, `ok thread`, rc 0 (seed `.tdata` в worker обязан читаться именно из `TP+16`).
+Expected: `ok tls`, `ok thread`, rc 0. Worker-seed проверяется в `t_thread` (это он создаёт поток), `t_tls` проверяет main TP; чтение обязано идти из `TP + R`, а не из `TP + 16`.
 
 - [ ] **Step 2: Реализовать layout**
 
-`R = max(p_align, 16)`, `A = align_up(p_memsz, R)`, размер отображения `L = R + A + sizeof(struct gs_tcb)`; `TP = base` (page-aligned mmap, `TP % R == 0`), self-указатель в `TP + 0`, образ в `TP + R`, TCB в `TP + R + A`; `__gs_tcb_self` читает `TP + 0`. Старая формула (`TP = base + 16`, образ `TP + 16`) бракуется: при `p_align = 0x20` линкованный код читает `TP + 32 + st_value`, seed `.tdata` не находится (проба: `d_seed=0`), а `L` на 16 байт короче и TCB выходит за отображение. Тест выравнивания обязан брать адрес `aligned(32)`-переменной через `volatile`-указатель или asm-барьер: `(uintptr_t)&var % 32` GCC сворачивает в 0 по объявленному выравниванию, и проверка ничего не ловит.
+Фикстуры правятся здесь же: в `test/freestanding/t_tls.c` и `test/freestanding/t_thread.c` появляется `static __thread`-переменная с `__attribute__((aligned(32)))`, адрес которой берётся через `volatile`-указатель (иначе GCC сворачивает `&var % 32` в 0 по объявленному выравниванию, и проверка ничего не ловит). Формула: `R = max(p_align, 16)`, `A = align_up(p_memsz, R)`, размер отображения `L = R + A + sizeof(struct gs_tcb)`; `TP = base` (page-aligned mmap, `TP % R == 0`), self-указатель в `TP + 0`, образ в `TP + R`, TCB в `TP + R + A`; `__gs_tcb_self` читает `TP + 0`. Старая формула (`TP = base + 16`, образ `TP + 16`) бракуется: при `p_align = 0x20` линкованный код читает `TP + 32 + st_value`, seed `.tdata` не находится (проба: `d_seed=0`), а `L` короче на `R - 16` байт и TCB выходит за отображение. Тест выравнивания обязан брать адрес `aligned(32)`-переменной через `volatile`-указатель или asm-барьер: `(uintptr_t)&var % 32` GCC сворачивает в 0 по объявленному выравниванию, и проверка ничего не ловит.
 
 - [ ] **Step 3: `thread_start.S`**
 
-Никакого `mov sp, x0`: поток стартует с уже установленного ядром SP; `x0` игнорируется, TLS уже в `tpidr_el0`; дальше `bl __gs_thread_main`, после возврата `mov x8, #93; svc #0`.
+Никакого `mov sp, x0`: поток стартует с уже установленного ядром SP, `x0` (ноль у ребёнка) игнорируется, TLS уже в `tpidr_el0`. Символа `__gs_thread_main` в библиотеке нет (`grep` по `src/` пуст) - aarch64-версия повторяет путь x86 (`arch/x86_64/thread_start.S`): сохранить `fn`, `arg`, `tcb` в callee-saved (`x19`-`x21`), дождаться `svc`, в детской ветке `mov x0, x20`; `blr x19`, записать результат в `tcb->result`, вызвать `pthread_exit(result)`, после возврата `mov x8, #93; svc #0`.
 
 - [ ] **Step 4: Синхронизация и атрибуты**
 
-`thread/sync.c` - `yield` вместо `pause`, номера futex; `stackattr.c` arch-нейтрален; `t_sync`, `t_stackattr` под qemu.
+`core/lock.h:12` - `yield` вместо `pause` (aarch64-ассемблер `pause` не знает), иначе `t_thread`/`t_sync` не собираются уже здесь: `pthread.c`, `sync.c` и `deferred.c` включают этот заголовок. `thread/sync.c` менять не нужно - он пользуется `gs_lock` из `lock.h`; номера futex берутся из таблицы цели. `stackattr.c` arch-нейтрален; `t_sync`, `t_stackattr` под qemu.
 
 - [ ] **Step 5: Коммит**
 
@@ -365,17 +368,19 @@ Commit: `libc: thread-local storage and pthreads for aarch64`
 - Modify: `src/libgs_c/include/signal.h`, `src/libgs_c/os/linux/signal.c`
 - Create: `src/libgs_c/arch/aarch64/setjmp.S` (файла restorer нет: arm64 возвращает
   обработчик через trampoline ядра в сигнальном фрейме, `sigreturn.S` остаётся x86-64)
-- Modify: `src/libgs_c/include/setjmp.h`, `src/libgs_c/math/core.c`, `src/libgs_c/core/lock.h`
+- Modify: `src/libgs_c/include/setjmp.h`, `src/libgs_c/math/core.c`
+  (`core/lock.h` правится в задаче 8 - `pthread.c`/`sync.c` включают его уже тогда)
 - Modify: `test/freestanding/posix_selftest.c`, `test/freestanding/abi_test.py`
+- Modify: `test/freestanding/t_signal.c` (проверка вложенной доставки `sa_mask`)
 
 **Interfaces:**
-- Consumes: `rt_sigaction` 134, `rt_sigprocmask` 135, `rt_sigsuspend` 133, `sigaltstack` 132.
-- Produces: `struct gs_kernel_sigaction` остаётся ОДНОЙ общей структурой (32 байта, `handler@0, flags@8, restorer@16, mask@24`, `sigsetsize = 8`); правка только в том, что на aarch64 `SA_RESTORER` не выставляется и `restorer` обнуляется (сейчас `os/linux/signal.c:41` безусловно пишет `&__gs_restore_rt`); `_setjmp`/`_longjmp` aarch64 в `arch/aarch64/setjmp.S` (22 слота, порядок как в glibc: слот 12 пуст, `sp` в слоте 13, `d8-d15` в 14..21), `sqrt`/`sqrtf` через `fsqrt`, `yield` вместо `pause` в спин-лупе `core/lock.h:12`.
+- Consumes: `rt_sigaction` 134, `rt_sigprocmask` 135, `sigaltstack` 132 (`rt_sigsuspend` не используется: `pause` реализован через `ppoll` в задаче 5).
+- Produces: `struct gs_kernel_sigaction` остаётся ОДНОЙ общей структурой (32 байта, `handler@0, flags@8, restorer@16, mask@24`, `sigsetsize = 8`); правка только в том, что на aarch64 `SA_RESTORER` не выставляется и `restorer` обнуляется (сейчас `os/linux/signal.c:41` безусловно пишет `&__gs_restore_rt`); `_setjmp`/`_longjmp` aarch64 в `arch/aarch64/setjmp.S` (22 слота, порядок как в glibc: слот 12 пуст, `sp` в слоте 13, `d8-d15` в 14..21), `sqrt`/`sqrtf` через `fsqrt`; `yield` в `core/lock.h` уже сделан в задаче 8.
 
 - [ ] **Step 1: Тесты**
 
 `abi_test.py` дополняется проверкой kernel `sigaction` (32 байта, `flags@8`, `restorer@16`, `mask@24` - на обеих целях) и `jmp_buf` (`sizeof == 22*8` на aarch64, `8*8` на x86); заодно фиксруется, что структура объявлена в заголовке, а не file-local в `os/linux/signal.c:12`. Точные команды запуска `t_signal`/`t_math` - как в Task 7 Step 1 (`run.py --fixture ... --target aarch64-linux` + `qemu-aarch64`).
-Expected до правки: компиляция `math/core.c` падает (`unknown mnemonic 'sqrtsd'`), `t_signal` не собирается (`pause`/`%fs`).
+Expected до правки: компиляция `math/core.c` падает (`unknown mnemonic 'sqrtsd'`), `t_signal` не линкуется - нет `arch/aarch64/setjmp.S`.
 
 - [ ] **Step 2: Реализовать различия цели**
 
@@ -404,7 +409,7 @@ Expected: FAIL - `__udivti3`/`__umodti3` (или `__aarch64_ldadd*`) в unresolv
 
 - [ ] **Step 2: Реализовать деление и флаги**
 
-`gs_div128_u64` для aarch64: 64-битный long-division циклом (или `udiv`+`msub` при `hi < d`), без `unsigned __int128`; `-mno-outline-atomics` добавляется в пер-целевые флаги там, где они уже есть: `cmake/targets.cmake` (хост- и кросс-CMake), `src/build.h` (96-104), `test/freestanding/run.py` (общий `CFLAGS` на 26-40 -> `flags_for(target)`); место для bare-цели появляется только в задаче 12.
+`gs_div128_u64` для aarch64: без `unsigned __int128`. У aarch64 `udiv` только 64-битный, поэтому `udiv`+`msub` законны лишь в ветке `hi == 0`; общий случай (`hi < d`, но `hi != 0`) - schoolbook-деление 128/64 по 32-битным половинам или побитовый цикл. Единственный вызывающий (`runtime.h:771`) даёт `hi = 1 << k`, так что общий случай обязателен. Флаги править НЕ нужно: `-mno-outline-atomics` уже лежит в `src/targets.json` (задача 1) и приходит через `TargetSpec` (задача 3) и `flags_for` (задача 6); `cmake/targets.cmake` - порождённый файл, ручная правка сломает `gen_targets.py --check` на configure.
 
 - [ ] **Step 3: Goose-приложения**
 
@@ -445,7 +450,7 @@ Expected: 13/13, ни одного падения. `GS_TEST_ENV=1` обязат�
 - [ ] **Step 2: `posix_selftest` и `t_forexit` в chroot**
 
 Run: `python3 test/freestanding/check.py --target aarch64-linux --exe build/goose`
-Expected: `POSIX_SYMBOLS` (114 символа в 12 группах) полностью покрывается `ok`-строками selftest-а (115 строк вместе с финальной `ok posix selftest`), rc 0; в chroot - qemu и бинарь, `/proc` не обязателен; в выводе есть строка проверки блокировки `sa_mask`.
+Expected: `POSIX_SYMBOLS` (114 строк в 11 группах) полностью покрывается `ok`-строками selftest-а (115 строк вместе с финальной `ok posix selftest`), rc 0; в chroot - qemu и бинарь, `/proc` не обязателен; новой `ok`-строки selftest не появляется (сверка `EXPECTED == onts` в `check.py` падает на лишней строке) - блокировка `sa_mask` проверяется фикстурой `t_signal` (задача 9).
 
 - [ ] **Step 3: Первая запись aarch64 baseline**
 
@@ -473,11 +478,11 @@ Commit: `test: accept libgs_c on aarch64 under qemu`
 - Create: `src/libgs_c/arch/aarch64-none/{crt0.S,link.ld}`
 - Create: `src/libgs_c/core/errno_bare.c`
 - Create: `test/freestanding/t_bare.c`
-- Modify: `cmake/libgs_c_cross.cmake` (сборка цели `aarch64-none`), `test/freestanding/run.py` (`--target aarch64-none`, запуск не выполняется), `test/freestanding/check.py` (bare-секция: вызывается из того же `check.py --target aarch64-none`, отдельного флага `--bare-only` не появляется), `src/targets.json` (список `lib_sources` цели)
+- Modify: `cmake/libgs_c_cross.cmake` (сборка цели `aarch64-none`), `.github/workflows/ci.yml` (шаг `check.py --target aarch64-none` после aarch64-linux), `test/freestanding/run.py` (`--target aarch64-none`, запуск не выполняется), `test/freestanding/check.py` (bare-секция: вызывается из того же `check.py --target aarch64-none`, отдельного флага `--bare-only` не появляется), `src/targets.json` (список `lib_sources` цели)
 
 **Interfaces:**
 - Consumes: `gs_build_libc_for_target`, `core/strings.c`, `core/builtins.c`, `core/qsort.c`, `math/core.c`, `core/errno_bare.c`.
-- Produces: `build/libgs_c/aarch64-none/{libgs_c.a,crt0.o,link.ld}`; `int *__errno_location(void)` на статической переменной; `_start` (SP 16-выровненный из `_stack_top`, копия `.data` LMA->VMA, обнуление `.bss`, `bl main`, `wfi`-цикл).
+- Produces: `build/libgs_c/aarch64-none/{libgs_c.a,crt0.o,libgs_c.sym,link.ld}`; `int *__errno_location(void)` на статической переменной; `_start` (SP 16-выровненный из `_stack_top`, копия `.data` LMA->VMA, обнуление `.bss`, `bl main`, `wfi`-цикл).
 
 - [ ] **Step 1: Падающий тест**
 
@@ -486,7 +491,7 @@ Expected: FAIL - цель/объекты не существуют.
 
 - [ ] **Step 2: Реализовать crt0/link.ld/список**
 
-`link.ld`: `ENTRY(_start)`, `PHDRS { text PT_LOAD FLAGS(5); rodata PT_LOAD FLAGS(4); data PT_LOAD FLAGS(6); }`, секции с `AT>`, `_stack_top` 64 KiB RW, `__data_start/__data_end/__data_load_start`, `__bss_start/_end`; `lib_sources` (единственное поле схемы из задачи 1; отдельного `core_sources` не вводится) для `aarch64-none` без `os/linux`, `stdio`, `thread`, `malloc`; `strdup` остаётся в архиве только если его требует фикстура (проверить `ar t`/`nm -u`).
+`link.ld`: `ENTRY(_start)`, `PHDRS` по дизайн-4.6 - RX для `.text`/`.rodata` и RW для `.data`/`.bss`/стека (никакого RWX; без `PHDRS` ld выдаёт `LOAD segment with RWX permissions`), секции с `AT>`, `_stack_top` 64 KiB RW, `__data_start/__data_end/__data_load_start`, `__bss_start/_end`; `lib_sources` (единственное поле схемы из задачи 1; отдельного `core_sources` не вводится) для `aarch64-none` без `os/linux`, `stdio`, `thread`, `malloc`; `strdup` живёт в `core/strings.c.o` и остаётся в архиве; в бинарь он не попадает за счёт `--gc-sections` (проверять `nm -u` бинаря, а не состав архива).
 
 - [ ] **Step 3: Статическая приёмка**
 
@@ -517,6 +522,7 @@ python3 test/freestanding/libc_discover_test.py
 python3 test/freestanding/harness_target_test.py
 python3 test/freestanding/check.py --exe build/goose
 python3 test/freestanding/check.py --target aarch64-linux --exe build/goose
+python3 test/freestanding/check.py --target aarch64-none
 rm -rf /tmp/gs-pkg-s4 && python3 scripts/package_release.py --build build --out /tmp/gs-pkg-s4
 python3 test/freestanding/run.py --docs --package /tmp/gs-pkg-s4
 python3 test/run_tests.py --exe build/goose --profile baseline --cc native -j8
@@ -534,5 +540,5 @@ Commit: `docs: record the aarch64 target and its limits`
 - Spec coverage: 4.1 -> Tasks 1, 3; 4.2 -> Tasks 2, 4; 4.3 -> Task 5; 4.4 -> Task 8; 4.5 -> Tasks 5, 9; 4.6 -> Task 12; 4.7 -> Tasks 6, 11; 4.8 -> Tasks 6, 11; 4.9 -> Tasks 2, 13; 4.10 -> Task 10; таблица 5 приёмки -> Tasks 1-13; раздел 6 рисков покрыт тестами Machine (6), clone/TLS (7-8), libgcc (10), раскладка sigaction (5, 9, 11), qemu-расхождения (сняты пробой: общей осталась только структура sigaction - задачи 9, 11), bare (12).
 - Шаги: каждый либо пишет тест, либо запускает команду с ожидаемым выводом, либо задаёт сигнатуру/значение; тела алгоритмов не переписаны.
 - Типы и имена согласованы: `FindTargetSpec`, `GS_TARGET_<NAME>_*`, `TARGETS`, `libc_dir`, `elf_machine_ok`, `math_ulp_baseline.<target>.txt`, `math_case_counts.<target>.txt`, `__gs_tcb_self`, `gs_div128_u64`.
-- Review Focus: все пять пунктов закреплены тестами задач 5-11; TLS-пункт - `t_tls` под qemu с seed `.tdata` и `volatile`-проверкой выравнивания (задача 8), sigaction-пункт - проверка вложенной доставки (задачи 9, 11).
+- Review Focus: все пять пунктов закреплены тестами задач 5-11; TLS-пункт - `t_thread` под qemu с seed `.tdata` в worker и `volatile`-проверкой выравнивания (задача 8), sigaction-пункт - проверка вложенной доставки (задачи 9, 11).
 - Вне объёма: macOS/Windows, ARM32/RISC-V, MMU/UART/прерывания, glibc-совместимость `jmp_buf`, релизные aarch64-пакеты (упомянуты как опция в Task 13).

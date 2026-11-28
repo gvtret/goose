@@ -120,10 +120,9 @@ Python, а ручное "дублирование минимума" уже на 
 | `default_cc` | `cc` (host) / `aarch64-linux-gnu-gcc` |
 | `cflags`/`link_flags` | пер-целевые флаги: `-fcf-protection=none` только x86 (на aarch64 принимается, но бессмыслен), `-mno-outline-atomics` только aarch64 |
 | `crt0` | исходник crt0 и имя объекта; для bare - `-Wl,-T,<ld>` |
-| `lib_sources` | `full` (весь libgs_c) или `core` (bare-подмножество) |
+| `lib_sources` | явный список исходников цели (он же в `src/targets.json`, `GS_TARGET_<NAME>_LIB_SOURCES` и `TARGETS[t]["lib_sources"]`); отдельного поля `features` нет - доступность семейств выводится из этого списка |
 | `qemu` | команда запуска (`qemu-aarch64`) или пусто |
 | `machine` | ожидаемая строка `Machine` для ELF-проверки |
-| `features` | доступные семейства: `stdio`, `files`, `threads`, `signals` |
 
 Выбор: `goose build --freestanding [--target NAME]`; без флага -
 `x86_64-linux`. Порядок выбора компилятора: `--cc` -> `GOOSE_CC` ->
@@ -141,7 +140,9 @@ clang/gcc/cc), иначе `aarch64-linux-gnu-gcc` недоступен. Соот
 
 ### 4.2 Артефакты и поиск
 
-Раскладка: `build/libgs_c/<target>/{libgs_c.a,crt0.o,include,libgs_c.sym}`.
+Раскладка: `build/libgs_c/<target>/{libgs_c.a,crt0.o,libgs_c.sym}`; заголовки
+оставались общими (`src/libgs_c/include`), потому что per-arch различия в них
+решаются `#if defined(__aarch64__)`, а не вторым набором файлов.
 `FindGsLibc` получает имя цели и ищет подкаталог; `GOOSE_LIBC_PATH` может
 указывать на корень с подкаталогами или на каталог цели. Плоская форма
 `<dir>/{libgs_c.a,crt0.o,include}` остаётся fall-back только для
@@ -197,8 +198,12 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   используется: он потребовал бы ядро >= 6.7, а `fchmodat(fd, "", ...)`
   даёт `ENOENT` - путь через `fchmodat` выбора нет;
 - `arch_prctl` отсутствует: TP ставится `msr tpidr_el0` (см. 4.4);
-- `pause` отсутствует: реализуется через `rt_sigsuspend` (номер 133) с
-  текущей маской (блокируется до сигнала, контракт `-1/EINTR` сохраняется);
+- `pause` отсутствует: реализуется через `ppoll(NULL, 0, NULL, NULL, 0)`
+  (номер 73), как в glibc `sysdeps/unix/sysv/linux/pause.c`. Вариант через
+  `rt_sigsuspend` (133) отвергнут: он ВРЕМЕННО ЗАМЕНЯЕТ маску, поэтому
+  обязан предварительно прочитать текущую (`rt_sigprocmask(SIG_BLOCK,
+  NULL, &set, 8)`), иначе вызов разблокирует всё; `ppoll` не требует ни
+  чтения маски, ни её восстановления. Контракт `-1/EINTR` сохраняется;
 - `clone` - номер 220, порядок аргументов aarch64
   `(flags, stack, parent_tidptr, tls, child_tidptr)`;
 - `futex` - 98, `exit`/`exit_group` - 93/94, `rt_sigreturn` - 139 (при
@@ -251,7 +256,8 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
   падал). SP берётся как есть, `x0` используется только как маркер
   возврата clone.
 - `tcb.h`: смещения и `static_assert` под `#if arch`; функции
-  `__gs_tls_init` (main) и `__gs_tls_new` (worker) per-arch: x86 -
+  `__gs_tls_init` (main) и `__gs_tls_tcb_new` (worker) per-arch (имена как в
+  `thread/tcb.h:61,74`): x86 -
   `arch_prctl(ARCH_SET_FS)`, aarch64 - копия PT_TLS и `msr tpidr_el0`
   (либо tls-аргумент `clone`); worker: clone с TLS-указателем (x86 -
   5-й аргумент `%r8`, aarch64 - 4-й `x3`), порядок аргументов clone
@@ -320,7 +326,7 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 ### 4.6 Bare-metal скелет `aarch64-none`
 
-- Профиль: `os=none`, `lib_sources=core`, `qemu=` пусто, `features` -
+- Профиль: `os=none`, `lib_sources` - явный список, `qemu=` пусто; то, что
   только память/строки/ядро математики.
 - `arch/aarch64-none/{crt0.S,link.ld}`: `_start` ставит 16-выровненный
   SP из `_stack_top`, копирует `.data` из LMA в VMA (`__data_start`/
@@ -355,7 +361,7 @@ per-arch, публичные POSIX-имена (`open`, `stat`, `mkdir`, `symlink
 
 - `run.py` получает `--target NAME` (по умолчанию `x86_64-linux`):
   `CC` (или `--cc`), `CFLAGS`/`LDFLAGS` из профиля, пути
-  `build/libgs_c/<target>/{crt0.o,libgs_c.a,include}`, `qemu` для запуска
+  `build/libgs_c/<target>/{crt0.o,libgs_c.a,libgs_c.sym}`, `qemu` для запуска
   (`qemu-aarch64 <exe>`); math-варианты: freestanding под qemu, hosted
   glibc и long-double остаются host-сборками (эталон математический).
 - Математический baseline становится per-target
@@ -464,7 +470,7 @@ qemu) проверяются в самом job, а не переносятся �
 | Цель как данные | `--target` выбирает профиль; неизвестная цель отвергнута; x86 по умолчанию; hosted не затронут |
 | x86-64 не регрессировал | текущий `check.py --exe build/goose` (134 PASS), hosted `run_tests.py` зелёный, артефакты в `build/libgs_c/x86_64-linux` |
 | aarch64-linux полный | `check.py --target aarch64-linux`: 13 C-фикстур, math 40 функций/1485 кейсов ×3 (freestanding под qemu), `posix_selftest` 114 символов в chroot с qemu, 3 goose-приложения, ELF `Machine: AArch64`, `nm -u` пуст, манифест |
-| Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/newfstatat/...` обёртки; `pause` через `rt_sigsuspend`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
+| Syscall-слой | все 37 мест вызова используют asm-generic номера; `openat/newfstatat/...` обёртки; `pause` через `ppoll`; тесты файлов/каталогов/времени/сигналов проходят под qemu |
 | TLS/TCB aarch64 | `R = max(p_align, 16)`, `offset(var) = st_value + R` (пробы при p_align 4/8/16/32/64/128 дают 0x10/0x10/0x10/0x20/0x40/0x80); `t_tls`/`t_thread` под qemu: main TP, seed `.tdata` в worker, `pthread_self`, `errno` per-thread, `aligned(32)`-переменная выровнена (адрес через volatile, не сворачиваемым `%`); `_Static_assert` на смещения; `clone` получает TP |
 | Линковка без libgcc | `nm -u` cross-объекта runtime при `-O0` и `-O2` не содержит `__aarch64_*`, `__udivti3`, `__umodti3`, `__multi3`; `-mno-outline-atomics` присутствует в целевых флагах и отсутствует в x86 |
 | ABI сигналов | kernel `struct sigaction` 32 байта (`handler@0, flags@8, restorer@16, mask@24`, `_Static_assert`) и `sigsetsize = 8` на обеих целях; под qemu проверено, что `sa_mask` блокирует вложенную доставку, на aarch64 `restorer` не используется |
