@@ -46,6 +46,7 @@
 - `src/toolchain.h` - явные имена компиляторов из PATH, `dumpmachine`.
 - `src/build.h` - флаги и линковка из профиля цели, ключ кэша runtime с целью.
 - `src/libgs_c/core/start.c` (из `arch/x86_64/start.c`), `src/libgs_c/arch/{x86_64,aarch64,aarch64_none}/`, `src/libgs_c/core/errno_bare.c`.
+- Именование цели: имя цели и каталог артефактов пишутся через дефис (`aarch64-none`, `build/libgs_c/aarch64-none/`), каталог исходников и CMake-имена - через подчёркивание (`src/libgs_c/arch/aarch64_none/`, `GS_TARGET_AARCH64_NONE_*`), потому что дефис недопустим в идентификаторах CMake и C.
 - `cmake/libgs_c_cross.cmake` - сборка пер-целевого архива custom-командами.
 - `test/freestanding/{run.py,check.py,mathcheck.py,targets.py,abi_test.py,libc_discover_test.py,targets_test.py,t_bare.c,posix_selftest.c}`.
 - `scripts/package_release.py`, `.github/workflows/{ci,release}.yml`, `docs/*`.
