@@ -15,8 +15,8 @@ build/goose: run.py drives them with build/goose, and the math gate
 also depends on the target's libgs_c.a and crt0.o
 (test/freestanding/targets.py: libc_dir). The bare target
 (aarch64-none) is the exception: its section builds no goose program
-and executes nothing, it only assembles the archive and inspects the
-static ELF t_bare. A tool the gates run by name - readelf, strace, ar,
+and executes nothing, it only checks the prebuilt archive and inspects
+the static ELF t_bare. A tool the gates run by name - readelf, strace, ar,
 the target's qemu, the disassembler - has to be installed: check.py
 fails up front otherwise, it never skips past a missing one. That list
 also holds two compilers: the target's own (its table default_cc, or
