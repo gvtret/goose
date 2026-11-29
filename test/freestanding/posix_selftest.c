@@ -504,6 +504,15 @@ static int cmp_probe_int(const void *a, const void *b) {
     return cmp_int(a, b);
 }
 
+/* Counts comparisons so the duplicate-heavy cases can assert an upper bound:
+   the three-way partition must not keep partitioning equal keys. */
+static unsigned long qs_cmp_count;
+
+static int cmp_count_int(const void *a, const void *b) {
+    qs_cmp_count++;
+    return cmp_int(a, b);
+}
+
 /* Element-size coverage: 1, 2, 4 and 8 byte integer keys. */
 static int cmp_u8(const void *a, const void *b) {
     unsigned int x = *(const unsigned char *)a;
@@ -628,22 +637,28 @@ static int qs_is_sorted(const void *base, size_t count, size_t size,
 
 /* One sized case: qsort a copy, sort another copy with the reference sort,
  * and demand ordered, byte-identical results. */
-static int qs_check_sized(const void *src, size_t count, size_t size,
-                          int (*cmp)(const void *, const void *)) {
+static int qs_check_sized_at(const void *src, size_t count, size_t size,
+                             int (*cmp)(const void *, const void *),
+                             size_t offset) {
     static unsigned char got[40 * 32];
     static unsigned char want[40 * 32];
-    if (count * size > sizeof got) {
+    if (offset + count * size > sizeof got) {
         return 0;
     }
     const unsigned char *s = src;
     for (size_t i = 0; i < count * size; i++) {
-        got[i] = s[i];
-        want[i] = s[i];
+        got[offset + i] = s[i];
+        want[offset + i] = s[i];
     }
-    qsort(got, count, size, cmp);
-    qs_reference_sort((char *)want, count, size, cmp);
-    return qs_is_sorted(got, count, size, cmp) &&
-           memcmp(got, want, count * size) == 0;
+    qsort(got + offset, count, size, cmp);
+    qs_reference_sort((char *)want + offset, count, size, cmp);
+    return qs_is_sorted(got + offset, count, size, cmp) &&
+           memcmp(got + offset, want + offset, count * size) == 0;
+}
+
+static int qs_check_sized(const void *src, size_t count, size_t size,
+                          int (*cmp)(const void *, const void *)) {
+    return qs_check_sized_at(src, count, size, cmp, 0);
 }
 
 static void test_qsort(void) {
@@ -704,15 +719,28 @@ static void test_qsort(void) {
     }
     sorted = sorted && ramp;
 
-    /* 1000 equal keys: the three-way partition must not split them. */
+    /* 1000-element bitonic organ pipe: median-of-three keeps choosing the
+       peak, so the partition depth budget is spent and the remaining runs
+       are finished by the heapsort fallback. A wrong sift_down fails here. */
+    static int pipe[1000];
+    for (size_t i = 0; i < 1000; i++) {
+        pipe[i] = (int)(i < 500 ? i : 999 - i);
+    }
+    qsort(pipe, 1000, sizeof pipe[0], cmp_int);
+    sorted = sorted && qs_is_sorted_int(pipe, 1000);
+
+    /* 1000 equal keys: the three-way partition must not split them, and the
+       equal run must be dropped without a second partition level. */
     static int flat[1000];
     for (size_t i = 0; i < 1000; i++) {
         flat[i] = 5;
     }
-    qsort(flat, 1000, sizeof flat[0], cmp_int);
+    qs_cmp_count = 0;
+    qsort(flat, 1000, sizeof flat[0], cmp_count_int);
     for (size_t i = 0; i < 1000; i++) {
         sorted = sorted && flat[i] == 5;
     }
+    sorted = sorted && qs_cmp_count < 4000;
 
     /* 1000 elements over 7 distinct keys: duplicate-heavy input must stay
        ordered and keep exactly those keys. */
@@ -723,7 +751,8 @@ static void test_qsort(void) {
     }
     sum_before = qs_sum_int(dup, 1000);
     xor_before = qs_xor_int(dup, 1000);
-    qsort(dup, 1000, sizeof dup[0], cmp_int);
+    qs_cmp_count = 0;
+    qsort(dup, 1000, sizeof dup[0], cmp_count_int);
     unsigned int keys = 0;
     for (size_t i = 0; i < 1000; i++) {
         if (dup[i] >= 0 && dup[i] < 91 && dup[i] % 13 == 0) {
@@ -732,7 +761,8 @@ static void test_qsort(void) {
     }
     sorted = sorted && qs_is_sorted_int(dup, 1000) && keys == 0x7Fu &&
              qs_sum_int(dup, 1000) == sum_before &&
-             qs_xor_int(dup, 1000) == xor_before;
+             qs_xor_int(dup, 1000) == xor_before &&
+             qs_cmp_count < 8000;
 
     /* Element sizes 1, 2, 4 and 8: the value is its own key. */
     static unsigned char e1[37];
@@ -780,7 +810,7 @@ static void test_qsort(void) {
     for (size_t i = 0; i < sizeof odd; i++) {
         odd[i] = (unsigned char)(qs_next(&state) & 0xFFu);
     }
-    sorted = sorted && qs_check_sized(odd + 1, 37, 7, cmp_bytes7);
+    sorted = sorted && qs_check_sized_at(odd + 1, 37, 7, cmp_bytes7, 1);
 
     /* Degenerate calls return without touching memory: a null base with
        count 0, a zero element size and a missing comparator. */

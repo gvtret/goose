@@ -149,6 +149,8 @@ static void heap_sort(char *base, size_t count, size_t size, cmp_fn cmp) {
  * the comparisons need no temporary copy of the element.
  */
 static void place_pivot(char *base, size_t count, size_t size, cmp_fn cmp) {
+    /* Requires count >= 3: introsort_loop calls this only for runs above
+       QSORT_CUTOFF, where mid and last are distinct from base. */
     char *mid = base + (count / 2) * size;
     char *last = base + (count - 1) * size;
 
@@ -208,6 +210,9 @@ static void partition3(char *base, size_t count, size_t size, cmp_fn cmp,
     swap_elems(base, lt - size, size);
     char *pivot = lt - size;
 
+    /* The pivot itself plus every element counted in n_repeated makes the
+       equal run; n_eq is built by the second pass and must stay equal to
+       n_repeated + 1. */
     size_t n_eq = 1;
     if (n_repeated != 0) {
         /* Duplicate keys: collect the equal run right behind the pivot. The
