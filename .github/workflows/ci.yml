@@ -179,10 +179,7 @@ jobs:
         run: test/freestanding/smoke.sh
 
       # The aarch64 entry point and syscall ABI, built against the stage
-      # archive and run under qemu: task 7's acceptance. It needs nothing
-      # the archive does not have yet, so this is a hard gate; the only
-      # step in this job that reports progress without failing it is the
-      # full acceptance below.
+      # archive and run under qemu: task 7's acceptance.
       - name: Check the aarch64 entry ABI
         run: python3 test/freestanding/entry_abi_test.py
 
@@ -191,13 +188,11 @@ jobs:
       - name: Check the harness target support
         run: python3 test/freestanding/harness_target_test.py
 
-      # The full aarch64 acceptance turns green at the end of task 11
-      # (the port tasks still land the crt0, syscalls, threads and the
-      # baseline); until then it reports progress without failing the
-      # job.
+      # The full aarch64 acceptance: the 13 fixtures, the three goose
+      # apps, the chroot selftests, the stack-reserve limits and the
+      # recorded per-target math baseline, all under qemu.
       - name: Freestanding acceptance for aarch64-linux
         run: python3 test/freestanding/check.py --exe build/goose --target aarch64-linux
-        continue-on-error: true
 
   sanitize:
     name: Linux / ASan + UBSan

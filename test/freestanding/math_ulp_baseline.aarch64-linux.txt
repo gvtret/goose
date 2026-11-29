@@ -1,0 +1,54 @@
+# libgs_c math accuracy baseline: maximum ULP distance from the long double
+# reference (the matching <function>l, atan2l for atan2), measured by
+# mathcheck.py --record.
+# Compiler: aarch64-linux-gnu-gcc (Ubuntu 15.2.0-4ubuntu4) 15.2.0
+# Library build: the cross archive of cmake/libgs_c_cross.cmake with
+#   -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE
+#   -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables
+#   -mno-outline-atomics -fno-ident -ftls-model=local-exec -ffunction-sections
+#   -fdata-sections -ffp-contract=off
+# The cross rule passes no -O level, so the archive is built at the compiler
+# default (-O0); -ffp-contract=off still forbids fused multiply-add.
+# Run on qemu-aarch64 10.1.0.
+# Format: <function> <max ULP>, rounded up to 0.01.
+# Recorded: 2026-11-29
+acos 0.49
+acosf 0.64
+asin 0.49
+asinf 0.53
+atan 0.59
+atan2 0.61
+atan2f 0.64
+atanf 0.64
+cbrt 0.49
+cbrtf 0.49
+cos 0.50
+cosf 0.50
+cosh 0.96
+coshf 0.95
+exp 0.50
+exp2 0.50
+exp2f 0.49
+expf 0.49
+expm1 0.66
+expm1f 0.70
+hypot 0.39
+hypotf 0.42
+log 0.50
+log10 0.50
+log10f 0.49
+log1p 0.60
+log1pf 0.61
+log2 0.46
+log2f 0.53
+logf 0.50
+pow 0.44
+powf 0.21
+sin 0.48
+sinf 0.49
+sinh 0.98
+sinhf 0.99
+tan 0.51
+tanf 0.67
+tanh 0.51
+tanhf 0.73

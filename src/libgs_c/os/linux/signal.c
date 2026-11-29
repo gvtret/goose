@@ -11,9 +11,10 @@
 
 #if defined(__x86_64__)
 /* arch/x86_64/sigreturn.S: the rt_sigreturn trampoline SA_RESTORER
- * names. arm64 has no such file and no such flag: it returns from the
- * handler through the trampoline the kernel places in the signal
- * frame, so there the restorer slot stays null (measured with
+ * names. arm64 has no such trampoline to name: it returns from the
+ * handler through the one the kernel placed in the signal frame, so
+ * there the restorer slot stays null and the bit is only a caller-set
+ * flag the kernel stores and returns as it is (measured with
  * qemu-aarch64 10.1, 2026-11-28). */
 void __gs_restore_rt(void);
 #endif
@@ -40,11 +41,13 @@ int sigaction(int sig, const struct sigaction *action,
 #if defined(__x86_64__)
         kernel.flags = action->sa_flags | SA_RESTORER;
         kernel.restorer = (void *)&__gs_restore_rt;
-#else
+#elif defined(__aarch64__)
         /* arm64: neither the flag nor the pointer - the trampoline the
          * kernel placed in the signal frame returns for us. */
         kernel.flags = action->sa_flags;
         kernel.restorer = 0;
+#else
+#error "libgs_c signal: sigaction has no kernel layout for this architecture"
 #endif
         kernel.mask = action->sa_mask;
         kernel_ptr = &kernel;
@@ -59,7 +62,17 @@ int sigaction(int sig, const struct sigaction *action,
     }
     if (old) {
         old->sa_handler = (void (*)(int))previous.handler;
+#if defined(__x86_64__)
+        /* The kernel forces the bit it uses for the rt_sigreturn
+         * trampoline, and glibc never exposes it: strip it on x86 only.
+         * arm64 stores the caller's flags verbatim, so a bit the caller
+         * set must come back (t_signal.c checks both halves). */
         old->sa_flags = previous.flags & ~SA_RESTORER;
+#elif defined(__aarch64__)
+        old->sa_flags = previous.flags;
+#else
+#error "libgs_c signal: sigaction has no kernel layout for this architecture"
+#endif
         old->sa_restorer = (void (*)(void))previous.restorer;
         old->sa_mask = previous.mask;
     }

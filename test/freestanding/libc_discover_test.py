@@ -332,10 +332,22 @@ def main():
         stage = cross_stage_sources()
         require(stage, "GS_AARCH64_STAGE_SOURCES is empty")
         cross_libs = targets.TARGETS["aarch64-linux"]["lib_sources"]
-        for src in stage:
-            require(src in cross_libs,
-                    "the aarch64 stage list names " + src
-                    + ", which is not in the target's lib_sources")
+        # Task 11 closes the port: the stage list is no longer a subset
+        # waiting for more sources but exactly the target's whole
+        # lib_sources, with nothing left pending. A source added to the
+        # profile without reaching the archive (or dropped from the stage
+        # list) fails here, before the build spends its time.
+        require(set(stage) == set(cross_libs),
+                "the aarch64 stage list and the target's lib_sources "
+                "differ: only in the stage %r, only in lib_sources %r"
+                % (sorted(set(stage) - set(cross_libs)),
+                   sorted(set(cross_libs) - set(stage))))
+        pending = targets.TARGETS["aarch64-linux"]["pending_sources"]
+        require(not pending,
+                "aarch64-linux still has pending_sources: "
+                + ", ".join(pending))
+        print("PASS discovery: the aarch64 stage list equals the target's "
+              "%d lib_sources and no source is pending" % len(cross_libs))
         code, out = run(["ar", "t", archive])
         require(code == 0, "ar t failed:\n" + out)
         members = out.split()

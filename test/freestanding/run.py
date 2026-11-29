@@ -586,10 +586,14 @@ def compile_runtime_case(goose, target):
     # Any outlined-atomic helper (__aarch64_ldadd4_acq_rel and
     # __aarch64_ldadd8_acq_rel, measured at both levels) appears as soon as
     # -mno-outline-atomics is dropped from the target's profile, so the
-    # prefix guards that flag instead of a bug already fixed. __multi3 stays
-    # out: the 128-bit multiply lowers to mul/umulh and never calls it.
+    # prefix guards that flag instead of a bug already fixed. __multi3 is
+    # absent today at both levels (the emitted runtime's 128-bit products
+    # lower to mul/umulh), and it stays in the list as a deliberate guard:
+    # a future 128-bit multiply must not start calling libgcc's routine
+    # without this gate noticing.
     bad = ("__libc_start_main", "__tls_get_addr", "__uflow",
-           "__stack_chk_fail", "__udivti3", "__umodti3", "__aarch64_")
+           "__stack_chk_fail", "__udivti3", "__umodti3", "__multi3",
+           "__aarch64_")
     with tempfile.TemporaryDirectory(prefix="gs-runtime-") as tmp:
         src = os.path.join(tmp, "runtime.c")
         proc = run_cmd([goose, "--emit-runtime", src], timeout=600,

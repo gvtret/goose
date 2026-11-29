@@ -27,12 +27,12 @@ and does reach compare, and only the exact endpoint max + ulp/2
 rounds up to an inf reference (hi=inf with an unusable lo).  Only the
 float grid represents the band exactly, and the self-test probes the
 rule synthetically on both 64- and 32-bit grids.  --target chooses
-which target's baseline to use (the table's default keeps
-math_ulp_baseline.txt, another target gets its own
-math_ulp_baseline_<target>.txt beside it; --baseline overrides the
-choice explicitly).  --record writes the per-function maxima of the
-freestanding results into the baseline and the per-function case
-counts next to it; --check enforces measured
+which target's baseline to use: every target, the table's default
+included, gets its own math_ulp_baseline.<target>.txt beside the
+corpus, so recording one target's numbers never touches another's;
+--baseline overrides the choice explicitly.  --record writes the
+per-function maxima of the freestanding results into the baseline and
+the per-function case counts next to it; --check enforces measured
 <= baseline, requires a baseline entry for every measured function
 and a case count not below the recorded one, keeps the glibc signal
 within 4 ULP, and compares class and sign for inf, NaN and zeros
@@ -340,14 +340,12 @@ def measure(results, references, limit):
 
 
 def baseline_for(target):
-    """The ULP baseline file of a target. The table's default target
-    keeps the original, unsuffixed name; every other target gets its
-    own file next to it, so recording a cross baseline cannot touch
-    the recorded x86-64 numbers. An unknown name needs no special
-    case: its file simply does not exist yet, and reading it fails."""
-    if target == targets.default_target():
-        return os.path.join(HERE, "math_ulp_baseline.txt")
-    return os.path.join(HERE, "math_ulp_baseline_" + target + ".txt")
+    """The ULP baseline file of a target: the dot form, so every target
+    (the table's default included) owns its own file and recording a
+    cross baseline cannot touch the recorded x86-64 numbers. An unknown
+    name needs no special case: its file simply does not exist yet, and
+    reading it fails."""
+    return os.path.join(HERE, "math_ulp_baseline." + target + ".txt")
 
 
 def case_counts_path(baseline_path):

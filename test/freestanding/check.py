@@ -645,9 +645,9 @@ def mathcheck_selftest_check():
 
 def math_accuracy_check(tmp, spec):
     """The math gate: run.py builds the three accuracy variants,
-    mathcheck.py compares them with the baseline of the target (the
-    default target keeps math_ulp_baseline.txt and math_case_counts.txt;
-    a cross target's baseline file is named after it)."""
+    mathcheck.py compares them with the baseline of the target (every
+    target's baseline file is math_ulp_baseline.<target>.txt, the
+    table's default included, and the case counts take the same suffix)."""
     out = os.path.join(tmp, "math")
     proc = run([sys.executable, RUN, "--math-accuracy", "--out", out,
                 "--target", spec["name"]], timeout=1800)

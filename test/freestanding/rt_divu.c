@@ -9,19 +9,31 @@
    Every check uses 64-bit arithmetic only: the quotient of the composite
    path against the target's own x / d, and the direct call's result against
    q * d + rem == hi:0...0 with rem < d, which is what fixes the quotient
-   and the remainder without a 128-bit division. */
+   and the remainder without a 128-bit division. The reference below
+   builds the high half of the 64x64 product from four 32-bit products
+   for the same reason: it must not need a 128-bit type, which libgcc
+   or the compiler may not provide on the target. */
 
 #include <stdint.h>
 #include "../../src/runtime/runtime.h"
-
-#if !GS_HAVE_U128
-#error "the division probe needs a 128-bit product for its reference"
-#endif
 
 static int failures;
 
 static void fail(int code) {
     if (!failures) failures = code;
+}
+
+/* The high 64 bits of a 64x64 product, from four 32-bit partial products
+   carried in 64-bit accumulators: the two cross terms stay in separate
+   words, so their sum never needs the 65th bit. */
+static uint64_t mulhi64(uint64_t a, uint64_t b) {
+    uint64_t a_lo = (uint32_t)a, a_hi = a >> 32;
+    uint64_t b_lo = (uint32_t)b, b_hi = b >> 32;
+    uint64_t lo = a_lo * b_lo;
+    uint64_t mid1 = a_hi * b_lo;
+    uint64_t mid2 = a_lo * b_hi;
+    uint64_t carry = ((lo >> 32) + (uint32_t)mid1 + (uint32_t)mid2) >> 32;
+    return a_hi * b_hi + (mid1 >> 32) + (mid2 >> 32) + carry;
 }
 
 /* q * d + rem, rebuilt with the 64x64 product's halves and 64-bit adds,

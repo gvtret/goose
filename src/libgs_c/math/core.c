@@ -124,8 +124,10 @@ double sqrt(double x) {
     double result;
 #if defined(__aarch64__)
     __asm__("fsqrt %d0, %d1" : "=w"(result) : "w"(x));
-#else
+#elif defined(__x86_64__)
     __asm__("sqrtsd %1, %0" : "=x"(result) : "x"(x));
+#else
+#error "libgs_c math: sqrt has no instruction for this architecture"
 #endif
     return result;
 }
@@ -134,8 +136,10 @@ float sqrtf(float x) {
     float result;
 #if defined(__aarch64__)
     __asm__("fsqrt %s0, %s1" : "=w"(result) : "w"(x));
-#else
+#elif defined(__x86_64__)
     __asm__("sqrtss %1, %0" : "=x"(result) : "x"(x));
+#else
+#error "libgs_c math: sqrtf has no instruction for this architecture"
 #endif
     return result;
 }
