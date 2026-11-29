@@ -42,7 +42,7 @@ static int identity_ok(uint64_t hi, uint64_t d, uint64_t q, uint64_t rem) {
     uint64_t lo, ho, sum;
     if (rem >= d) return 0;
     lo = q * d;
-    ho = gs_mulhi_u64(q, d);
+    ho = mulhi64(q, d);
     sum = lo + rem;
     if (sum < lo) ho++;
     return ho == hi && sum == 0;

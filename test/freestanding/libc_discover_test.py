@@ -337,6 +337,8 @@ def main():
         # lib_sources, with nothing left pending. A source added to the
         # profile without reaching the archive (or dropped from the stage
         # list) fails here, before the build spends its time.
+        require(len(stage) == len(set(stage)),
+                "the aarch64 stage list repeats a source")
         require(set(stage) == set(cross_libs),
                 "the aarch64 stage list and the target's lib_sources "
                 "differ: only in the stage %r, only in lib_sources %r"
