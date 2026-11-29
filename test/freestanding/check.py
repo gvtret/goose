@@ -10,14 +10,17 @@ stack-reserve behavior. It also drives abi_test.py and run.py's
 --profile, --compile-runtime and --math-accuracy modes (the latter
 against mathcheck.py and the recorded ULP baseline), so one command
 covers the whole freestanding profile; --docs --package stays a
-separate pre-merge check. The gates accept only --exe build/goose:
-run.py drives them with build/goose, and the math gate also depends on
-the target's libgs_c.a and crt0.o (test/freestanding/targets.py:
-libc_dir). A tool the gates run by name - readelf, strace, ar, the
-target's qemu, the disassembler - has to be installed: check.py fails
-up front otherwise, it never skips past a missing one. That list also
-holds two compilers: the target's own (its table default_cc, or $CC
-for the default target) and the aarch64 cross gcc the ABI probe
+separate pre-merge check. The program gates accept only --exe
+build/goose: run.py drives them with build/goose, and the math gate
+also depends on the target's libgs_c.a and crt0.o
+(test/freestanding/targets.py: libc_dir). The bare target
+(aarch64-none) is the exception: its section builds no goose program
+and executes nothing, it only assembles the archive and inspects the
+static ELF t_bare. A tool the gates run by name - readelf, strace, ar,
+the target's qemu, the disassembler - has to be installed: check.py
+fails up front otherwise, it never skips past a missing one. That list
+also holds two compilers: the target's own (its table default_cc, or
+$CC for the default target) and the aarch64 cross gcc the ABI probe
 compiles with - the probe runs on every target, so an x86-only
 machine hits this early requirement by design, not by accident.
 """
@@ -235,6 +238,15 @@ def required_tools(spec):
     return list(dict.fromkeys(tools))  # keep order, drop the duplicate cc
 
 
+def bare_tools(spec):
+    """The tools the bare section runs. No goose, no qemu, no chroot and
+    no ldd/strace: there is no program to run or trace, only the archive
+    to assemble and the ELF to inspect. A missing one is still a FAIL."""
+    tools = [fixture_run.cc_for(spec["name"]), "file", "readelf", "nm", "ar"]
+    tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
+    return list(dict.fromkeys(tools))
+
+
 def _is_static(path):
     proc = run(["file", "-L", path])
     return "static" in proc.stdout
@@ -322,6 +334,134 @@ def check_elf(path, spec):
     proc = run([dis, "-d", path])
     require(proc.returncode == 0 and "__libc_start_main" not in proc.stdout,
             "disassembly references __libc_start_main")
+
+
+def check_bare_archive(lib_dir, spec):
+    """The bare archive holds exactly the target's lib_sources under the
+    flat unique member names (`ar` keeps base names only), and every
+    member is an AArch64 object by its numeric e_machine, not by the
+    directory name or readelf's wording. The crt0.o beside it is the
+    same machine."""
+    archive = os.path.join(lib_dir, "libgs_c.a")
+    proc = run(["ar", "t", archive])
+    require(proc.returncode == 0, "ar t failed: " + proc.stderr.strip())
+    members = proc.stdout.split()
+    expected = [src.replace("/", "_") + ".o" for src in spec["lib_sources"]]
+    require(members == expected,
+            "the bare archive members %r, expected the target's lib_sources "
+            "under flat unique names %r" % (members, expected))
+    with tempfile.TemporaryDirectory(prefix="gs-bare-") as tmp:
+        proc = run(["ar", "x", archive], cwd=tmp)
+        require(proc.returncode == 0, "ar x failed: " + proc.stderr.strip())
+        for member in members:
+            path = os.path.join(tmp, member)
+            require(os.path.isfile(path), "ar x left out " + member)
+            require(fixture_run.elf_machine_ok(path, spec["name"]),
+                    "%s is not an %s object (numeric e_machine != %s)"
+                    % (member, spec["machine"], spec["elf_machine"]))
+    crt0 = os.path.join(lib_dir, "crt0.o")
+    require(fixture_run.elf_machine_ok(crt0, spec["name"]),
+            "crt0.o is not an %s object (numeric e_machine != %s)"
+            % (spec["machine"], spec["elf_machine"]))
+    print("PASS %s: archive holds the target's %d lib_sources as flat "
+          "members, every member and crt0.o have e_machine %s"
+          % (spec["name"], len(members), spec["elf_machine"]))
+
+
+def check_bare_program(exe, spec):
+    """The static checks of the built t_bare: there is no target machine
+    to run it on, so the ELF itself has to prove the skeleton. Every
+    check below is a real property of the artifact, read from its bytes
+    or its own disassembly."""
+    # file -L follows symlinks; the binary must be static. The numeric
+    # e_machine was already checked by run.py's elf_check.
+    proc = run(["file", "-L", exe])
+    require(proc.returncode == 0, "file -L failed: " + proc.stderr.strip())
+    require("static" in proc.stdout,
+            "not statically linked: " + proc.stdout.strip())
+
+    header = readelf(exe, "-h")
+    require("AArch64" in header and "Machine:" in header,
+            "readelf -h does not name the AArch64 machine:\n" + header)
+    match = re.search(r"Entry point address:\s*(0x[0-9a-fA-F]+)", header)
+    require(match is not None,
+            "readelf -h has no entry point address:\n" + header)
+    entry = int(match.group(1), 16)
+    proc = run(["nm", exe])
+    require(proc.returncode == 0, "nm failed: " + proc.stderr.strip())
+    start = None
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[2] == "_start":
+            start = int(fields[0], 16)
+    require(start is not None, "nm found no _start in the binary")
+    require(entry == start,
+            "Entry point 0x%x is not _start at 0x%x" % (entry, start))
+
+    sections = readelf(exe, "-S")
+    for section in (".data", ".bss"):
+        require(section in sections,
+                "readelf -S has no %s section:\n" % section + sections)
+
+    programs = readelf(exe, "-l")
+    require("RWX" not in programs and "RWE" not in programs,
+            "a program header carries RWX/RWE permissions:\n" + programs)
+
+    dis = "objdump" if spec["arch"] == "x86_64" else "llvm-objdump"
+    proc = run([dis, "-d", exe])
+    require(proc.returncode == 0, "%s -d failed: %s"
+            % (dis, proc.stderr.strip()))
+    text = proc.stdout
+    # The call into main is the only proof that crt0 reaches C at all.
+    # llvm-objdump renders a resolved call as "bl 0x<addr> <main>"; the
+    # bare "bl main" spelling is accepted too, but a mere symbol header
+    # or a mention of main is not evidence of the call.
+    require(re.search(r"\bbl\s+0x[0-9a-fA-F]+\s+<main>", text) is not None
+            or "bl main" in text,
+            "the disassembly has no call into main:\n" + text)
+    # A bare target has no kernel ABI: any svc is a syscall that cannot
+    # exist here. (Broader than "svc #0": llvm-objdump may spell the
+    # immediate as #0x0, and a syscall is wrong in every spelling.)
+    require(re.search(r"\bsvc\b", text) is None,
+            "the disassembly calls svc, which a bare target cannot have")
+    for helper in ("__aarch64_", "__udivti3", "__umodti3", "__multi3"):
+        require(helper not in text,
+                "the disassembly references " + helper)
+
+    proc = run(["nm", "-u", exe])
+    require(proc.returncode == 0, "nm -u failed: " + proc.stderr.strip())
+    require(not proc.stdout.strip(),
+            "undefined symbols remain:\n" + proc.stdout)
+    print("PASS %s: t_bare is a static %s executable, Entry == _start "
+          "(0x%x), .data/.bss present, no RWX/RWE segment, bl main, "
+          "no svc and no libgcc helpers, nm -u empty"
+          % (spec["name"], spec["machine"], entry))
+
+
+def bare_check(spec):
+    """The bare acceptance: no goose, no qemu, no chroot, no math and no
+    apps. It assembles the target's own archive, links t_bare through
+    run.py (which does not execute a bare fixture), and checks the ELF."""
+    lib_dir = targets.libc_dir(spec["name"])
+    for name in ("libgs_c.a", "crt0.o", "libgs_c.sym", "link.ld"):
+        path = os.path.join(lib_dir, name)
+        require(os.path.isfile(path),
+                "missing " + path + "; build the library first "
+                "(cmake -B build)")
+    print("PASS %s: libgs_c.a, crt0.o, libgs_c.sym and link.ld are in %s"
+          % (spec["name"], lib_dir))
+    check_bare_archive(lib_dir, spec)
+    with tempfile.TemporaryDirectory(prefix="gs-bare-") as tmp:
+        exe = os.path.join(tmp, "t_bare")
+        proc = run([sys.executable, RUN, "--fixture", "t_bare",
+                    "--target", spec["name"], "--exe", exe, "--check-elf"],
+                   timeout=600)
+        require(proc.returncode == 0,
+                "t_bare build failed:\n%s%s" % (proc.stdout, proc.stderr))
+        print(proc.stdout, end="")
+        check_bare_program(exe, spec)
+    print("PASS freestanding acceptance")
+    return 0
 
 
 def defined_symbols(path):
@@ -675,12 +815,23 @@ def main(argv):
         return fail("unknown target: %s; the table holds: %s"
                     % (args.target, ", ".join(sorted(targets.TARGETS))))
     spec = targets.TARGETS[args.target]
-    missing = [tool for tool in required_tools(spec)
-               if not shutil.which(tool)]
+    # A bare target's crt0 field is a linker-script flag, not the object
+    # name: that is the table's marker for "the library's own target,
+    # not a target goose or the fixtures run programs on". It dispatches
+    # to its own section before the gates that need build/goose, a
+    # manifest, qemu, chroot, math or the apps.
+    bare = spec["crt0"] != "crt0.o"
+    tools = bare_tools(spec) if bare else required_tools(spec)
+    missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         return fail("missing required tools for target %s: %s (the gate "
                     "fails on them, it does not skip past them)"
                     % (args.target, ", ".join(missing)))
+    if bare:
+        try:
+            return bare_check(spec)
+        except RuntimeError as e:
+            return fail(str(e))
     try:
         require(os.path.abspath(args.exe) == os.path.join(BUILD, "goose"),
                 "--exe must be build/goose for the freestanding gates; "

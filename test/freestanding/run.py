@@ -166,18 +166,30 @@ def build(exe, name, target):
     src = os.path.join(HERE, name + ".c")
     if not os.path.exists(src):
         return "no such fixture: " + src
-    spec = program_target(target)
+    # A target whose crt0 field is not the plain object name is bare: the
+    # field then carries the linker-script flag (aarch64-none), the crt0
+    # object keeps its usual name and the link also names the script
+    # beside it (controller ruling 1 in the task 12 brief).
+    spec = spec_for(target)
+    bare = spec["crt0"] != "crt0.o"
     lib_dir = targets.libc_dir(target)
-    crt0 = os.path.join(lib_dir, spec["crt0"])
+    crt0 = os.path.join(lib_dir, "crt0.o")
     archive = os.path.join(lib_dir, "libgs_c.a")
-    for artifact in (archive, crt0):
+    artifacts = [archive, crt0]
+    link_ld = os.path.join(lib_dir, "link.ld") if bare else None
+    if link_ld:
+        artifacts.append(link_ld)
+    for artifact in artifacts:
         if not os.path.exists(artifact):
             return ("missing " + artifact +
                     "; build the library first (cmake -B build)")
     cc = cc_for(target)
     cflags, ldflags = flags_for(target)
-    cmd = ([cc] + cflags + include_flags(cc) + ldflags +
-           [src, crt0, archive, "-o", exe])
+    tail = [src, crt0]
+    if link_ld:
+        tail.append("-Wl,-T," + link_ld)
+    tail += [archive, "-o", exe]
+    cmd = [cc] + cflags + include_flags(cc) + ldflags + tail
     proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
                    what=cc + " build of " + name)
     if proc.returncode != 0:
@@ -239,6 +251,11 @@ def run_fixture(name, check_elf, exe, target):
     src = os.path.join(HERE, name + ".c")
     if not os.path.exists(src):
         return fail("no such fixture: " + src)
+    # A bare target has no machine to run on and no qemu: the built
+    # binary proves itself through the static checks in check.py only.
+    # Skipping the run here is the harness's rule, not a flag a caller
+    # can ask for.
+    bare = spec_for(target)["crt0"] != "crt0.o"
     if exe:
         # Export mode: build to the exact path OUT and keep the binary.
         out_path = os.path.abspath(exe)
@@ -252,6 +269,9 @@ def run_fixture(name, check_elf, exe, target):
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
+        if bare:
+            print("PASS %s: static ELF, not executed (bare target)" % name)
+            return 0
         return run_and_check(out_path, parent, name, target)
     with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
         exe_path = os.path.join(tmp, name)
@@ -263,6 +283,9 @@ def run_fixture(name, check_elf, exe, target):
             if error:
                 return fail(error)
             print("ELF: no INTERP, no NEEDED")
+        if bare:
+            print("PASS %s: static ELF, not executed (bare target)" % name)
+            return 0
         return run_and_check(exe_path, tmp, name, target)
 
 

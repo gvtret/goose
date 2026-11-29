@@ -194,6 +194,13 @@ jobs:
       - name: Freestanding acceptance for aarch64-linux
         run: python3 test/freestanding/check.py --exe build/goose --target aarch64-linux
 
+      # The bare-metal skeleton: no goose, no qemu and no execution. It
+      # assembles the aarch64-none archive, links t_bare and inspects the
+      # static ELF (Entry == _start, .data/.bss, no RWX, bl main, no svc,
+      # no libgcc helpers, empty nm -u).
+      - name: Freestanding acceptance for aarch64-none
+        run: python3 test/freestanding/check.py --target aarch64-none
+
   sanitize:
     name: Linux / ASan + UBSan
     runs-on: ubuntu-latest

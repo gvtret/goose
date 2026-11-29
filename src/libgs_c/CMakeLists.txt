@@ -137,7 +137,7 @@ add_dependencies(libgs_c-sym-check libgs_c)
 # a stage list that left the target's profile.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
 
-set(GS_EXTRA_TARGETS "aarch64-linux" CACHE STRING
+set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none" CACHE STRING
     "Non-host targets whose libgs_c artifacts this build assembles")
 set(GS_AARCH64_CC "aarch64-linux-gnu-gcc" CACHE STRING
     "The compiler program for the aarch64 targets")
@@ -156,6 +156,20 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         endif()
         gs_build_libc_for_target("${gs_extra}" "${GS_AARCH64_CC_PROGRAM}"
             "${GS_AARCH64_STAGE_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+    elseif(gs_extra STREQUAL "aarch64-none")
+        # The bare target builds its own core subset, not the Linux
+        # stage list: no syscalls, no threads, no stdio, and errno is a
+        # static int (core/errno_bare.c). Its crt0 pairs with the
+        # link.ld beside it, which the generic cross rule copies out.
+        gs_check_target_sources("${gs_extra}"
+            "${GS_TARGET_AARCH64_NONE_LIB_SOURCES}")
+        if(NOT GS_AARCH64_CC_PROGRAM)
+            message(STATUS "aarch64-none skipped: no ${GS_AARCH64_CC}")
+            continue()
+        endif()
+        gs_build_libc_for_target("${gs_extra}" "${GS_AARCH64_CC_PROGRAM}"
+            "${GS_TARGET_AARCH64_NONE_LIB_SOURCES}"
             "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
     else()
         message(FATAL_ERROR

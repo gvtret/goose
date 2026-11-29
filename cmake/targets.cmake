@@ -46,7 +46,7 @@ set(GS_TARGET_AARCH64_NONE_LIB_SOURCES "core/strings.c;core/builtins.c;core/qsor
 set(GS_TARGET_AARCH64_NONE_QEMU "")
 set(GS_TARGET_AARCH64_NONE_MACHINE "AArch64")
 set(GS_TARGET_AARCH64_NONE_ELF_MACHINE "0xb7")
-set(GS_TARGET_AARCH64_NONE_PENDING_SOURCES "core/errno_bare.c")
+set(GS_TARGET_AARCH64_NONE_PENDING_SOURCES "")
 
 # GS_HOST_TARGET: the target of the host this build tree configures
 # on, empty where no Linux target matches. libgs_c's artifacts live

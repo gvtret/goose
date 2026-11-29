@@ -122,12 +122,14 @@ function(gs_build_libc_for_target target cc sources out_dir)
             "compiles host objects without --target)")
     endif()
     if(NOT gs_cross_triple_lower MATCHES "^${GS_TARGET_${stem}_ARCH}"
-            OR NOT gs_cross_triple_lower MATCHES "${GS_TARGET_${stem}_OS}")
+            OR (NOT GS_TARGET_${stem}_OS STREQUAL "none"
+                AND NOT gs_cross_triple_lower MATCHES "${GS_TARGET_${stem}_OS}"))
         message(FATAL_ERROR
             "target ${target}: ${cc} targets ${gs_cross_triple}, not the "
             "${GS_TARGET_${stem}_ARCH} ${GS_TARGET_${stem}_OS} machine of "
             "the target; the cross scheme builds with a triplet-prefixed "
-            "cross gcc only (clang is not one)")
+            "cross gcc only (clang is not one). A bare target (os none) "
+            "has no OS in any toolchain triple: its arch is the check")
     endif()
     foreach(gs_tool AR RANLIB NM)
         string(TOLOWER "${gs_tool}" gs_tool_lower)
@@ -223,6 +225,27 @@ function(gs_build_libc_for_target target cc sources out_dir)
         DEPENDS "${gs_cross_archive}"
         COMMENT "Writing ${target} libgs_c.sym")
 
+    # A bare target pairs its crt0 with a linker script in the same
+    # directory; the harness links fixtures with <out_dir>/link.ld, so
+    # the script has to sit beside crt0.o too. The rule is the file's
+    # existence next to crt0_src, never the target's name: a Linux target
+    # ships no script and keeps exactly the artifacts it had before.
+    set(gs_cross_target_deps "${gs_cross_archive}" "${gs_cross_crt0}"
+        "${gs_cross_sym}")
+    get_filename_component(gs_cross_crt0_dir "${gs_cross_crt0_src}" DIRECTORY)
+    set(gs_cross_linker_src "${gs_cross_crt0_dir}/link.ld")
+    if(EXISTS "${gs_cross_linker_src}")
+        set(gs_cross_linker "${out_dir}/link.ld")
+        add_custom_command(
+            OUTPUT "${gs_cross_linker}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${gs_cross_linker_src}" "${gs_cross_linker}"
+            DEPENDS "${gs_cross_linker_src}"
+            VERBATIM
+            COMMENT "Copying ${target} link.ld")
+        list(APPEND gs_cross_target_deps "${gs_cross_linker}")
+    endif()
+
     add_custom_target(libgs_c-${target} ALL
-        DEPENDS "${gs_cross_archive}" "${gs_cross_crt0}" "${gs_cross_sym}")
+        DEPENDS ${gs_cross_target_deps})
 endfunction()

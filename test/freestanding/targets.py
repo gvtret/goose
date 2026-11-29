@@ -410,9 +410,7 @@ TARGETS = {
     "qemu": "",
     "machine": "AArch64",
     "elf_machine": "0xb7",
-    "pending_sources": [
-      "core/errno_bare.c"
-    ]
+    "pending_sources": []
   }
 }
 

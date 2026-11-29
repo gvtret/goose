@@ -240,7 +240,6 @@ static const char* const gs_aarch64_none_program_link_flags[] = {
 };
 
 static const char* const gs_aarch64_none_pending_sources[] = {
-    "core/errno_bare.c",
     NULL,
 };
 
