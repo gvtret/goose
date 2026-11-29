@@ -527,6 +527,11 @@ def docs_case(package_dir, target):
     text = Path(os.path.join(ROOT, "docs", "command_line.md")).read_text()
     require("--freestanding" in text, "docs/command_line.md lacks --freestanding")
     require("libgs_c" in text, "docs/command_line.md lacks libgs_c")
+    # The cross target is part of the profile users get: the option that
+    # picks it and the emulator its acceptance runs under must be named
+    # where the freestanding profile is described.
+    require("--target" in text, "docs/command_line.md lacks --target")
+    require("qemu-aarch64" in text, "docs/command_line.md lacks qemu-aarch64")
     if not package_dir:
         print("PASS --docs: documentation describes the freestanding profile")
         return 0

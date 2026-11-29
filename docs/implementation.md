@@ -7880,29 +7880,62 @@ hand. The editors' configuration is in `docs/editors.md`.
 `goose build --freestanding` replaces the system C library for the generated
 program with `libgs_c`. The layout under `src/libgs_c` separates a core
 (memory, strings, formatting, qsort, errno, the math core) from the Linux
-layer (syscalls, files, directories, time, signals, pthread), and the
-x86-64 directory holds `crt0.S`, `start.c`, `syscall.S`, `setjmp.S`,
-`sigreturn.S` and `thread_start.S`. `crt0.S` is the only object outside the
-archive: it reads the initial stack, passes `stack_top` and the auxiliary
-vector to `__gs_start_c`, and calls the generated `main`. Main-thread TLS
-comes from `PT_TLS` through `__ehdr_start`, with the TCB immediately after
-the aligned block and `arch_prctl(ARCH_SET_FS)`; workers copy the initial
-`.tdata` image and clone with `CLONE_SETTLS`. The library is a static
-`libgs_c.a` with a normalized `libgs_c.sym` manifest, linked with
+layer (syscalls, files, directories, time, signals, pthread); `arch/x86_64`
+holds `crt0.S`, `setjmp.S`, `sigreturn.S`, `syscall.S` and
+`thread_start.S`, `arch/aarch64` the same set less the restorer trampoline,
+and `arch/aarch64-none` a `crt0.S` and a `link.ld` for the bare skeleton.
+`crt0.S` is the only object outside the archive: it reads the initial
+stack, passes `stack_top` and the auxiliary vector to `__gs_start_c`, and
+calls the generated `main`. The artifacts go to `build/libgs_c/<target>/`,
+one directory per target of the table, with the headers shared as
+`libgs_c/include`; the target's profile names the flags and the default
+compiler. The library is a static `libgs_c.a` with a normalized
+`libgs_c.sym` manifest, linked with
 `-nostdlib -static -no-pie -Wl,-e,_start -Wl,--gc-sections`; the profile
 refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native
 package parts. `test/freestanding/run.py` builds the fixtures and
 applications; `test/freestanding/check.py` checks the artifacts, manifest,
 chroot run and stack-reserve behavior.
 
+Main-thread TLS comes from `PT_TLS` through `__ehdr_start`, in the layout
+the target's ABI picks. x86-64 runs variant 2: `align_up(p_memsz, p_align)`
+bytes with the thread pointer at the end, inside the TCB, so every
+local-exec access is a negative offset from `%fs`, which
+`arch_prctl(ARCH_SET_FS)` loads. aarch64 runs variant 1: the thread pointer
+is the mapping base, the image starts `R = max(p_align, 16)` bytes above it
+and the TCB follows, because `R` is the constant the arm64 local-exec
+relocation folds into every access, and `tpidr_el0` receives the base.
+Workers copy the initial `.tdata` image and clone with `CLONE_SETTLS`.
+The mapping is page-aligned, which covers every `p_align` up to 4096; a
+template aligned past the page size is not handled, and the committed TLS
+fixture covers 32.
+
+The aarch64 archive is built by custom commands of the host's configure
+step, which run the target profile's compiler, `aarch64-linux-gnu-gcc`,
+with `-mno-outline-atomics`: the flag keeps the compiler from emitting
+`__aarch64_ldadd*` helpers the archive does not provide. Its acceptance is
+`test/freestanding/check.py --target aarch64-linux`: the same fixtures and
+applications are built with that compiler, run under `qemu-aarch64` (10.1
+on the development host) and read with `llvm-objdump`, since GNU objdump
+cannot disassemble AArch64 here; a missing tool fails the gate instead of
+skipping it. `aarch64-none` is the library's bare skeleton, not a target
+for goose programs: `check.py --target aarch64-none` assembles the
+five-source core subset into `libgs_c.a`, `crt0.o` and `libgs_c.sym`,
+links `test/freestanding/t_bare.c` against `arch/aarch64-none/link.ld` and
+inspects the static ELF - entry `_start`, an RX and an RW segment and no
+RWX, `.data`/`.bss` present, `bl main`, no `svc`, no libgcc helper and an
+empty `nm -u` - and runs nothing, there being no machine for it.
+
 The transcendental math is a vendored subset of musl 1.2.5:
 `src/libgs_c/math/musl` holds 71 musl `.c` files and 8 data headers
 (the 40 functions the runtime calls, their kernels and data tables,
 `scalbn`/`scalbnf`) plus an adapted `libm.h` and a `features.h` shim.
 The build compiles them with the
-library's freestanding flags and `-ffp-contract=off`, on baseline x86-64
-only: no `-mfma` and no `-march=native`, so musl's non-FMA branches are
-what gets accepted. `third_party/musl` records the source (version, URL,
+library's freestanding flags and `-ffp-contract=off` for every target. On
+x86-64 the archive is baseline-only: no `-mfma` and no `-march=native`, so
+musl's non-FMA branches are what gets accepted. aarch64 defines
+`__FP_FAST_FMA`, so `log`, `log2` and `pow` take musl's fused branches
+there. `third_party/musl` records the source (version, URL,
 tarball sha256, file list and adaptations) and carries `COPYRIGHT`, the
 musl MIT text, and `NOTICE`, the Sun Microsystems and Arm Limited notices
 the vendored files carry; a release package ships both as

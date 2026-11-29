@@ -1,10 +1,12 @@
 # libgs_c: freestanding-библиотека для goose (дизайн)
 
-Дата: 2026-11-23, обновлено 2026-11-26.
+Дата: 2026-11-23, обновлено 2026-11-29.
 Статус: S1-S3 реализованы на ветке `freestanding-libc` (Linux x86-64); transcendental-математика закрыта остатком S3
 (`docs/design/freestanding_libgs_c_s3_remainder.md`) musl-слоем `math/musl`, сводный `posix_selftest` добавлен
 (114 символов таблицы 6, запуск в chroot и сверка набора ok-строк в `check.py`);
-приёмка - `test/freestanding/check.py` и CI-job `freestanding`; S4 (ARM/aarch64, macOS/Windows, bare-metal) - отдельные планы.
+приёмка - `test/freestanding/check.py` и CI-jobs `freestanding`/`freestanding-aarch64`.
+В S4 выполнены aarch64-linux (полная приёмка под qemu) и bare-скелет `aarch64-none`
+(`docs/design/freestanding_libgs_c_s4_aarch64.md`); macOS/Windows остаются отдельными планами.
 
 ## 1. Зачем
 
@@ -44,8 +46,8 @@ Goose позиционируется как самостоятельный яз�
 Не цели v1:
 
 - macOS и Windows freestanding; их системный слой - отдельные этапы.
-- ARM/aarch64; архитектурный слой проектируется, но реализуется
-  позже.
+- ARM/aarch64 в объёме v1; реализован отдельным этапом S4 (см. таблицу
+  этапов и `docs/design/freestanding_libgs_c_s4_aarch64.md`).
 - bare-metal и ядро; дизайн оставляет для этого задел (см. 5.1).
 - Сокеты, `select/poll/epoll`, `fork/exec/wait`, терминал, locale,
   `dlopen`, `sem_*`, aio, rwlocks и барьеры. Перечень v1 фиксирован
@@ -457,7 +459,7 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 | S1 | Профиль, crt0/TLS главного потока, syscall-слой, память, строки, errno, минимальные stdio и файлы; компиляция (не линковка) runtime против заголовков libgs_c | C-smoke без libc, ELF-проверки, запуск в chroot | выполнено |
 | S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot | выполнено |
 | S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, сводный `posix_selftest`, CI-job, документация; transcendental-математика - отдельным планом остатка S3 | три goose-приложения, `posix_selftest` и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено |
-| S4 | ARM/aarch64, затем macOS/Windows-слои; bare-metal - отдельным проектом | По отдельному дизайну | не начато, отдельные планы |
+| S4 | ARM/aarch64: цель как данные в профиле, `--target`, aarch64-linux с полной приёмкой под qemu, per-target baseline; bare-скелет `aarch64-none` | `check.py --target aarch64-linux` - 134 PASS, `check.py --target aarch64-none` - 6 PASS, CI-job `freestanding-aarch64` | aarch64-linux и bare-скелет выполнены (2026-11-29); macOS/Windows-слои не начаты, отдельные планы |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка

@@ -124,8 +124,8 @@ def host_builds_libgs_c():
 
 
 def libgs_c_targets(build, config):
-    """[(target, libgs_c.a, crt0.o)] for every target directory the build
-    made: build/libgs_c/<target>/ (src/libgs_c/CMakeLists.txt).
+    """[(target, libgs_c.a, crt0.o, link.ld or None)] for every target
+    directory the build made: build/libgs_c/<target>/ (src/libgs_c/CMakeLists.txt).
 
     libgs_c is built only where the target table names a host target
     (src/libgs_c/CMakeLists.txt is added just there). The archive output
@@ -134,7 +134,9 @@ def libgs_c_targets(build, config):
     each artifact is still looked up on its own across the configuration
     root too, so a tree made by an older or unusual layout is used rather
     than silently dropped, and a target missing either artifact is not
-    listed."""
+    listed. A bare target puts its linker script beside crt0.o, because
+    its profile links with -Wl,-T,link.ld; a target without one lists None
+    and the package carries none."""
     roots = [build / "libgs_c", build / config / "libgs_c"]
     found = []
     seen = set()
@@ -149,8 +151,9 @@ def libgs_c_targets(build, config):
             directories = [other / name for other in roots if other.is_dir()]
             archive = first_existing(directories, "libgs_c.a")
             crt0 = first_existing(directories, "crt0.o")
+            link = first_existing(directories, "link.ld")
             if archive and crt0:
-                found.append((name, archive, crt0))
+                found.append((name, archive, crt0, link))
     return found
 
 
@@ -237,11 +240,17 @@ def main():
     libc_targets = libgs_c_targets(build, args.config)
     if libc_targets:
         inc = REPO_ROOT / "src" / "libgs_c" / "include"
-        for name, archive, crt0 in libc_targets:
+        for name, archive, crt0, link in libc_targets:
             target_out = out / "libgs_c" / name
             target_out.mkdir(parents=True)
             copy_file(archive, target_out / "libgs_c.a")
             copy_file(crt0, target_out / "crt0.o")
+            # A bare target's linker script belongs with its artifacts: the
+            # profile names -Wl,-T,link.ld, so a package without it could
+            # not link a program for that target. `libgs_c.sym` stays out of
+            # the package, and a target that has no script gets no file.
+            if link:
+                copy_file(link, target_out / "link.ld")
         shutil.copytree(inc, out / "libgs_c" / "include")
     else:
         if not host_builds_libgs_c():

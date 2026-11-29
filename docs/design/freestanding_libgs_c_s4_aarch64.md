@@ -1,8 +1,13 @@
 # libgs_c S4: профили цели, aarch64-linux и bare-metal скелет
 
 Дата: 2026-11-27.
-Статус: проект на согласование; вопросы builder-check закрыты проб 2026-11-28
-(TLS-смещения aarch64, qemu/strace/ulimit, кросс-компилятор, bare-линковка).
+Статус: реализовано 2026-11-29 на ветке `freestanding-libc` (коммиты
+`94c382a3`, `aaa1951e`, `c52d4d16`, `e438559a`). Полная приёмка aarch64:
+`check.py --target aarch64-linux` даёт 134 PASS под qemu-aarch64. Bare-скелет
+`aarch64-none` собирается и проверяется статически; приёмка
+`check.py --target aarch64-none` даёт 6 PASS. Вопросы builder-check закрыты
+пробами 2026-11-28 (TLS-смещения aarch64, qemu/strace/ulimit,
+кросс-компилятор, bare-линковка).
 Связанные документы: `docs/design/freestanding_libgs_c.md` (дизайн v1),
 `docs/design/freestanding_libgs_c_s3_remainder.md` (S3), `docs/superpowers/plans/2026-11-26-libgs_c-minor-hardening.md` (последняя волна).
 
@@ -423,6 +428,14 @@ qemu) проверяются в самом job, а не переносятся �
 Существующий `freestanding` job не меняется (x86-64). `timeout-minutes:
 45`. Bare-скелет проверяется в том же job (сборка + ELF), без запуска.
 
+Реализовано 2026-11-29: job `freestanding-aarch64` содержит smoke-шаг
+(`smoke.sh`), проверку ABI входа (`entry_abi_test.py`), гейт
+target-осведомлённости харнесса (`harness_target_test.py`), полную
+приёмку `check.py --exe build/goose --target aarch64-linux` и шаг
+`check.py --target aarch64-none` (сборка архива, линковка `t_bare`,
+статические проверки ELF; запуска нет). `continue-on-error` у шага
+aarch64-приёмки снят.
+
 ### 4.9 Документация и упаковка
 
 - `docs/command_line.md`: `--target`, список целей, требования к кросс-
@@ -435,6 +448,18 @@ qemu) проверяются в самом job, а не переносятся �
   содержит `x86_64-linux`, при наличии кросс-сборки - `aarch64-linux`;
   release.yml не обязан собирать aarch64 в этом этапе.
 - `libgs_c.sym` - per-target.
+
+Реализовано 2026-11-29: `docs/command_line.md` описывает `--target`, обе
+рабочие цели, кросс-компилятор и qemu-приёмку, а также пределы aarch64
+(`pause` через `ppoll`, переставленные `O_DIRECTORY`/`O_DIRECT`, слитный
+`mul_add`, TLS при `p_align > PAGE_SIZE`); `docs/implementation.md` и
+`docs/testing.md` - per-target артефакты `build/libgs_c/<target>/`,
+варианты TLS, job `freestanding-aarch64` и bare-секцию;
+`docs/design/freestanding_libgs_c.md` отмечает S4 как выполненный для
+aarch64. `scripts/package_release.py` раскладывает каждый собранный
+target в `libgs_c/<target>/` и копирует `link.ld`, если он есть у цели
+(bare); `libgs_c.sym` в пакет не кладётся, а `run.py --docs` требует в
+`docs/command_line.md` строки `--target` и `qemu-aarch64`.
 
 ### 4.10 Линковка aarch64 без libgcc
 

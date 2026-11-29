@@ -204,8 +204,19 @@ unshare -r -m -p -f chroot root /prog   # runs with only prog in the root
 one fixture, and `test/freestanding/check.py` does them plus a
 `strace`/`chroot` run for the acceptance applications. `check.py`'s
 freestanding gates accept only `--exe build/goose`: `run.py` drives them
-with that compiler, and the math gate also reads the default target's
-`libgs_c.a` and `crt0.o` under `build/libgs_c/<target>`.
+with that compiler, and the math gate also reads the target's `libgs_c.a`
+and `crt0.o` under `build/libgs_c/<target>`.
+
+`check.py --target aarch64-linux` repeats the acceptance for the cross
+target: the compiler is still `build/goose`, while the fixtures, the
+three applications, the self-tests and the math corpus are built with
+`aarch64-linux-gnu-gcc -mno-outline-atomics` and run under
+`qemu-aarch64`, and every ELF is read with `llvm-objdump`, since GNU
+objdump cannot disassemble AArch64 on an x86-64 host. A missing tool
+there fails the gate rather than skipping it. `check.py --target
+aarch64-none` needs neither: it assembles the bare archive, links
+`test/freestanding/t_bare.c` against `link.ld` and checks the static ELF
+without running it.
 
 The profile's limits are deliberate:
 
@@ -214,31 +225,45 @@ The profile's limits are deliberate:
   that needs another compiler helper does not link.
 - Float formatting is basic: `%f`, `%e` and `%g` keep at most 18 fraction
   digits, `%g` does not trim trailing zeros, and `fma` computes `x*y+z`
-  with two roundings - except on aarch64 and on x86-64 built for AVX2 or
-  past it, where the target has the fused instruction and `mul_add`
-  rounds once (`GS_MUL_ADD_BASE`).
+  with two roundings - except on aarch64, and on x86-64 built with FMA,
+  where the target has the fused instruction and `mul_add` rounds once
+  (`GS_MUL_ADD_BASE`). The test is `__FMA__`: `-mfma` and
+  `-march=x86-64-v3` define it, `-mavx2` alone does not, so the last is
+  not enough to fuse.
 - Math comes from the vendored musl 1.2.5 subset
   (`src/libgs_c/math/musl`): the 40 transcendental functions the runtime
   calls plus `scalbn`/`scalbnf`. Accuracy is held within 2 ULP of a
   long-double reference (3 for `tanh`/`tanhf`), enforced against the
-  recorded baseline for every function in the corpus in
-  `test/freestanding/math_ulp_baseline.txt`; the baseline records every
-  measured function, including `pow`/`powf` at a sub-ULP maximum
-  (0.44/0.21, within the 2 ULP limit), and `scalbn`/`scalbnf` are not
-  part of the accuracy corpus. Next to the baseline,
-  `test/freestanding/math_case_counts.txt` records the case count of
-  every function, and `--check` refuses a corpus that shrank below it.
-  The math functions do not set `errno`,
-  and the code runs musl's non-FMA branches: the build is baseline-only,
-  without `-mfma` or `-march=native`.
+  recorded baseline of the target,
+  `test/freestanding/math_ulp_baseline.<target>.txt`; the baseline
+  records every measured function, including `pow`/`powf` at a sub-ULP
+  maximum (0.44/0.21 on `x86_64-linux`, within the 2 ULP limit), and
+  `scalbn`/`scalbnf` are not part of the accuracy corpus. Next to the
+  baseline, `test/freestanding/math_case_counts.<target>.txt` records
+  the case count of every function, and `--check` refuses a corpus that
+  shrank below it. The aarch64 baseline was recorded from the cross build
+  under qemu: 40 functions, 1485 cases, measured maxima of 0.983 ULP
+  (`sinhf`), 0.505 (`tanh`) and 0.729 (`tanhf`), which the file stores
+  rounded up to 0.01. The math functions do not set `errno`. On x86-64 the
+  build is baseline-only, without `-mfma` or `-march=native`, so musl's
+  non-FMA branches are what gets accepted there; aarch64 defines
+  `__FP_FAST_FMA`, so `log`, `log2` and `pow` take musl's fused branches
+  on that target.
 - A C sidecar, or any other C built into the program, must use
   `src/libgs_c/include`: the profile compiles with `-nostdinc` and those
   headers, so source that includes system headers does not build, and
   objects built against the system C library cannot be linked.
+- The aarch64 target differs from x86-64 where the kernel or the ABI
+  leaves no choice: `pause` has no syscall there and waits in
+  `ppoll(NULL, 0, NULL, NULL)`; `O_DIRECTORY` and `O_DIRECT` have the
+  other's value (see `src/libgs_c/include/fcntl.h`); TLS follows the
+  ABI's variant 1, and a `PT_TLS` whose `p_align` exceeds the page size
+  is not handled, the committed fixture covering 32 only.
 - Linux targets of the target table, selected with `--target`.
-  `x86_64-linux` is the default and the only target whose library this
-  tree builds today; another target builds as soon as its port has placed
-  `libgs_c` and `crt0.o` under `build/libgs_c/<target>`.
+  `x86_64-linux` is the default; `aarch64-linux` is built by this tree
+  and accepted under `qemu-aarch64`; `aarch64-none` is the bare skeleton
+  of the library, built and inspected as a static ELF but not run, and
+  `goose build --freestanding` refuses it.
 
 ## 4. Checking a program
 
