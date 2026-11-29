@@ -273,6 +273,14 @@ void pthread_exit(void *retval) {
      * pthread_setspecific on the same key.
      */
     __gs_key_run_destructors(tcb);
+    /*
+     * The allocator cache lives in this thread's TLS block too, and the
+     * block is unmapped once CLEARTID wakes the joiner. Return every
+     * cached block now, after the destructors that may allocate and before
+     * anything can release the block, so no class block is mapped away
+     * still reachable only from this thread.
+     */
+    __gs_malloc_thread_cleanup();
     /* Release what earlier exits queued; the own record is pushed after
      * this so that the drain cannot unmap the stack we stand on. */
     __gs_deferred_drain();

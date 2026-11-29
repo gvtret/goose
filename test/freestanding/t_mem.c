@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -601,6 +602,324 @@ static int guard_page(void) {
     return rc;
 }
 
+/*
+ * Allocator stress. A thousand blocks of 1..1024 bytes are allocated, every
+ * byte of each is filled with a pattern that depends on the block index and
+ * the offset, and the patterns are checked again after all allocations are
+ * done: an overlapping pair of blocks, or a block handed out twice, would
+ * have overwritten one of the two patterns. A sorted copy of the blocks
+ * proves the non-overlap property a second way, from the addresses and the
+ * requested sizes alone, without trusting the byte patterns.
+ *
+ * The free order is deliberately not the allocation order, the freed slots
+ * are refilled with different sizes (so the class lists and the per-thread
+ * cache are exercised both ways), and realloc and calloc run on blocks that
+ * have already been through a full allocate/free cycle.
+ */
+#define STRESS_BLOCKS 1024
+
+struct stress_slot {
+    void *ptr;
+    size_t size;
+};
+
+static struct stress_slot stress[STRESS_BLOCKS];
+static struct stress_slot stress_sorted[STRESS_BLOCKS];
+
+/* A deterministic generator: the test must reproduce the same mix on every
+ * run and on both targets, so rand() is not an option. */
+static unsigned stress_next(unsigned *state) {
+    *state = *state * 1103515245u + 12345u;
+    return *state >> 16;
+}
+
+static unsigned char stress_byte(size_t index, size_t offset, unsigned salt) {
+    return (unsigned char)((index * 131u + offset * 7u + salt) & 0xFFu);
+}
+
+static void stress_fill(size_t index, unsigned salt) {
+    unsigned char *p = stress[index].ptr;
+    for (size_t i = 0; i < stress[index].size; i++) {
+        p[i] = stress_byte(index, i, salt);
+    }
+}
+
+static int stress_verify(size_t index, unsigned salt) {
+    const unsigned char *p = stress[index].ptr;
+    for (size_t i = 0; i < stress[index].size; i++) {
+        if (p[i] != stress_byte(index, i, salt)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int stress_slot_cmp(const void *a, const void *b) {
+    const struct stress_slot *x = a;
+    const struct stress_slot *y = b;
+    if (x->ptr == y->ptr) {
+        return 0;
+    }
+    return (uintptr_t)x->ptr < (uintptr_t)y->ptr ? -1 : 1;
+}
+
+/* Every pair of allocated blocks is disjoint: the next block starts at or
+ * after the end of the requested bytes of the previous one. */
+static int stress_disjoint(void) {
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        stress_sorted[i] = stress[i];
+    }
+    qsort(stress_sorted, STRESS_BLOCKS, sizeof stress_sorted[0],
+          stress_slot_cmp);
+    for (size_t i = 1; i < STRESS_BLOCKS; i++) {
+        const unsigned char *lo = stress_sorted[i - 1].ptr;
+        if (lo + stress_sorted[i - 1].size > (unsigned char *)stress_sorted[i].ptr) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int alloc_mixed_stress(void) {
+    unsigned state = 20261129u;
+
+    /* First round: every class is reachable from a random request. */
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        size_t size = 1u + stress_next(&state) % 1024u;
+        void *p = malloc(size);
+        if (!p || ((uintptr_t)p & 15u)) {
+            return 1;
+        }
+        stress[i].ptr = p;
+        stress[i].size = size;
+        stress_fill(i, 0x5Au);
+    }
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        if (stress_verify(i, 0x5Au)) {
+            return 1;
+        }
+    }
+    if (stress_disjoint()) {
+        return 1;
+    }
+
+    /* Free in a different order: ascending even slots, then descending odd
+     * ones, so the class lists get blocks from both ends of the sweep. */
+    for (size_t i = 0; i < STRESS_BLOCKS; i += 2) {
+        free(stress[i].ptr);
+        stress[i].ptr = 0;
+    }
+    {
+        size_t i = STRESS_BLOCKS - 1u;
+        for (;;) {
+            free(stress[i].ptr);
+            stress[i].ptr = 0;
+            if (i < 2u) {
+                break;
+            }
+            i -= 2u;
+        }
+    }
+
+    /* Second round: the same slots, sizes counted down, so the second
+     * request of a slot rarely matches the class of the first. */
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        size_t size = (STRESS_BLOCKS - i) % 1024u + 1u;
+        void *p = malloc(size);
+        if (!p || ((uintptr_t)p & 15u)) {
+            return 1;
+        }
+        stress[i].ptr = p;
+        stress[i].size = size;
+        stress_fill(i, 0xC3u);
+    }
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        if (stress_verify(i, 0xC3u)) {
+            return 1;
+        }
+    }
+    if (stress_disjoint()) {
+        return 1;
+    }
+
+    /* realloc on a block that went through a full cycle: a smaller request
+     * stays in place and keeps its bytes, a bigger one moves and keeps the
+     * bytes it had. */
+    unsigned char *rp = malloc(512);
+    if (!rp || ((uintptr_t)rp & 15u)) {
+        return 1;
+    }
+    for (size_t i = 0; i < 512; i++) {
+        rp[i] = (unsigned char)(i * 5u + 3u);
+    }
+    unsigned char *shrunk = realloc(rp, 200);
+    if (shrunk != rp) {
+        return 1;
+    }
+    for (size_t i = 0; i < 200; i++) {
+        if (shrunk[i] != (unsigned char)(i * 5u + 3u)) {
+            return 1;
+        }
+    }
+    unsigned char *grown = realloc(shrunk, 2048u);
+    if (!grown || ((uintptr_t)grown & 15u)) {
+        return 1;
+    }
+    for (size_t i = 0; i < 200; i++) {
+        if (grown[i] != (unsigned char)(i * 5u + 3u)) {
+            return 1;
+        }
+    }
+    free(grown);
+
+    /* calloc on a recycled class block: the whole request is zero. */
+    unsigned char *zero = calloc(64, 7);
+    if (!zero || ((uintptr_t)zero & 15u)) {
+        return 1;
+    }
+    for (size_t i = 0; i < 64u * 7u; i++) {
+        if (zero[i] != 0) {
+            return 1;
+        }
+    }
+    free(zero);
+
+    /* Third round: free everything, in allocation order this time, then ask
+     * again for every size; a lost block would leave a stale pattern. */
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        free(stress[i].ptr);
+        stress[i].ptr = 0;
+    }
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        size_t size = 1u + stress_next(&state) % 4096u;
+        void *p = malloc(size);
+        if (!p || ((uintptr_t)p & 15u)) {
+            return 1;
+        }
+        stress[i].ptr = p;
+        stress[i].size = size;
+        stress_fill(i, 0x3Cu);
+    }
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        if (stress_verify(i, 0x3Cu)) {
+            return 1;
+        }
+    }
+    for (size_t i = 0; i < STRESS_BLOCKS; i++) {
+        free(stress[i].ptr);
+        stress[i].ptr = 0;
+    }
+    return 0;
+}
+
+/*
+ * Sizes at and around every class edge, the first-first boundary and the
+ * dedicated-mapping threshold: two live blocks of the same size must be
+ * distinct 16-byte-aligned payloads, every requested byte writable, and
+ * zero and overflow requests must follow the documented rules.
+ */
+static int alloc_size_edges(void) {
+    static const size_t edges[] = {
+        0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129,
+        255, 256, 257, 511, 512, 513, 1023, 1024, 1025, 2047, 2048,
+        2049, 4095, 4096, 4097, 8191, 8192, 65536, 400000, 524288,
+        600000
+    };
+
+    for (size_t t = 0; t < sizeof edges / sizeof edges[0]; t++) {
+        size_t size = edges[t];
+        unsigned char *a = malloc(size);
+        unsigned char *b = malloc(size);
+        if (!a || !b || a == b) {
+            return 1;
+        }
+        if (((uintptr_t)a & 15u) || ((uintptr_t)b & 15u)) {
+            return 1;
+        }
+        for (size_t i = 0; i < size; i++) {
+            a[i] = 0xC7;
+            b[i] = 0x39;
+        }
+        for (size_t i = 0; i < size; i++) {
+            if (a[i] != 0xC7 || b[i] != 0x39) {
+                return 1;
+            }
+        }
+        free(a);
+        free(b);
+    }
+
+    /* malloc(0) gives a unique aligned block, free(NULL) is a no-op. */
+    void *z0 = malloc(0);
+    void *z1 = malloc(0);
+    if (!z0 || !z1 || z0 == z1) {
+        return 1;
+    }
+    if (((uintptr_t)z0 & 15u) || ((uintptr_t)z1 & 15u)) {
+        return 1;
+    }
+    free(z0);
+    free(z1);
+    free(0);
+
+    /* calloc overflow and a zero count: no block, no memset. */
+    if (calloc((size_t)-1 / 2u + 1u, 2u) != 0) {
+        return 1;
+    }
+    free(calloc(0, 5));
+    return 0;
+}
+
+/*
+ * realloc across the class edges: a request that fits the block's class
+ * payload keeps the pointer, a request above it moves and preserves the old
+ * bytes. The old bytes are written for the exact old request, which is never
+ * more than the class payload, so a copy of the payload is a copy of them.
+ */
+static int alloc_realloc_classes(void) {
+    static const size_t pairs[][2] = {
+        {16, 16}, {16, 15}, {16, 17}, {17, 17}, {17, 33}, {32, 33},
+        {64, 1024}, {1024, 1000}, {1024, 1025}, {1025, 4096},
+        {4096, 4097}, {4097, 100}
+    };
+
+    for (size_t t = 0; t < sizeof pairs / sizeof pairs[0]; t++) {
+        size_t from = pairs[t][0];
+        size_t to = pairs[t][1];
+        unsigned char *p = malloc(from);
+        if (!p || ((uintptr_t)p & 15u)) {
+            return 1;
+        }
+        for (size_t i = 0; i < from; i++) {
+            p[i] = (unsigned char)(i * 3u + 1u);
+        }
+        int same = to <= from;
+        unsigned char *q = realloc(p, to);
+        if (!q || ((uintptr_t)q & 15u)) {
+            return 1;
+        }
+        if (same != (q == p)) {
+            return 1;
+        }
+        size_t kept = from < to ? from : to;
+        for (size_t i = 0; i < kept; i++) {
+            if (q[i] != (unsigned char)(i * 3u + 1u)) {
+                return 1;
+            }
+        }
+        for (size_t i = kept; i < to; i++) {
+            q[i] = 0xE1;
+        }
+        for (size_t i = kept; i < to; i++) {
+            if (q[i] != 0xE1) {
+                return 1;
+            }
+        }
+        free(q);
+    }
+    return 0;
+}
+
 int main(void) {
     void *p = malloc(24);
     if (!p || ((unsigned long)p & 15)) {
@@ -675,6 +994,15 @@ int main(void) {
     }
     if (large_sweep()) {
         return 19;
+    }
+    if (alloc_mixed_stress()) {
+        return 20;
+    }
+    if (alloc_size_edges()) {
+        return 21;
+    }
+    if (alloc_realloc_classes()) {
+        return 22;
     }
 
     write(1, "ok mem\n", 7);

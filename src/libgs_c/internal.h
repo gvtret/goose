@@ -26,6 +26,15 @@ void *__gs_tcb_self(void);
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);
 
+/*
+ * Flush the calling thread's allocator cache into the global class lists
+ * and disable it. pthread_exit calls it after the key destructors and
+ * before the TCB and TLS block are unmapped, so a worker does not leave
+ * cached blocks behind in memory nobody will reuse. Not public API: the
+ * bare target builds no cache and no threads, so nothing calls it there.
+ */
+void __gs_malloc_thread_cleanup(void);
+
 /* The kernel's struct sigaction, exchanged verbatim by os/linux/
  * signal.c with rt_sigaction. The layout is identical on x86-64 and
  * aarch64 (handler, flags, restorer, mask; the sigsetsize argument
