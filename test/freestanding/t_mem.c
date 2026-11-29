@@ -876,11 +876,29 @@ static int alloc_size_edges(void) {
  * bytes. The old bytes are written for the exact old request, which is never
  * more than the class payload, so a copy of the payload is a copy of them.
  */
+/* The payload a fresh allocation of `from` can hold in place: the next
+ * power of two above the rounded request for a class block, or the rounded
+ * request itself on the first-fit/large path. */
+static size_t realloc_cap(size_t from) {
+    size_t payload = (from + 15u) & ~(size_t)15u;
+    if (payload < 16u) {
+        payload = 16u;
+    }
+    if (payload > 4096u) {
+        return payload;
+    }
+    size_t cap = 16u;
+    while (cap < payload) {
+        cap <<= 1;
+    }
+    return cap;
+}
+
 static int alloc_realloc_classes(void) {
     static const size_t pairs[][2] = {
-        {16, 16}, {16, 15}, {16, 17}, {17, 17}, {17, 33}, {32, 33},
-        {64, 1024}, {1024, 1000}, {1024, 1025}, {1025, 4096},
-        {4096, 4097}, {4097, 100}
+        {16, 16}, {16, 15}, {16, 17}, {17, 17}, {17, 20}, {17, 33},
+        {32, 33}, {64, 1024}, {1024, 1000}, {1024, 1025},
+        {1025, 2000}, {1025, 4096}, {4096, 4097}, {4097, 100}
     };
 
     for (size_t t = 0; t < sizeof pairs / sizeof pairs[0]; t++) {
@@ -893,7 +911,7 @@ static int alloc_realloc_classes(void) {
         for (size_t i = 0; i < from; i++) {
             p[i] = (unsigned char)(i * 3u + 1u);
         }
-        int same = to <= from;
+        int same = to <= realloc_cap(from);
         unsigned char *q = realloc(p, to);
         if (!q || ((uintptr_t)q & 15u)) {
             return 1;

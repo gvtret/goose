@@ -87,7 +87,9 @@ _Static_assert(sizeof(struct gs_block) == 32,
  * no class bound check: the class index is the exponent of the payload,
  * 0..GS_SMALL_BINS-1, and the tag in the header is that index plus one.
  * Eight blocks per class make a miss a batch move of a whole cache line of
- * pointers and put the lock on one operation in eight. */
+ * pointers and put the lock on one operation in eight once the global list
+ * has blocks; a cold bin carves one block per allocation until the cache
+ * has drained a batch. */
 #define GS_CACHE_CLASSES GS_SMALL_BINS
 #define GS_CACHE_DEPTH 8u
 
@@ -100,10 +102,11 @@ static char *gs_end;
 #if defined(__linux__)
 /*
  * The cache of one thread. The counts and the disabled flag share the
- * first cache line, and the slot array starts on a 64-byte boundary, so
- * each class occupies exactly one cache line and a pop or a push touches
- * two lines at most. `disabled` is set once by the exit hook and is only
- * ever read by this thread, so no atomic is needed.
+ * first cache line, the struct itself is aligned to 64 bytes and the slot
+ * array starts at offset 64, so each class occupies exactly one cache line
+ * and a pop or a push touches two lines at most. `disabled` is set once by
+ * the exit hook and is only ever read by this thread, so no atomic is
+ * needed.
  *
  * A worker starts with a zeroed .tbss copy of this struct, so an empty
  * cache and disabled == 0 are the initial state; the main thread gets the
@@ -122,7 +125,9 @@ _Static_assert(sizeof(struct gs_cache)
                    == 64u + GS_CACHE_CLASSES * GS_CACHE_DEPTH * 8u,
                "the slot array must start on a 64-byte boundary");
 
-static __thread struct gs_cache gs_tcache;
+static __thread struct gs_cache gs_tcache __attribute__((aligned(64)));
+_Static_assert(__alignof__(gs_tcache) == 64,
+               "the cache must start on a 64-byte boundary");
 #endif
 
 static size_t round_up(size_t size) {
