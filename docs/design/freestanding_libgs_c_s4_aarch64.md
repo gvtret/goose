@@ -432,9 +432,9 @@ qemu) проверяются в самом job, а не переносятся �
 (`smoke.sh`), проверку ABI входа (`entry_abi_test.py`), гейт
 target-осведомлённости харнесса (`harness_target_test.py`), полную
 приёмку `check.py --exe build/goose --target aarch64-linux` и шаг
-`check.py --target aarch64-none` (сборка архива, линковка `t_bare`,
-статические проверки ELF; запуска нет). `continue-on-error` у шага
-aarch64-приёмки снят.
+`check.py --target aarch64-none` (проверка prebuilt архива, линковка
+`t_bare`, статические проверки ELF; запуска нет). `continue-on-error` у
+шага aarch64-приёмки снят.
 
 ### 4.9 Документация и упаковка
 

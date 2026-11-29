@@ -510,7 +510,7 @@ def check_bare_program(exe, spec):
 
 def bare_check(spec):
     """The bare acceptance: no goose, no qemu, no chroot, no math and no
-    apps. It assembles the target's own archive, links t_bare through
+    apps. It checks the prebuilt target archive, links t_bare through
     run.py (which does not execute a bare fixture), and checks the ELF."""
     lib_dir = targets.libc_dir(spec["name"])
     for name in ("libgs_c.a", "crt0.o", "libgs_c.sym", "link.ld"):

@@ -182,8 +182,9 @@ and what it printed, and says where the log is.
 A `--freestanding` build is self-contained: it links `libgs_c.a` and the
 startup object `crt0.o` of its target - one subdirectory per target,
 `libgs_c/<target>/` beside the compiler in a release package,
-`build/libgs_c/<target>/` in a build tree, with the headers shared as
-`libgs_c/include` - and needs no CRT, C library or libgcc. `--target`
+`build/libgs_c/<target>/` in a build tree, with the headers kept in
+`src/libgs_c/include` (a release package lays them out as
+`libgs_c/include`) - and needs no CRT, C library or libgcc. `--target`
 picks the profile; on a host the target table names nothing for
 (Windows, Apple) the Linux targets stay reachable through
 `GOOSE_LIBC_PATH`, which the gate checks before anything compiles.
@@ -202,10 +203,10 @@ unshare -r -m -p -f chroot root /prog   # runs with only prog in the root
 
 `test/freestanding/run.py --fixture NAME --check-elf` runs these checks on
 one fixture, and `test/freestanding/check.py` does them plus a
-`strace`/`chroot` run for the acceptance applications. `check.py`'s
-freestanding gates accept only `--exe build/goose`: `run.py` drives them
-with that compiler, and the math gate also reads the target's `libgs_c.a`
-and `crt0.o` under `build/libgs_c/<target>`.
+`strace`/`chroot` run for the acceptance applications. The freestanding
+gates that build programs accept only `--exe build/goose`: `run.py`
+drives them with that compiler, and the math gate also reads the target's
+`libgs_c.a` and `crt0.o` under `build/libgs_c/<target>`.
 
 `check.py --target aarch64-linux` repeats the acceptance for the cross
 target: the compiler is still `build/goose`, while the fixtures, the
@@ -214,9 +215,10 @@ three applications, the self-tests and the math corpus are built with
 `qemu-aarch64`, and every ELF is read with `llvm-objdump`, since GNU
 objdump cannot disassemble AArch64 on an x86-64 host. A missing tool
 there fails the gate rather than skipping it. `check.py --target
-aarch64-none` needs neither: it assembles the bare archive, links
-`test/freestanding/t_bare.c` against `link.ld` and checks the static ELF
-without running it.
+aarch64-none` runs nothing and needs no emulator: it checks the prebuilt
+bare archive (the cross compiler and `llvm-objdump` are still required),
+links `test/freestanding/t_bare.c` against `link.ld` and checks the
+static ELF.
 
 The profile's limits are deliberate:
 

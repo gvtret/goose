@@ -254,8 +254,8 @@ def main():
         shutil.copytree(inc, out / "libgs_c" / "include")
     else:
         if not host_builds_libgs_c():
-            print("skip libgs_c: the freestanding profile is "
-                  "Linux x86-64 only")
+            print("skip libgs_c: this host builds no freestanding targets "
+                  "(the library builds on Linux x86-64 hosts)")
         else:
             print("skip libgs_c: this build made no "
                   "build/libgs_c/<target>/ artifacts; build the "

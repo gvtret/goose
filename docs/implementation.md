@@ -7887,8 +7887,9 @@ and `arch/aarch64-none` a `crt0.S` and a `link.ld` for the bare skeleton.
 `crt0.S` is the only object outside the archive: it reads the initial
 stack, passes `stack_top` and the auxiliary vector to `__gs_start_c`, and
 calls the generated `main`. The artifacts go to `build/libgs_c/<target>/`,
-one directory per target of the table, with the headers shared as
-`libgs_c/include`; the target's profile names the flags and the default
+one directory per target of the table, with the headers kept in
+`src/libgs_c/include` (a release package lays them out as
+`libgs_c/include`); the target's profile names the flags and the default
 compiler. The library is a static `libgs_c.a` with a normalized
 `libgs_c.sym` manifest, linked with
 `-nostdlib -static -no-pie -Wl,-e,_start -Wl,--gc-sections`; the profile
@@ -7910,17 +7911,19 @@ The mapping is page-aligned, which covers every `p_align` up to 4096; a
 template aligned past the page size is not handled, and the committed TLS
 fixture covers 32.
 
-The aarch64 archive is built by custom commands of the host's configure
-step, which run the target profile's compiler, `aarch64-linux-gnu-gcc`,
-with `-mno-outline-atomics`: the flag keeps the compiler from emitting
-`__aarch64_ldadd*` helpers the archive does not provide. Its acceptance is
+The aarch64 archive is built by custom commands that the host build
+defines at configure time (`cmake/libgs_c_cross.cmake`) and runs during
+`cmake --build`; they use the target profile's compiler,
+`aarch64-linux-gnu-gcc`, with `-mno-outline-atomics`: the flag keeps the
+compiler from emitting `__aarch64_ldadd*` helpers the archive does not
+provide. Its acceptance is
 `test/freestanding/check.py --target aarch64-linux`: the same fixtures and
 applications are built with that compiler, run under `qemu-aarch64` (10.1
 on the development host) and read with `llvm-objdump`, since GNU objdump
 cannot disassemble AArch64 here; a missing tool fails the gate instead of
 skipping it. `aarch64-none` is the library's bare skeleton, not a target
-for goose programs: `check.py --target aarch64-none` assembles the
-five-source core subset into `libgs_c.a`, `crt0.o` and `libgs_c.sym`,
+for goose programs: `check.py --target aarch64-none` checks the prebuilt
+five-source core subset (`libgs_c.a`, `crt0.o`, `libgs_c.sym`),
 links `test/freestanding/t_bare.c` against `arch/aarch64-none/link.ld` and
 inspects the static ELF - entry `_start`, an RX and an RW segment and no
 RWX, `.data`/`.bss` present, `bl main`, no `svc`, no libgcc helper and an
