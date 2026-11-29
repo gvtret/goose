@@ -655,7 +655,10 @@ def compile_runtime_case(goose, target):
         # arithmetic only. Build and run it at the runtime's two levels.
         spec = spec_for(target)
         lib_dir = targets.libc_dir(target)
-        crt0 = os.path.join(lib_dir, spec["crt0"])
+        # program_target() above keeps a bare target out of this path, so
+        # the crt0 object has its usual name; write it explicitly rather
+        # than taking a linker-script flag as a path.
+        crt0 = os.path.join(lib_dir, "crt0.o")
         archive = os.path.join(lib_dir, "libgs_c.a")
         probe = os.path.join(HERE, "rt_divu.c")
         for opt in ("-O2", "-O0"):

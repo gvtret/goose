@@ -139,6 +139,14 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
 
 set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none" CACHE STRING
     "Non-host targets whose libgs_c artifacts this build assembles")
+# A build tree configured before the bare target existed keeps its old
+# cache value even though the default above now names it. The bare
+# acceptance is a mandatory CI gate, so make the target unconditional
+# instead of letting a stale cache silently drop it.
+list(FIND GS_EXTRA_TARGETS "aarch64-none" gs_bare_target_index)
+if(gs_bare_target_index EQUAL -1)
+    list(APPEND GS_EXTRA_TARGETS "aarch64-none")
+endif()
 set(GS_AARCH64_CC "aarch64-linux-gnu-gcc" CACHE STRING
     "The compiler program for the aarch64 targets")
 find_program(GS_AARCH64_CC_PROGRAM "${GS_AARCH64_CC}")

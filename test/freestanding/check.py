@@ -368,6 +368,31 @@ def check_bare_archive(lib_dir, spec):
           % (spec["name"], len(members), spec["elf_machine"]))
 
 
+def check_bare_manifest(lib_dir, spec):
+    """The manifest beside the bare archive must be the archive's defined
+    global symbols, not a stale or unrelated file. The program gates
+    check their manifest the same way; a bare artifact has no program
+    gate to inherit it from."""
+    archive = os.path.join(lib_dir, "libgs_c.a")
+    proc = run(["nm", "-g", "--defined-only", archive])
+    require(proc.returncode == 0, "nm --defined-only failed: "
+            + proc.stderr.strip())
+    names = set()
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 3:
+            names.add(fields[2])
+    path = os.path.join(lib_dir, "libgs_c.sym")
+    with open(path) as stream:
+        manifest = {line.strip() for line in stream if line.strip()}
+    require(names == manifest,
+            "libgs_c.sym does not match the archive's defined symbols: "
+            "only in the manifest %r, only in the archive %r"
+            % (sorted(manifest - names), sorted(names - manifest)))
+    print("PASS %s: libgs_c.sym matches the archive's %d defined symbols"
+          % (spec["name"], len(manifest)))
+
+
 def check_bare_program(exe, spec):
     """The static checks of the built t_bare: there is no target machine
     to run it on, so the ELF itself has to prove the skeleton. Every
@@ -389,23 +414,57 @@ def check_bare_program(exe, spec):
     entry = int(match.group(1), 16)
     proc = run(["nm", exe])
     require(proc.returncode == 0, "nm failed: " + proc.stderr.strip())
-    start = None
+    syms = {}
     for line in proc.stdout.splitlines():
         fields = line.split()
-        if len(fields) >= 3 and fields[2] == "_start":
-            start = int(fields[0], 16)
-    require(start is not None, "nm found no _start in the binary")
+        if len(fields) >= 3:
+            try:
+                syms[fields[2]] = int(fields[0], 16)
+            except ValueError:
+                # `nm` also prints local mapping symbols such as `$d`; they
+                # are not addresses and are irrelevant here.
+                continue
+    for symbol in ("_start", "__data_start", "__data_end",
+                   "__data_load_start", "__bss_start", "_end"):
+        require(symbol in syms, "nm has no " + symbol + " in the binary")
+    start = syms["_start"]
     require(entry == start,
             "Entry point 0x%x is not _start at 0x%x" % (entry, start))
 
+    # The section names must be exact: a substring test would accept
+    # `.bssnothing` for `.bss` and say nothing about `.data`.
     sections = readelf(exe, "-S")
+    section_names = set(re.findall(r"^\s*\[\s*\d+\]\s+(\S+)", sections,
+                                   re.MULTILINE))
     for section in (".data", ".bss"):
-        require(section in sections,
+        require(section in section_names,
                 "readelf -S has no %s section:\n" % section + sections)
 
+    # Two LOAD segments, exactly one RX and one RW: the absence of RWX
+    # alone would accept data mapped RX (executable and read-only) or R.
     programs = readelf(exe, "-l")
     require("RWX" not in programs and "RWE" not in programs,
             "a program header carries RWX/RWE permissions:\n" + programs)
+    loads = [line.split() for line in programs.splitlines()
+             if line.split()[:1] == ["LOAD"]]
+    rx = [fields for fields in loads if " ".join(fields[6:-1]) == "R E"]
+    rw = [fields for fields in loads if " ".join(fields[6:-1]) == "RW"]
+    require(len(loads) == 2 and len(rx) == 1 and len(rw) == 1,
+            "expected one RX and one RW LOAD segment, got:\n" + programs)
+
+    # The linker script must load .data at its LMA, not in place: with
+    # PhysAddr == VirtAddr the copy in crt0 would read unrelated memory.
+    data_start = syms["__data_start"]
+    data_end = syms["__data_end"]
+    load_start = syms["__data_load_start"]
+    require(data_start < data_end, "__data_start >= __data_end")
+    require(load_start != data_start,
+            ".data is loaded in place: no copy is proven")
+    require(any(int(fields[2], 16) == data_start
+                and int(fields[3], 16) == load_start for fields in rw),
+            "no RW LOAD maps PhysAddr __data_load_start 0x%x to "
+            "VirtAddr __data_start 0x%x:\n" % (load_start, data_start)
+            + programs)
 
     dis = "objdump" if spec["arch"] == "x86_64" else "llvm-objdump"
     proc = run([dis, "-d", exe])
@@ -419,6 +478,17 @@ def check_bare_program(exe, spec):
     require(re.search(r"\bbl\s+0x[0-9a-fA-F]+\s+<main>", text) is not None
             or "bl main" in text,
             "the disassembly has no call into main:\n" + text)
+    # The initialization loops are the reason crt0 exists: .data is not
+    # loaded at its VMA and .bss has no load image. Require the copy
+    # (ldrb/strb) and the zero fill (strb wzr) inside _start, before the
+    # call into main; otherwise a stub that only sets SP and calls main
+    # would still pass every other check.
+    start_body = text.split("<main>")[0]
+    require(re.search(r"\bldrb\b", start_body) is not None
+            and re.search(r"\bstrb\b", start_body) is not None,
+            "_start has no .data copy loop:\n" + start_body)
+    require(re.search(r"\bstrb\s+wzr\b", start_body) is not None,
+            "_start has no .bss zeroing loop:\n" + start_body)
     # A bare target has no kernel ABI: any svc is a syscall that cannot
     # exist here. (Broader than "svc #0": llvm-objdump may spell the
     # immediate as #0x0, and a syscall is wrong in every spelling.)
@@ -451,6 +521,15 @@ def bare_check(spec):
     print("PASS %s: libgs_c.a, crt0.o, libgs_c.sym and link.ld are in %s"
           % (spec["name"], lib_dir))
     check_bare_archive(lib_dir, spec)
+    check_bare_manifest(lib_dir, spec)
+    # -Wl,-e,_start in the program profile overrides ENTRY(_start) when
+    # both are present, so the entry check on the artifact cannot observe
+    # the script's own ENTRY. Read the script itself as the one place
+    # that proves the intended entry.
+    with open(os.path.join(lib_dir, "link.ld")) as stream:
+        linker_script = stream.read()
+    require(re.search(r"ENTRY\s*\(\s*_start\s*\)", linker_script) is not None,
+            "link.ld has no ENTRY(_start)")
     with tempfile.TemporaryDirectory(prefix="gs-bare-") as tmp:
         exe = os.path.join(tmp, "t_bare")
         proc = run([sys.executable, RUN, "--fixture", "t_bare",
@@ -827,6 +906,9 @@ def main(argv):
         return fail("missing required tools for target %s: %s (the gate "
                     "fails on them, it does not skip past them)"
                     % (args.target, ", ".join(missing)))
+    if bare and os.path.abspath(args.exe) != os.path.join(BUILD, "goose"):
+        return fail("--exe is not used with a bare target: its section "
+                    "builds no goose program")
     if bare:
         try:
             return bare_check(spec)
