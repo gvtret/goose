@@ -448,13 +448,349 @@ static int cmp_int(const void *a, const void *b) {
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 
+/* ---- qsort: test helpers --------------------------------------------- */
+
+/* Deterministic pseudo-random stream (a 32-bit LCG): the fixture needs no
+ * entropy, and every target sorts exactly the same input. */
+static unsigned int qs_next(unsigned int *state) {
+    *state = *state * 1103515245u + 12345u;
+    return (*state >> 16) & 0x7FFFu;
+}
+
+static int qs_is_sorted_int(const int *v, size_t n) {
+    for (size_t i = 1; i < n; i++) {
+        if (v[i - 1] > v[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Reordering may not change the multiset: sum and xor over the raw bits are
+ * invariant, so comparing them before and after catches lost or duplicated
+ * elements. */
+static unsigned long qs_sum_int(const int *v, size_t n) {
+    unsigned long sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        sum += (unsigned long)(unsigned int)v[i];
+    }
+    return sum;
+}
+
+static unsigned int qs_xor_int(const int *v, size_t n) {
+    unsigned int x = 0;
+    for (size_t i = 0; i < n; i++) {
+        x ^= (unsigned int)v[i];
+    }
+    return x;
+}
+
+/* Comparator that also validates its arguments: every pointer must lie
+ * inside the array being sorted and sit on an element boundary. A partition
+ * that steps out of its range would otherwise corrupt memory the test never
+ * inspects. */
+static unsigned long qs_probe_lo;
+static size_t qs_probe_bytes;
+static size_t qs_probe_size;
+static int qs_probe_bad;
+
+static int cmp_probe_int(const void *a, const void *b) {
+    unsigned long oa = (unsigned long)a - qs_probe_lo;
+    unsigned long ob = (unsigned long)b - qs_probe_lo;
+    if (oa >= qs_probe_bytes || ob >= qs_probe_bytes ||
+        oa % qs_probe_size != 0 || ob % qs_probe_size != 0) {
+        qs_probe_bad = 1;
+    }
+    return cmp_int(a, b);
+}
+
+/* Element-size coverage: 1, 2, 4 and 8 byte integer keys. */
+static int cmp_u8(const void *a, const void *b) {
+    unsigned int x = *(const unsigned char *)a;
+    unsigned int y = *(const unsigned char *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static int cmp_u16(const void *a, const void *b) {
+    unsigned int x = *(const unsigned short *)a;
+    unsigned int y = *(const unsigned short *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static int cmp_u32(const void *a, const void *b) {
+    unsigned int x = *(const unsigned int *)a;
+    unsigned int y = *(const unsigned int *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static int cmp_ulong(const void *a, const void *b) {
+    unsigned long x = *(const unsigned long *)a;
+    unsigned long y = *(const unsigned long *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+/* 7-byte elements compared lexicographically over all bytes: a total order,
+ * so the reference sort and qsort must produce identical bytes. */
+static int cmp_bytes7(const void *a, const void *b) {
+    const unsigned char *x = a;
+    const unsigned char *y = b;
+    for (size_t i = 0; i < 7; i++) {
+        if (x[i] != y[i]) {
+            return x[i] < y[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+/* 16- and 24-byte records: a key plus a payload. The order is a total order
+ * on the record bytes, so a byte comparison against the reference is exact,
+ * and a partial element move shows up as a payload mismatch. */
+struct qs16 {
+    unsigned int key;
+    unsigned int tag[3];
+};
+
+struct qs24 {
+    int key;
+    char name[12];
+    unsigned long value;
+};
+
+_Static_assert(sizeof(struct qs16) == 16, "qs16 must stay 16 bytes");
+_Static_assert(sizeof(struct qs24) == 24, "qs24 must stay 24 bytes");
+
+static int cmp_qs16(const void *a, const void *b) {
+    const struct qs16 *x = a;
+    const struct qs16 *y = b;
+    if (x->key != y->key) {
+        return x->key < y->key ? -1 : 1;
+    }
+    for (size_t i = 0; i < 3; i++) {
+        if (x->tag[i] != y->tag[i]) {
+            return x->tag[i] < y->tag[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+static int cmp_qs24(const void *a, const void *b) {
+    const struct qs24 *x = a;
+    const struct qs24 *y = b;
+    if (x->key != y->key) {
+        return x->key < y->key ? -1 : 1;
+    }
+    for (size_t i = 0; i < sizeof x->name; i++) {
+        unsigned char cx = (unsigned char)x->name[i];
+        unsigned char cy = (unsigned char)y->name[i];
+        if (cx != cy) {
+            return cx < cy ? -1 : 1;
+        }
+    }
+    return x->value < y->value ? -1 : (x->value > y->value ? 1 : 0);
+}
+
+/* Independent insertion sort over the same byte elements: the oracle qsort
+ * must reproduce byte for byte. `tmp` bounds the element size it supports. */
+static void qs_reference_sort(char *base, size_t count, size_t size,
+                              int (*cmp)(const void *, const void *)) {
+    unsigned char tmp[32];
+    for (size_t i = 1; i < count; i++) {
+        char *item = base + i * size;
+        for (size_t k = 0; k < size; k++) {
+            tmp[k] = (unsigned char)item[k];
+        }
+        size_t j = i;
+        while (j > 0 && cmp(base + (j - 1) * size, tmp) > 0) {
+            char *dst = base + j * size;
+            const char *src = base + (j - 1) * size;
+            for (size_t k = 0; k < size; k++) {
+                dst[k] = src[k];
+            }
+            j--;
+        }
+        char *dst = base + j * size;
+        for (size_t k = 0; k < size; k++) {
+            dst[k] = (char)tmp[k];
+        }
+    }
+}
+
+static int qs_is_sorted(const void *base, size_t count, size_t size,
+                        int (*cmp)(const void *, const void *)) {
+    const char *b = base;
+    for (size_t i = 1; i < count; i++) {
+        if (cmp(b + (i - 1) * size, b + i * size) > 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One sized case: qsort a copy, sort another copy with the reference sort,
+ * and demand ordered, byte-identical results. */
+static int qs_check_sized(const void *src, size_t count, size_t size,
+                          int (*cmp)(const void *, const void *)) {
+    static unsigned char got[40 * 32];
+    static unsigned char want[40 * 32];
+    if (count * size > sizeof got) {
+        return 0;
+    }
+    const unsigned char *s = src;
+    for (size_t i = 0; i < count * size; i++) {
+        got[i] = s[i];
+        want[i] = s[i];
+    }
+    qsort(got, count, size, cmp);
+    qs_reference_sort((char *)want, count, size, cmp);
+    return qs_is_sorted(got, count, size, cmp) &&
+           memcmp(got, want, count * size) == 0;
+}
+
 static void test_qsort(void) {
+    /* The historical case: nine distinct ints in a scrambled order. */
     int v[9] = {8, 1, 7, 2, 6, 3, 5, 4, 0};
     qsort(v, 9, sizeof v[0], cmp_int);
     int sorted = 1;
     for (int i = 0; i < 9 && sorted; i++) {
         sorted = v[i] == i;
     }
+
+    /* 0, 1 and 2 elements: nothing to do, or exactly one swap in either
+       direction. */
+    int none[1] = {42};
+    qsort(none, 0, sizeof none[0], cmp_int);
+    int one[1] = {7};
+    qsort(one, 1, sizeof one[0], cmp_int);
+    int two[2] = {2, 1};
+    qsort(two, 2, sizeof two[0], cmp_int);
+    int two_sorted[2] = {1, 2};
+    qsort(two_sorted, 2, sizeof two_sorted[0], cmp_int);
+    sorted = sorted && none[0] == 42 && one[0] == 7 &&
+             two[0] == 1 && two[1] == 2 &&
+             two_sorted[0] == 1 && two_sorted[1] == 2;
+
+    /* 1000 pseudo-random ints: ordered afterwards and a permutation of the
+       input. The probe comparator fails the case if any comparison points
+       outside the array or between elements. */
+    static int rnd[1000];
+    unsigned int state = 0xC0FFEEu;
+    for (size_t i = 0; i < 1000; i++) {
+        rnd[i] = (int)qs_next(&state);
+    }
+    unsigned long sum_before = qs_sum_int(rnd, 1000);
+    unsigned int xor_before = qs_xor_int(rnd, 1000);
+    qs_probe_lo = (unsigned long)rnd;
+    qs_probe_bytes = sizeof rnd;
+    qs_probe_size = sizeof rnd[0];
+    qs_probe_bad = 0;
+    qsort(rnd, 1000, sizeof rnd[0], cmp_probe_int);
+    sorted = sorted && qs_is_sorted_int(rnd, 1000) &&
+             qs_sum_int(rnd, 1000) == sum_before &&
+             qs_xor_int(rnd, 1000) == xor_before && !qs_probe_bad;
+
+    /* 1000 already sorted and 1000 reverse sorted ints: the inputs that made
+       the old Lomuto partition quadratic. Every value must survive. */
+    static int asc[1000];
+    static int desc[1000];
+    for (size_t i = 0; i < 1000; i++) {
+        asc[i] = (int)i;
+        desc[i] = (int)(999 - i);
+    }
+    qsort(asc, 1000, sizeof asc[0], cmp_int);
+    qsort(desc, 1000, sizeof desc[0], cmp_int);
+    int ramp = 1;
+    for (size_t i = 0; i < 1000; i++) {
+        ramp = ramp && asc[i] == (int)i && desc[i] == (int)i;
+    }
+    sorted = sorted && ramp;
+
+    /* 1000 equal keys: the three-way partition must not split them. */
+    static int flat[1000];
+    for (size_t i = 0; i < 1000; i++) {
+        flat[i] = 5;
+    }
+    qsort(flat, 1000, sizeof flat[0], cmp_int);
+    for (size_t i = 0; i < 1000; i++) {
+        sorted = sorted && flat[i] == 5;
+    }
+
+    /* 1000 elements over 7 distinct keys: duplicate-heavy input must stay
+       ordered and keep exactly those keys. */
+    static int dup[1000];
+    state = 0x5EEDu;
+    for (size_t i = 0; i < 1000; i++) {
+        dup[i] = (int)(qs_next(&state) % 7u) * 13;
+    }
+    sum_before = qs_sum_int(dup, 1000);
+    xor_before = qs_xor_int(dup, 1000);
+    qsort(dup, 1000, sizeof dup[0], cmp_int);
+    unsigned int keys = 0;
+    for (size_t i = 0; i < 1000; i++) {
+        if (dup[i] >= 0 && dup[i] < 91 && dup[i] % 13 == 0) {
+            keys |= 1u << (unsigned int)(dup[i] / 13);
+        }
+    }
+    sorted = sorted && qs_is_sorted_int(dup, 1000) && keys == 0x7Fu &&
+             qs_sum_int(dup, 1000) == sum_before &&
+             qs_xor_int(dup, 1000) == xor_before;
+
+    /* Element sizes 1, 2, 4 and 8: the value is its own key. */
+    static unsigned char e1[37];
+    static unsigned short e2[37];
+    static unsigned int e4[37];
+    static unsigned long e8[37];
+    state = 0xBEEFu;
+    for (size_t i = 0; i < 37; i++) {
+        unsigned int r = qs_next(&state);
+        e1[i] = (unsigned char)(r & 0xFFu);
+        e2[i] = (unsigned short)(r * 3u);
+        e4[i] = r * 2654435761u;
+        e8[i] = (unsigned long)r * 0x9E3779B97F4A7C15ul;
+    }
+    sorted = sorted && qs_check_sized(e1, 37, sizeof e1[0], cmp_u8) &&
+             qs_check_sized(e2, 37, sizeof e2[0], cmp_u16) &&
+             qs_check_sized(e4, 37, sizeof e4[0], cmp_u32) &&
+             qs_check_sized(e8, 37, sizeof e8[0], cmp_ulong);
+
+    /* 16- and 24-byte records: whole elements have to move, not just the
+       key. The static arrays are zeroed, so padding bytes are deterministic
+       and the byte comparison is meaningful. */
+    static struct qs16 e16[37];
+    static struct qs24 e24[37];
+    state = 0x1234u;
+    for (size_t i = 0; i < 37; i++) {
+        unsigned int r = qs_next(&state);
+        e16[i].key = r;
+        for (size_t k = 0; k < 3; k++) {
+            e16[i].tag[k] = r * (unsigned int)(k + 1);
+        }
+        e24[i].key = (int)r;
+        for (size_t k = 0; k < sizeof e24[i].name; k++) {
+            e24[i].name[k] = (char)('a' + (int)((r + k) % 26u));
+        }
+        e24[i].value = (unsigned long)r * 7ul;
+    }
+    sorted = sorted && qs_check_sized(e16, 37, sizeof e16[0], cmp_qs16) &&
+             qs_check_sized(e24, 37, sizeof e24[0], cmp_qs24);
+
+    /* 7-byte elements starting at an odd address: odd sizes and unaligned
+       element addresses must work without an alignment assumption. */
+    static unsigned char odd[38 * 7];
+    state = 0x77u;
+    for (size_t i = 0; i < sizeof odd; i++) {
+        odd[i] = (unsigned char)(qs_next(&state) & 0xFFu);
+    }
+    sorted = sorted && qs_check_sized(odd + 1, 37, 7, cmp_bytes7);
+
+    /* Degenerate calls return without touching memory: a null base with
+       count 0, a zero element size and a missing comparator. */
+    qsort(NULL, 0, sizeof(int), cmp_int);
+    static int guard[4] = {4, 3, 2, 1};
+    qsort(guard, 4, 0, cmp_int);
+    qsort(guard, 4, sizeof guard[0], NULL);
+    sorted = sorted && guard[0] == 4 && guard[1] == 3 &&
+             guard[2] == 2 && guard[3] == 1;
+
     check("qsort: qsort", sorted);
 }
 
