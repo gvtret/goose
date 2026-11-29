@@ -194,11 +194,12 @@ static int memmove_overlap_sweep(void) {
     return 0;
 }
 
-/* Lengths 0..128, offsets 0..15, several fill bytes including the
- * canary value itself: the filled range holds only the low byte of the
- * value, and nothing outside it is written. */
+/* Lengths 0..128, offsets 0..15, several fill bytes none of which is the
+ * 0x5A background colour: the filled range holds only the low byte of
+ * the value, and nothing outside it is written, so a store past n cannot
+ * hide behind a byte that already matches the canary. */
 static int memset_sweep(void) {
-    static const unsigned char values[] = {0x00, 0x5A, 0xFF, 0x7F, 0x80, 0xAB};
+    static const unsigned char values[] = {0x00, 0xFF, 0x7F, 0x80, 0xAB};
     for (size_t t = 0; t < sizeof values / sizeof values[0]; t++) {
         unsigned char v = values[t];
         for (size_t n = 0; n <= 128; n++) {
@@ -374,11 +375,14 @@ static int memchr_positions(void) {
 
 /*
  * Lengths that walk every bulk path: the wide 128-byte loop, the 64-byte
- * step and the 16-byte loop, at both ends of each size class. Each copy
- * is bracketed by a sentinel byte and the whole destination buffer is a
+ * step and the 16-byte loop, at both ends of each size class. Every
+ * destination alignment phase 0..15 is covered, so a misaligned store
+ * path shows up at the same lengths as an aligned one. Each copy is
+ * bracketed by a sentinel byte and the whole destination buffer is a
  * sentinel before the call, so a block written past n shows up as a
  * changed byte; a block read past the end of a mapping shows up in
- * guard_page instead.
+ * guard_page, which places the source and destination ends on an
+ * unmapped page.
  */
 static int large_sweep(void) {
     static const size_t lens[] = {
@@ -388,7 +392,7 @@ static int large_sweep(void) {
     fill_pattern(big_src, BIGBUF);
     for (size_t t = 0; t < sizeof lens / sizeof lens[0]; t++) {
         size_t n = lens[t];
-        for (size_t off = 0; off <= 15; off += 15) {
+        for (size_t off = 0; off <= 15; off++) {
             /* memcpy, then memmove on two separate buffers. */
             fill_value(big_dst, BIGBUF, 0x5A);
             if (memcpy(big_dst + off, big_src + off, n) != big_dst + off) {
@@ -479,6 +483,14 @@ static int large_sweep(void) {
  * zero-length calls pass pointers that already point at the guard page,
  * so a routine that dereferences before checking n faults instead of
  * passing.
+ *
+ * The copies get the same treatment in both directions: a source that
+ * ends on the guard page catches a read one byte past n, and a
+ * destination that ends there catches a store one byte past n. The
+ * lengths 16..4095 cover the 16-byte block path, the 64-byte step, the
+ * 128-byte bulk loop and the byte tail; 15, 31 and 4093 leave 7, 15 and
+ * 5 bytes behind the last 8-byte word in memcmp. Each direction is a
+ * separate call, so a fault names the operation that caused it.
  */
 static int guard_page(void) {
     long psize = sysconf(_SC_PAGESIZE);
@@ -575,6 +587,102 @@ static int guard_page(void) {
             }
             hi[0] = 'q';
             if (memcmp(lo, hi, pg) != 0) {
+                rc = 1;
+            }
+        }
+    }
+
+    /* Short memcmp lengths whose ranges also end on a page boundary: the
+     * first range ends on the guard page, the second on the end of the
+     * mapping. 15, 31 and 4093 leave 7, 15 and 5 bytes behind the last
+     * 8-byte or 16-byte block, so a word read that ignores the remaining
+     * count faults instead of quietly passing. Equality first, then a
+     * difference in the last byte and in the first byte, sign checked. */
+    static const size_t cmp_lens[] = {15, 31, 4093};
+    for (size_t t = 0; t < sizeof cmp_lens / sizeof cmp_lens[0] && !rc;
+         t++) {
+        size_t n = cmp_lens[t];
+        char *lo = base + pg - n;             /* ends on the guard page */
+        char *hi = base + 3 * pg - n;         /* ends at the mapping end */
+        fill_value((unsigned char *)lo, n, 'q');
+        fill_value((unsigned char *)hi, n, 'q');
+        if (memcmp(lo, hi, n) != 0) {
+            rc = 1;
+        } else {
+            /* 'q' below 'r' at the last byte: negative; 'p' below 'q'
+             * at the first: positive. */
+            hi[n - 1] = 'r';
+            if (memcmp(lo, hi, n) >= 0) {
+                rc = 1;
+            }
+            hi[n - 1] = 'q';
+            hi[0] = 'p';
+            if (memcmp(lo, hi, n) <= 0) {
+                rc = 1;
+            }
+            hi[0] = 'q';
+            if (memcmp(lo, hi, n) != 0) {
+                rc = 1;
+            }
+        }
+    }
+
+    /* memcpy, memmove and memset with the range ending exactly on the
+     * guard page. A source-end call reads the last bytes of the first
+     * page; a write-end call stores into them, so one byte touched past
+     * n faults. One call per direction keeps the fault attributable.
+     * memmove must cover both directions: the non-overlapping forward
+     * copy from a guard-ending source, the forward write-end copy, and an
+     * overlapping backward copy whose destination ends on the guard page
+     * (a backward copy with a guard-ending source cannot exist, because
+     * its store would already cross the page). */
+    static const size_t end_lens[] = {16, 17, 63, 64, 65,
+                                      127, 128, 129, 4095};
+    for (size_t t = 0; t < sizeof end_lens / sizeof end_lens[0] && !rc;
+         t++) {
+        size_t n = end_lens[t];
+        char *tail = base + pg - n;            /* ends on the guard page */
+        char *above = base + 2 * pg;           /* n <= 4095 fits here */
+        fill_pattern((unsigned char *)tail, n);
+        fill_pattern((unsigned char *)above, n);
+        if (memcpy(above, tail, n) != above) {
+            /* Source ends on the guard page: an overread faults. */
+            rc = 1;
+        } else if (!same_bytes(above, tail, n)) {
+            rc = 1;
+        } else if (memcpy(tail, above, n) != tail) {
+            /* Destination ends on the guard page: a store past n
+             * faults. */
+            rc = 1;
+        } else if (!same_bytes(tail, above, n)) {
+            rc = 1;
+        } else if (n + n <= pg && memmove(base, tail, n) != base) {
+            /* Forward, non-overlapping, source end on the guard page. */
+            rc = 1;
+        } else if (n + n <= pg && !same_bytes(base, tail, n)) {
+            rc = 1;
+        } else if (memmove(tail, above, n) != tail) {
+            /* Forward write-end; memmove delegates this to memcpy. */
+            rc = 1;
+        } else if (!same_bytes(tail, above, n)) {
+            rc = 1;
+        } else {
+            /* Backward overlap: destination ends on the guard page and
+             * the source starts below it, so the copy has to run from
+             * the end. The expected bytes are saved first because the
+             * overlapping store overwrites part of the source. */
+            size_t dist = (n + 8 <= pg) ? 8 : 1;
+            char *src_mv = tail - dist;
+            for (size_t i = 0; i < n; i++) {
+                above[i] = src_mv[i];
+            }
+            if (memmove(tail, src_mv, n) != tail) {
+                rc = 1;
+            } else if (!same_bytes(tail, above, n)) {
+                rc = 1;
+            } else if (memset(tail, 0x7B, n) != tail) {
+                rc = 1;
+            } else if (!filled(tail, n, 0x7B)) {
                 rc = 1;
             }
         }
@@ -878,7 +986,10 @@ static int alloc_size_edges(void) {
  */
 /* The payload a fresh allocation of `from` can hold in place: the next
  * power of two above the rounded request for a class block, or the rounded
- * request itself on the first-fit/large path. */
+ * request itself on the first-fit/large path. This is a minimum, not an
+ * exact capacity: above 4096 the first-fit path can hand back a larger
+ * free block or a reused one, so callers must keep using it only as a
+ * "fits in place" lower bound. */
 static size_t realloc_cap(size_t from) {
     size_t payload = (from + 15u) & ~(size_t)15u;
     if (payload < 16u) {

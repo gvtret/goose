@@ -24,12 +24,16 @@ static __thread int mine;
 /* Seeded in .tdata, so a worker that skips the image copy reads zero and
  * one that copies the parent's live block reads the parent's value. */
 static __thread int seeded = 7;
-/* The same proof at the segment's widened alignment: the linker reads
- * this at TP + 32 + st_value (R = max(p_align, 16) with p_align 32), so
- * a worker whose mapping placed the image at TP + 16, or whose thread
- * pointer is not the aligned mapping base, loses the seed. The address
- * is taken through a volatile pointer because `&var % 32` folds to 0 by
- * the declared alignment and would catch nothing. */
+/* The same proof at the segment's widened alignment: this program calls
+ * malloc, and the allocator's 64-byte-aligned tcache lifts the TLS
+ * segment's p_align to 64, so the linker reads this at
+ * TP + max(p_align, 16) + st_value, well above TP + 16, and a worker
+ * whose mapping placed the image at TP + 16, or whose thread pointer is
+ * not the aligned mapping base, loses the seed. The offset is not
+ * restated as a number because another aligned TLS object can raise
+ * p_align again. The address is taken through a volatile pointer because
+ * `&var % 32` folds to 0 by the declared alignment and would catch
+ * nothing. */
 static __thread int wide_seed __attribute__((aligned(32))) = 909;
 static int done;
 static int alloc_failures;
