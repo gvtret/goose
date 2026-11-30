@@ -80,7 +80,7 @@
 - Modify `test/freestanding/run.py` (`--target riscv32-none` bare build; no execution)
 - Modify `test/freestanding/check.py` (bare section runs `qemu-system-riscv32 -machine virt -bios none -kernel ...` and checks `ok bare32`/exit)
 - Modify `test/freestanding/harness_target_test.py` only if a new target-table case is needed
-- Modify `.github/workflows/ci.yml` (optional qemu-system step; no `continue-on-error`)
+- CI provisioning is Task 6: do not add a `riscv32-none` step that would run without the ESP-IDF toolchain (a red step is worse than no step)
 
 **Interfaces:**
 - Consumes: Task 2 artifacts; `run.py` `build()` bare path; `check.py` `bare_check`.
@@ -135,7 +135,7 @@
 **Files:**
 - Modify `docs/command_line.md`, `docs/implementation.md`, `docs/testing.md`
 - Modify `docs/design/freestanding_libgs_c.md`, `docs/design/freestanding_libgs_c_s5_riscv32.md`
-- Modify `.github/workflows/ci.yml` only if qemu-system is available in CI
+- Modify `.github/workflows/ci.yml`: add a dedicated riscv32 job with the ESP-IDF `riscv32-esp-elf` toolchain and qemu-system, or record the omission explicitly; no `continue-on-error`
 - No library behavior change expected
 
 **Interfaces:**
