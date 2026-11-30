@@ -101,7 +101,7 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 
 ## 7. Приёмка
 
-- `xtensa-esp32-elf-nm -u` of the final image empty; no `__udivdi3`,
+- `xtensa-esp-elf-nm` (алиас `xtensa-esp32-elf-nm`) `-u` of the final image empty; no `__udivdi3`,
   `__umoddi3`, `__multi3`, soft-float helpers.
 - `esptool` image header/offset documented; flash reproducible.
 - GPIO2 blinks at a fixed period; active level documented.
