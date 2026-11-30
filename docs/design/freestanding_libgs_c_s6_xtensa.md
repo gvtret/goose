@@ -13,8 +13,12 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 
 Уже измерено 2026-11-30:
 
-- `xtensa-esp32-elf-gcc` 16.2.0 установлен из ESP-IDF; `-dumpmachine` ->
-  `xtensa-esp32-elf`; `esptool 5.7.0` видит плату на `/dev/ttyUSB0`;
+- `xtensa-esp32-elf-gcc` 16.2.0 установлен из ESP-IDF; его
+  `-dumpmachine` -> **`xtensa-esp-elf`** (не `xtensa-esp32-elf`), поэтому
+  CMake-инструменты берутся как `xtensa-esp-elf-{ar,ranlib,nm}`; алиасы
+  `xtensa-esp32-elf-*` тоже есть. Дизассемблер - `xtensa-esp32-elf-objdump`,
+  не `llvm-objdump` (он падает на Xtensa ELF). `esptool 5.7.0` видит плату
+  на `/dev/ttyUSB0`;
 - `goose -o min.c` и `sieve.c` компилируются `xtensa-esp32-elf-gcc -mlongcalls
   -ffreestanding -fno-builtin ... -c` в ELF32 Xtensa. Это подтверждает
   32-битную компиляцию сгенерированного C; остаётся runtime/libc.
@@ -47,43 +51,52 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
   `size_t`/указатели, `__int128`, `__udivdi3`, soft-float helpers.
 - ESP32 имеет FPU? LX6 имеет single-precision FPU; double - software.
   `math/sqrt_soft.c` (bit-only) подходит; `math/core.c` не входит.
-- Окно регистров Xtensa (`windowed` ABI) и `-mlongcalls`; нужно выбрать
-  ABI и проверить `crt0`/`link.ld`.
+- Окно регистров Xtensa (`windowed` ABI) не используется: call0 + `-mlongcalls`
+  + `-mtext-section-literals`; `link.ld` обязан содержать `.literal` перед
+  `.text`, иначе `l32r: literal placed after use`. `sqrt_soft.c` использует
+  `rfr`; LX6 FPU CP0 должен быть включён в `crt0` (CPENABLE), иначе первый
+  sqrt даст coprocessor exception.
 - ESP32 image header/flash offset: `esptool elf2image` + `write_flash`;
   bootloader/ROM constraints надо измерить.
 - qemu не эмулирует ESP32; аппаратная приёмка обязательна.
-- GPIO2 DevKitV1: active level уточнить; возможно, LED active high/low.
+- GPIO2 DevKitV1: active level измеряется на плате; `GS_LED_ACTIVE_LOW` - build-time константа, не измерение на ходу.
 - FreeRTOS/ESP-IDF не используются; ROM-функции не вызываются.
 
 ## 5. Архитектура
 
 - `src/targets.json`: `esp32-none`, `arch: xtensa`, `os: none`,
   `default_cc: xtensa-esp32-elf-gcc`, `cflags/program_cflags`:
-  `-mlongcalls -ffreestanding ...` (без aarch64/x86/riscv-only flags),
+  `-mabi=call0 -mlongcalls -mtext-section-literals -ffreestanding ...`
+  (без aarch64/x86/riscv-only flags),
   `crt0: -Wl,-T,link.ld`, `crt0_src: arch/xtensa/crt0.S`,
   `lib_sources` - 5 core files, `qemu: ""`, `machine: "Xtensa"`,
   `elf_machine: 0x5e` (EM_XTENSA 94), `pending_sources: []`.
-- `scripts/gen_targets.py`: `HOST_ARCH_PATTERNS["xtensa"]` (например
-  `^(xtensa|xtensa-esp32)$`); `targets_test.py` пять целей.
+- `scripts/gen_targets.py`: `HOST_ARCH_PATTERNS["xtensa"] = "^xtensa"`
+  (triple `xtensa-esp-elf`/`xtensa-esp32-elf` both start with it);
+  `targets_test.py` пять целей.
 - `src/libgs_c/CMakeLists.txt`: `GS_XTENSA_CC` + dispatch.
-- `arch/xtensa/crt0.S`: `_start` из ROM? ESP32 reset vector/ROM bootloader;
-  stack, `.data` copy, `.bss` zero, `main`, `wfi`.
-- `link.ld`: ESP32 DRAM/IRAM map (из ESP-IDF `esp32` ld), RX/RW, no RWX,
-  64K stack.
+- `arch/xtensa/crt0.S`: call0-паттерн с literal pool:
+  `j .Lbody; .literal_position; .literal .Lstack, _stack_top; .Lbody: l32r a1, .Lstack; call0 main; j 1b`; далее stack, `.data` copy, `.bss` zero, `main`, `wfi`, включение CP0 FPU. `_start` не обязан быть первым байтом; важен `e_entry`.
+- `link.ld`: ESP32 flash-mapped `.literal` затем `.text` at `0x400D0020`,
+  DRAM `.data`/`.bss` at `0x3FFB0000`, RX/RW, no RWX, 64K stack. `.literal`
+  обязателен: с `-mlongcalls`/`-mtext-section-literals` литералы попадают
+  в `.literal`, и скрипт без него падает с `l32r: literal placed after use`.
 - `t_bare32`/`t_blink32.c`: GPIO2 enable/output toggles; `GS_BARE_QEMU`
   not used; UART0 `0x3FF40000` for debug.
 - `check.py --target esp32-none`: static ELF32 Xtensa, Entry, sections,
-  no RWX, empty `nm -u`; no qemu; hardware step manual.
+  no RWX, empty `nm -u`; `dis_for(spec)` выбирает `xtensa-esp32-elf-objdump`;
+  no qemu; hardware step manual.
 - `package_release`/docs update; `riscv32-none` stays.
 
 ## 6. План задач (черновик)
 
 1. Data-model spike: compile `min.c`/`sieve.c` and core subset with
    `xtensa-esp32-elf-gcc`; record 64-bit/soft-float/windowed-ABI blockers.
-2. `esp32-none` target + core archive + `crt0.S`/`link.ld` + CMake dispatch.
-3. Image/flash spike: `esptool elf2image`, flash offsets, boot/reset, GPIO2.
-4. `t_blink32` + static gate + hardware blink.
-5. Docs/regression x86/aarch64/riscv32.
+2. `esp32-none` target + core archive + CMake dispatch (map/script may be temporary).
+3. Image/map/bootloader: `esptool elf2image`, `write_flash`, ROM/bootloader, GPIO2;
+   Task 3 owns `crt0.S`/`link.ld` fixes and commits them.
+4. `t_bare32` GPIO2 + static gate + mandatory hardware blink.
+5. Docs/CI/regression x86/aarch64/riscv32-frozen.
 
 ## 7. Приёмка
 
@@ -94,12 +107,13 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 - x86 134 PASS, aarch64-linux 134 PASS, aarch64-none 6 PASS,
   riscv32-none 7 PASS unchanged.
 
-## 8. Открытые вопросы
+## 8. Решения 2026-11-30
 
-1. Оставляем ли `riscv32-none` в S5/репозитории как отдельную цель или
-   замораживаем? (Рекомендация: оставить; qemu-приёмка уже зелёная.)
-2. Какой ABI Xtensa: windowed или call0? ESP-IDF использует windowed;
-   call0 проще для freestanding, но несовместим с кодом IDF.
-3. GPIO2 active level: подтвердить на плате.
-4. Нужно ли переносить S5-план в S6 или создать отдельный план с
-   переиспользованием core/sqrt.
+1. `riscv32-none` остаётся в таблице и коде, но замораживается:
+   исключается из default `GS_EXTRA_TARGETS`, собирается только явной
+   конфигурацией.
+2. ABI - call0 (`-mabi=call0 -mlongcalls -mtext-section-literals`).
+3. GPIO2 active level подтверждается на плате в Task 4; по умолчанию
+   active low.
+4. План S6 отдельный, core/sqrt переиспользуется.
+5. `riscv32-none 7 PASS` - только при явной сборке, не в дефолтном CI.
