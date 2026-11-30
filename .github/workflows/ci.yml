@@ -194,12 +194,25 @@ jobs:
       - name: Freestanding acceptance for aarch64-linux
         run: python3 test/freestanding/check.py --exe build/goose --target aarch64-linux
 
-      # The bare-metal skeleton: no goose, no qemu and no execution. It
-      # checks the prebuilt aarch64-none archive, links t_bare and
-      # inspects the static ELF (Entry == _start, .data/.bss, no RWX,
-      # bl main, no svc, no libgcc helpers, empty nm -u).
+      # The bare-metal skeleton: no goose, no chroot and no hosted
+      # execution. It checks the prebuilt aarch64-none archive, links
+      # t_bare and inspects the static ELF (Entry == _start, .data/.bss,
+      # no RWX, bl main, no svc, no libgcc helpers, empty nm -u).
       - name: Freestanding acceptance for aarch64-none
         run: python3 test/freestanding/check.py --target aarch64-none
+
+      # The RISC-V32 bare core: the ESP-IDF riscv32 toolchain builds the
+      # archive and t_bare32, qemu-system-riscv32 boots the fixture on
+      # the virt machine (UART 0x10000000, sifive_test 0x100000) and
+      # check.py requires its "ok bare32" line and exit 0.
+      - name: Install the riscv32 toolchain and qemu
+        run: >-
+          sudo apt-get install -y --no-install-recommends qemu-system-misc
+          && curl -fsSL https://raw.githubusercontent.com/espressif/idf-installer/master/install.sh
+          | sh -s -- --no-python-env --skip-git
+
+      - name: Freestanding acceptance for riscv32-none
+        run: python3 test/freestanding/check.py --target riscv32-none
 
   sanitize:
     name: Linux / ASan + UBSan

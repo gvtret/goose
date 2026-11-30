@@ -13,10 +13,13 @@ covers the whole freestanding profile; --docs --package stays a
 separate pre-merge check. The program gates accept only --exe
 build/goose: run.py drives them with build/goose, and the math gate
 also depends on the target's libgs_c.a and crt0.o
-(test/freestanding/targets.py: libc_dir). The bare target
-(aarch64-none) is the exception: its section builds no goose program
-and executes nothing, it only checks the prebuilt archive and inspects
-the static ELF t_bare. A tool the gates run by name - readelf, strace, ar,
+(test/freestanding/targets.py: libc_dir). The bare targets
+(aarch64-none, riscv32-none; their crt0 field is a linker-script flag)
+get their own section: no goose program is compiled, no chroot and no
+hosted math, but the prebuilt archive is assembled, the built fixture's
+ELF is machine-checked and, when the target's spec names a static
+system emulator, the fixture is executed under it (check.py: bare_check,
+check_bare_run). A tool the gates run by name - readelf, strace, ar,
 the target's qemu, the disassembler - has to be installed: check.py
 fails up front otherwise, it never skips past a missing one. That list
 also holds two compilers: the target's own (its table default_cc, or
@@ -39,6 +42,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build")
 RUN = os.path.join(HERE, "run.py")
+
+# The bare fixture per architecture: each carries its own output path
+# (AArch64 parks in the ELF's static checks, RISC-V writes to the 16550
+# UART and exits through sifive_test under qemu-system).
+BARE_FIXTURES = {
+    "aarch64": "t_bare",
+    "riscv32": "t_bare32",
+}
 
 FIXTURES = [
     "t_hello", "t_tls", "t_mem", "t_file", "t_stdio", "t_printf",
@@ -239,11 +250,16 @@ def required_tools(spec):
 
 
 def bare_tools(spec):
-    """The tools the bare section runs. No goose, no qemu, no chroot and
-    no ldd/strace: there is no program to run or trace, only the archive
-    to assemble and the ELF to inspect. A missing one is still a FAIL."""
+    """The tools the bare section runs. No goose, no chroot and no
+    ldd/strace: there is no hosted program to run or trace, only the
+    archive to assemble and the ELF to inspect. A bare target whose
+    spec names a system emulator (qemu-system-*) does need that
+    emulator: check.py runs the fixture under it to prove the UART
+    handshake and exit path. A missing tool is still a FAIL."""
     tools = [fixture_run.cc_for(spec["name"]), "file", "readelf", "nm", "ar"]
     tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
+    if spec.get("qemu", "").startswith("qemu-system"):
+        tools.append(spec["qemu"])
     return list(dict.fromkeys(tools))
 
 
@@ -394,10 +410,11 @@ def check_bare_manifest(lib_dir, spec):
 
 
 def check_bare_program(exe, spec):
-    """The static checks of the built t_bare: there is no target machine
-    to run it on, so the ELF itself has to prove the skeleton. Every
-    check below is a real property of the artifact, read from its bytes
-    or its own disassembly."""
+    """The static checks of the built bare fixture: the ELF itself has
+    to prove the skeleton. Every check below is a real property of the
+    artifact, read from its bytes or its own disassembly. The function
+    is architecture-aware: AArch64 and RISC-V have different mnemonics
+    for the same contracts (call, copy loop, zero loop, syscall trap)."""
     # file -L follows symlinks; the binary must be static. The numeric
     # e_machine was already checked by run.py's elf_check.
     proc = run(["file", "-L", exe])
@@ -406,8 +423,9 @@ def check_bare_program(exe, spec):
             "not statically linked: " + proc.stdout.strip())
 
     header = readelf(exe, "-h")
-    require("AArch64" in header and "Machine:" in header,
-            "readelf -h does not name the AArch64 machine:\n" + header)
+    require(spec["machine"] in header and "Machine:" in header,
+            "readelf -h does not name the %s machine:\n"
+            % spec["machine"] + header)
     match = re.search(r"Entry point address:\s*(0x[0-9a-fA-F]+)", header)
     require(match is not None,
             "readelf -h has no entry point address:\n" + header)
@@ -471,47 +489,59 @@ def check_bare_program(exe, spec):
     require(proc.returncode == 0, "%s -d failed: %s"
             % (dis, proc.stderr.strip()))
     text = proc.stdout
-    # The call into main is the only proof that crt0 reaches C at all.
-    # llvm-objdump renders a resolved call as "bl 0x<addr> <main>"; the
-    # bare "bl main" spelling is accepted too, but a mere symbol header
-    # or a mention of main is not evidence of the call.
-    require(re.search(r"\bbl\s+0x[0-9a-fA-F]+\s+<main>", text) is not None
-            or "bl main" in text,
-            "the disassembly has no call into main:\n" + text)
-    # The initialization loops are the reason crt0 exists: .data is not
-    # loaded at its VMA and .bss has no load image. Require the copy
-    # (ldrb/strb) and the zero fill (strb wzr) inside _start, before the
-    # call into main; otherwise a stub that only sets SP and calls main
-    # would still pass every other check.
-    start_body = text.split("<main>")[0]
-    require(re.search(r"\bldrb\b", start_body) is not None
-            and re.search(r"\bstrb\b", start_body) is not None,
-            "_start has no .data copy loop:\n" + start_body)
-    require(re.search(r"\bstrb\s+wzr\b", start_body) is not None,
-            "_start has no .bss zeroing loop:\n" + start_body)
-    # A bare target has no kernel ABI: any svc is a syscall that cannot
-    # exist here. (Broader than "svc #0": llvm-objdump may spell the
-    # immediate as #0x0, and a syscall is wrong in every spelling.)
-    require(re.search(r"\bsvc\b", text) is None,
-            "the disassembly calls svc, which a bare target cannot have")
-    for helper in ("__aarch64_", "__udivti3", "__umodti3", "__multi3"):
-        require(helper not in text,
-                "the disassembly references " + helper)
+
+    if spec["arch"] == "riscv32":
+        # RISC-V: jal/call into main, lbu/sb for .data copy, sb zero
+        # for .bss zeroing, no ecall, no soft-float/libgcc helpers.
+        require(re.search(r"\b(?:jal|call)\s+.*<main>", text) is not None,
+                "the disassembly has no call into main:\n" + text)
+        start_body = text.split("<main>")[0]
+        require(re.search(r"\blbu\b", start_body) is not None
+                and re.search(r"\bsb\b", start_body) is not None,
+                "_start has no .data copy loop:\n" + start_body)
+        require(re.search(r"\bsb\s+zero\b", start_body) is not None,
+                "_start has no .bss zeroing loop:\n" + start_body)
+        require(re.search(r"\becall\b", text) is None,
+                "the disassembly calls ecall, which a bare target cannot have")
+        for helper in ("__adddf3", "__mulsf3", "__divdf3", "__floatdidf",
+                       "__truncdfsf2", "__udivdi3", "__umoddi3", "__multi3"):
+            require(helper not in text,
+                    "the disassembly references " + helper)
+    else:
+        # AArch64: bl into main, ldrb/strb for .data copy, strb wzr
+        # for .bss zeroing, no svc, no aarch64/ti helpers.
+        require(re.search(r"\bbl\s+0x[0-9a-fA-F]+\s+<main>", text) is not None
+                or "bl main" in text,
+                "the disassembly has no call into main:\n" + text)
+        start_body = text.split("<main>")[0]
+        require(re.search(r"\bldrb\b", start_body) is not None
+                and re.search(r"\bstrb\b", start_body) is not None,
+                "_start has no .data copy loop:\n" + start_body)
+        require(re.search(r"\bstrb\s+wzr\b", start_body) is not None,
+                "_start has no .bss zeroing loop:\n" + start_body)
+        require(re.search(r"\bsvc\b", text) is None,
+                "the disassembly calls svc, which a bare target cannot have")
+        for helper in ("__aarch64_", "__udivti3", "__umodti3", "__multi3"):
+            require(helper not in text,
+                    "the disassembly references " + helper)
 
     proc = run(["nm", "-u", exe])
     require(proc.returncode == 0, "nm -u failed: " + proc.stderr.strip())
     require(not proc.stdout.strip(),
             "undefined symbols remain:\n" + proc.stdout)
-    print("PASS %s: t_bare is a static %s executable, Entry == _start "
-          "(0x%x), .data/.bss present, no RWX/RWE segment, bl main, "
-          "no svc and no libgcc helpers, nm -u empty"
+    print("PASS %s: the bare fixture is a static %s executable, Entry == "
+          "_start (0x%x), .data/.bss present, no RWX/RWE segment, call "
+          "main, no syscall trap and no libgcc helpers, nm -u empty"
           % (spec["name"], spec["machine"], entry))
 
 
 def bare_check(spec):
-    """The bare acceptance: no goose, no qemu, no chroot, no math and no
-    apps. It checks the prebuilt target archive, links t_bare through
-    run.py (which does not execute a bare fixture), and checks the ELF."""
+    """The bare acceptance: no goose, no chroot, no math and no apps.
+    It checks the prebuilt target archive, links the fixture through
+    run.py (which does not execute a bare fixture), checks the ELF and,
+    when the target names a system emulator, runs the fixture under it.
+    AArch64 has no system emulator in its spec and stops after the ELF.
+    """
     lib_dir = targets.libc_dir(spec["name"])
     for name in ("libgs_c.a", "crt0.o", "libgs_c.sym", "link.ld"):
         path = os.path.join(lib_dir, name)
@@ -530,17 +560,42 @@ def bare_check(spec):
         linker_script = stream.read()
     require(re.search(r"ENTRY\s*\(\s*_start\s*\)", linker_script) is not None,
             "link.ld has no ENTRY(_start)")
+    fixture = BARE_FIXTURES.get(spec["arch"])
+    require(fixture is not None,
+            "no bare fixture is defined for arch " + spec["arch"])
     with tempfile.TemporaryDirectory(prefix="gs-bare-") as tmp:
-        exe = os.path.join(tmp, "t_bare")
-        proc = run([sys.executable, RUN, "--fixture", "t_bare",
+        exe = os.path.join(tmp, fixture)
+        proc = run([sys.executable, RUN, "--fixture", fixture,
                     "--target", spec["name"], "--exe", exe, "--check-elf"],
                    timeout=600)
         require(proc.returncode == 0,
-                "t_bare build failed:\n%s%s" % (proc.stdout, proc.stderr))
+                "%s build failed:\n%s%s" % (fixture, proc.stdout, proc.stderr))
         print(proc.stdout, end="")
         check_bare_program(exe, spec)
+        check_bare_run(exe, tmp, spec)
     print("PASS freestanding acceptance")
     return 0
+
+
+def check_bare_run(exe, tmp, spec):
+    """Run the bare fixture under the target's system emulator, if its
+    spec names one. The fixture prints "ok bare32\n" to the 16550 UART
+    and writes 0x5555 to sifive_test to exit 0; a target without a
+    system emulator (aarch64-none) skips this step, and its spec is the
+    only reason to."""
+    qemu = spec.get("qemu", "")
+    if not qemu.startswith("qemu-system"):
+        return
+    proc = run([qemu, "-machine", "virt", "-bios", "none",
+                "-kernel", exe, "-nographic"], cwd=tmp, timeout=60)
+    require(proc.returncode == 0,
+            "%s under %s exited %d:\n%s%s"
+            % (os.path.basename(exe), qemu, proc.returncode,
+               proc.stdout, proc.stderr))
+    require(proc.stdout == "ok bare32\n",
+            "%s stdout %r != %r" % (os.path.basename(exe), proc.stdout,
+                                    "ok bare32\n"))
+    print("PASS %s under %s: ok bare32" % (os.path.basename(exe), qemu))
 
 
 def defined_symbols(path):

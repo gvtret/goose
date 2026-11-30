@@ -185,6 +185,12 @@ def build(exe, name, target):
                     "; build the library first (cmake -B build)")
     cc = cc_for(target)
     cflags, ldflags = flags_for(target)
+    # A bare target whose spec names a system emulator (qemu-system-*)
+    # has a run path the fixture must compile in: GS_BARE_QEMU selects
+    # the UART/sifive_test handshake for riscv32-none. The harness still
+    # never executes a bare fixture; check.py runs the qemu command.
+    if bare and spec["qemu"].startswith("qemu-system"):
+        cflags = cflags + ["-DGS_BARE_QEMU=1"]
     tail = [src, crt0]
     if link_ld:
         tail.append("-Wl,-T," + link_ld)
