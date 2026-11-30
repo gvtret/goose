@@ -15,8 +15,8 @@
 - Branch `freestanding-libc`; base `4d2ca8f0`; one commit per task.
 - `src/targets.json` is the single source; `src/targets.h`, `cmake/targets.cmake`, `test/freestanding/targets.py` are generated only by `scripts/gen_targets.py`.
 - Targets: `riscv32-none` (qemu `virt`, `qemu-system-riscv32`) and `esp32c3-none` (hardware, no qemu); both `os: none`, `arch: riscv32`, `elf_machine: 0xf3`, `machine: "RISC-V"`.
-- Bare core sources only: `core/strings.c`, `core/builtins.c`, `core/qsort.c`, `math/core.c`, `core/errno_bare.c`. No Linux, stdio, malloc, pthread, signals or files.
-- Toolchain: `riscv32-esp-elf-gcc` from ESP-IDF; `-march=rv32imc -mabi=ilp32`; no FPU and no libgcc helper. `nm -u` of the bare binary must be empty; `__udivti3`, `__umodti3`, `__multi3`, soft-float helpers are forbidden.
+- Bare core sources only: `core/strings.c`, `core/builtins.c`, `core/qsort.c`, `math/sqrt_soft.c`, `core/errno_bare.c`. `math/core.c` is **not** in the RV32 bare set: its float functions pull soft-float libgcc helpers on RV32IMC.
+- Toolchain: `riscv32-esp-elf-gcc` from ESP-IDF; `-march=rv32imc -mabi=ilp32`; no FPU and no libgcc helper. `nm -u` of the bare binary must be empty; `__udivdi3`, `__umodti3`, `__multi3`, `__adddf3`, `__mulsf3`, `__divdf3`, `__floatdidf`, `__truncdfsf2` and the other soft-float helpers are forbidden. If clang is used instead of the ESP-IDF gcc, `ld.lld` must be passed explicitly via `--ld-path`.
 - `t_bare32.c` is a bare fixture, not one of the 13 program fixtures; x86/aarch64 fixture counts and PASS lists stay unchanged.
 - qemu `virt`: RAM at `0x80000000`, stack 64 KiB, `sifive_test` at `0x100000` for exit, UART at `0x10000000` for `ok bare32`.
 - ESP32-C3 DevKitV1: LED GPIO2, active low by default; `GS_LED_ACTIVE_LOW` may be overridden at build time. GPIO MMIO uses the C3 register map; no ESP-IDF/FreeRTOS in the image.
@@ -41,10 +41,10 @@
 - Consumes: `build/goose`, `src/libgs_c/core/*`, `src/libgs_c/math/core.c`.
 - Produces: a short report at `.superpowers/sdd/2026-11-30-libgs_c-s5-riscv32/task-1-report.md` with the measured blockers.
 
-- [ ] **Step 1: Install the toolchain.** Install ESP-IDF's RISC-V GCC and `esptool` (user approved); confirm `riscv32-esp-elf-gcc -dumpmachine` and `riscv32-esp-elf-gcc --version`; confirm `qemu-system-riscv32 --version`.
-- [ ] **Step 2: Compile the generated C.** Generate `min.c` and `sieve.c` from `test/freestanding/t_bare32.goose`-style sources with `build/goose -o`; compile both with `riscv32-esp-elf-gcc -march=rv32imc -mabi=ilp32 -ffreestanding -nostdlib -c`; record the exact failures.
-- [ ] **Step 3: Compile the core subset.** Compile the five core sources with the RV32 flags and libgs_c headers; list every error, especially `setjmp.h`, `fcntl.h`, `sys/stat.h`, `getentropy`, `math/core.c`, and any libgcc helper relocation.
-- [ ] **Step 4: Report.** Record the 64-bit assumptions, the helper symbols (`__udivdi3`, `__udivti3`, `__floatundidf`, etc.), and whether `math/core.c` can be software-only. No commit.
+- [ ] **Step 1: Install the toolchain.** Install ESP-IDF's RISC-V GCC and `esptool` (user approved); confirm `riscv32-esp-elf-gcc -dumpmachine` and `riscv32-esp-elf-gcc --version`; confirm `qemu-system-riscv32 --version` is at least 10.1. If a clang probe is used, locate `ld.lld` and pass `--ld-path=<path>`; clang 20 does not find it on PATH.
+- [ ] **Step 2: Compile the generated C.** Generate `min.c` and `sieve.c` with `build/goose -o`; compile both with `riscv32-esp-elf-gcc -march=rv32imc -mabi=ilp32 -ffreestanding -nostdlib -c`; record exact failures.
+- [ ] **Step 3: Compile the core subset.** Compile the five core sources (with `math/sqrt_soft.c`, not `math/core.c`) with the RV32 flags and libgs_c headers; list every error and every undefined symbol (`__adddf3`, `__mulsf3`, `__divdf3`, `__floatdidf`, `__truncdfsf2`, `__udivdi3`, etc.). Confirm `math/core.c` is excluded from the bare list.
+- [ ] **Step 4: Report.** Record 64-bit assumptions, helper symbols, the chosen sqrt bit algorithm, and whether the bare link is free of libgcc. No commit.
 
 ---
 
@@ -52,21 +52,23 @@
 
 **Files:**
 - Modify `src/targets.json` (add `riscv32-none`)
+- Modify `scripts/gen_targets.py` (`HOST_ARCH_PATTERNS["riscv32"]`)
 - Create `src/libgs_c/arch/riscv32/crt0.S`, `src/libgs_c/arch/riscv32/link.ld`
-- Modify `src/libgs_c/math/core.c` (RV32 software `sqrt`/`sqrtf`)
+- Create `src/libgs_c/math/sqrt_soft.c` (software `sqrt`/`sqrtf` only)
 - Modify `src/libgs_c/CMakeLists.txt` (`GS_RISCV32_CC`, dispatch)
 - Modify `cmake/libgs_c_cross.cmake` only if the generic compiler/link.ld copy needs a target-neutral fix
+- Modify `test/freestanding/targets_test.py` (four targets)
 - Generated: `src/targets.h`, `cmake/targets.cmake`, `test/freestanding/targets.py`
 
 **Interfaces:**
-- Consumes: `gs_build_libc_for_target`, `targets.libc_dir`, `math/core.c`.
-- Produces: `build/libgs_c/riscv32-none/{libgs_c.a,crt0.o,libgs_c.sym,link.ld}`; a target whose `crt0` is `-Wl,-T,link.ld`, `crt0_src` is `arch/riscv32/crt0.S`, `lib_sources` is the five core files, `qemu` is `qemu-system-riscv32`, `elf_machine` is `0xf3`.
+- Consumes: `gs_build_libc_for_target`, `targets.libc_dir`, `core/strings.c`, `core/builtins.c`, `core/qsort.c`, `math/sqrt_soft.c`, `core/errno_bare.c`.
+- Produces: `build/libgs_c/riscv32-none/{libgs_c.a,crt0.o,libgs_c.sym,link.ld}`; a target whose `crt0` is `-Wl,-T,link.ld`, `crt0_src` is `arch/riscv32/crt0.S`, `lib_sources` is the five core files with `math/sqrt_soft.c`, `qemu` is `qemu-system-riscv32`, `elf_machine` is `0xf3`.
 
 - [ ] **Step 1: Write the failing target check.** Extend `test/freestanding/targets_test.py` to require four targets and the RV32 flags/`elf_machine`/`qemu`/`crt0` values; run it and see it fail.
-- [ ] **Step 2: Add the JSON profile and regenerate.** `cflags` and `program_cflags` carry `-march=rv32imc -mabi=ilp32` plus the common freestanding flags; `default_cc` is `riscv32-esp-elf-gcc`; `pending_sources` is empty; `lib_sources` is the five core files. Run `python3 scripts/gen_targets.py --check` and `targets_test.py`.
+- [ ] **Step 2: Add the JSON profile and generator support.** `cflags` and `program_cflags` carry `-march=rv32imc -mabi=ilp32` plus the common freestanding flags; `default_cc` is `riscv32-esp-elf-gcc`; `pending_sources` is empty; `lib_sources` is the five core files with `math/sqrt_soft.c` and **without `math/core.c`**. Add `"riscv32": "^(riscv32|rv32)$"` to `HOST_ARCH_PATTERNS`; run `python3 scripts/gen_targets.py --check` and `targets_test.py`.
 - [ ] **Step 3: Add `crt0.S` and `link.ld`.** `_start` sets SP from `_stack_top` (16-byte aligned), copies `.data` LMA->VMA, zeroes `.bss`, calls `main`, then writes `0x5555` to `0x100000` (`sifive_test`) and loops in `wfi`; `link.ld` has `ENTRY(_start)`, RX/RW segments, no RWX, 64 KiB stack, and the qemu-virt map.
-- [ ] **Step 4: Implement RV32 math.** Add `#elif defined(__riscv) && __riscv_xlen == 32` to `sqrt`/`sqrtf` in `math/core.c`: integer bit-by-bit IEEE-754 square root over the mantissa, no floating-point operators and no libgcc soft-float helpers. Keep the x86/aarch64 branches unchanged.
-- [ ] **Step 5: Build the archive.** Add `GS_RISCV32_CC` and the `riscv32-none` branch to `src/libgs_c/CMakeLists.txt`; run `cmake --build build -j8` and verify the archive members, `crt0.o` `e_machine`, `link.ld`, and empty `nm -u` for the archive consumer.
+- [ ] **Step 4: Implement `math/sqrt_soft.c`.** Provide `double sqrt(double)` and `float sqrtf(float)` using only integer/bit operations over the IEEE-754 representation; no floating-point operators, no libm, no libgcc helpers. Add `_Static_assert`/bit tests in Task 3's fixture for exact bit patterns. Leave `math/core.c` untouched for x86/aarch64.
+- [ ] **Step 5: Build the archive and CMake dispatch.** Add `GS_RISCV32_CC` and a `riscv32-none` branch to `src/libgs_c/CMakeLists.txt` (the current `else()` is a `FATAL_ERROR`); run `cmake --build build -j8` and verify the archive members, `crt0.o` `e_machine`, `link.ld`, and empty `nm -u` for the archive consumer.
 - [ ] **Step 6: Commit.** `libc: add the riscv32 bare core` (subject <= 72, body <= 2 sentences).
 
 ---
@@ -84,8 +86,8 @@
 - Consumes: Task 2 artifacts; `run.py` `build()` bare path; `check.py` `bare_check`.
 - Produces: `t_bare32` static ELF32, `ok bare32` under qemu, `check.py --target riscv32-none` PASS.
 
-- [ ] **Step 1: Write the failing fixture.** `t_bare32.c` checks `memcpy`, `strlen`, `qsort`, a `.data` seed, `.bss` zero and `sqrt` bit patterns; on `GS_BARE_QEMU` it writes `ok bare32\n` to UART `0x10000000` and writes `0x5555` to `0x100000`; otherwise it drives GPIO2. Run `run.py --fixture t_bare32 --target riscv32-none --check-elf` and see the target/artifact failure.
-- [ ] **Step 2: Teach the harness.** `bare_tools` adds `qemu-system-riscv32` when the target's qemu is set; `bare_check` runs the qemu command with `-nographic`, captures stdout, and requires `ok bare32` and exit 0. The static checks still cover ELF32, Entry `_start`, `.data`/`.bss`, no RWX, empty `nm -u`, no libgcc helpers.
+- [ ] **Step 1: Write the failing fixture.** `t_bare32.c` checks `memcpy`, `strlen`, `qsort`, a `.data` seed, `.bss` zero and the exact bit patterns of `sqrt(4.0)`/`sqrtf(4.0f)` from `math/sqrt_soft.c` (plus a non-perfect-square with a fixed expected pattern); on `GS_BARE_QEMU` it writes `ok bare32\n` to UART `0x10000000` and writes `0x5555` to `0x100000`; otherwise it drives GPIO2. Run `run.py --fixture t_bare32 --target riscv32-none --check-elf` and see the target/artifact failure.
+- [ ] **Step 2: Teach the harness.** `bare_tools` adds `qemu-system-riscv32` when the target's qemu is set; `bare_check` runs the qemu command with `-nographic`, captures stdout, and requires `ok bare32` and exit 0. Extend the bare helper stop-list with the soft-float names (`__adddf3`, `__addsf3`, `__divdf3`, `__eqdf2`, `__extendsfdf2`, `__fixdfdi`, `__floatdidf`, `__gedf2`, `__gtdf2`, `__gtsf2`, `__ledf2`, `__ltdf2`, `__ltsf2`, `__muldf3`, `__mulsf3`, `__subdf3`, `__truncdfsf2`, `__divdi3`, `__moddi3`) so an FPU-less target cannot quietly link libgcc. The static checks still cover ELF32, Entry `_start`, `.data`/`.bss`, no RWX, empty `nm -u`.
 - [ ] **Step 3: Run the gate.** `python3 test/freestanding/check.py --target riscv32-none`; expected rc 0 and `PASS freestanding acceptance`.
 - [ ] **Step 4: Regression.** x86/aarch64/bare gates unchanged; `targets_test.py`, `libc_discover_test.py`, `harness_target_test.py`.
 - [ ] **Step 5: Commit.** `test: accept the riscv32 bare core under qemu`.
@@ -119,8 +121,8 @@
 - Consumes: Task 2 core, Task 3 fixture, Task 4 flash recipe.
 - Produces: `build/libgs_c/esp32c3-none/{libgs_c.a,crt0.o,libgs_c.sym,link.ld}`, a flashable blink image, `check.py --target esp32c3-none` static PASS.
 
-- [ ] **Step 1: Add the target.** `crt0_src: arch/esp32c3/crt0.S`, `crt0: -Wl,-T,link.ld`, `qemu: ""`, same five core sources and RV32 flags; regenerate.
-- [ ] **Step 2: Add the C3 map.** `link.ld` places code/data in C3 SRAM, stack 64 KiB, no RWX; `crt0.S` sets SP, copies `.data`, zeroes `.bss`, calls `main`, then `wfi`.
+- [ ] **Step 1: Add the target.** `crt0_src: arch/esp32c3/crt0.S`, `crt0: -Wl,-T,link.ld`, `qemu: ""`, same five core sources (`math/sqrt_soft.c`, no `math/core.c`) and RV32 flags; regenerate. Add `"riscv32"` to `HOST_ARCH_PATTERNS` if Task 2 did not (same requirement).
+- [ ] **Step 2: Add the C3 map.** Use the exact map from Task 4 (data SRAM base, GPIO base, flash offset); `link.ld` places code/data in C3 SRAM, stack 64 KiB, no RWX; `crt0.S` sets SP, copies `.data`, zeroes `.bss`, calls `main`, then `wfi`.
 - [ ] **Step 3: Blink.** `t_bare32.c` on `!GS_BARE_QEMU` writes GPIO2 enable/output registers and toggles with a busy-loop delay; `GS_LED_ACTIVE_LOW` defaults to active low.
 - [ ] **Step 4: Static gate.** `check.py --target esp32c3-none` verifies ELF32/RISC-V, Entry, sections, no RWX, empty `nm -u`, no libgcc helpers; no execution.
 - [ ] **Step 5: Hardware.** Build, convert/flash, reset; confirm the visible blink; record the command and pin.

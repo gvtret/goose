@@ -1,10 +1,13 @@
 # libgs_c S5: 32-битный freestanding на RISC-V32
 
 Дата: 2026-11-30.
-Статус: согласовано 2026-11-30. Первый рубеж - bare-core
-`riscv32-none` под qemu-system-riscv32 `virt`; ESP-IDF RISC-V toolchain и
-esptool разрешены; плата - ESP32-C3 DevKitV1, LED GPIO2; для RV32 без FPU
-выбран software `sqrt`/`sqrtf`. Код ещё не менялся.
+Статус: исправлено после ревью плана 2026-11-30. Первый рубеж -
+bare-core `riscv32-none` под qemu-system-riscv32 `virt`; ESP-IDF RISC-V
+toolchain (`riscv32-esp-elf-gcc`) и esptool разрешены; плата - ESP32-C3
+DevKitV1, LED GPIO2, active level уточняется. Для RV32 без FPU выбран
+отдельный `math/sqrt_soft.c` (только `sqrt`/`sqrtf` на битовой
+арифметике); `math/core.c` в bare-набор RV32 не входит. Код ещё не
+менялся.
 Связанные документы: `docs/design/freestanding_libgs_c.md`,
 `docs/design/freestanding_libgs_c_s4_aarch64.md`,
 `docs/superpowers/plans/2026-11-28-libgs_c-s4-aarch64.md`.
@@ -32,11 +35,11 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
 ## 2. Цели
 
 - Добавить цель `riscv32-none`: bare-подмножество libgs_c (core/strings,
-  core/builtins, core/qsort, math/core, core/errno_bare), `crt0.S`,
-  `link.ld`, `libgs_c.a`, `crt0.o`, `libgs_c.sym`, `link.ld`.
-- Собрать `t_bare32.c` (memcpy/strlen/целочисленная математика/запись в
-  память) и прогнать под `qemu-system-riscv32 -machine virt` с выходом
-  через `sifive_test`; запуск не требует платы.
+  core/builtins, core/qsort, **math/sqrt_soft.c**, core/errno_bare),
+  `crt0.S`, `link.ld`, `libgs_c.a`, `crt0.o`, `libgs_c.sym`, `link.ld`.
+- Собрать `t_bare32.c` (memcpy/strlen/qsort/биты sqrt/запись в память)
+  и прогнать под `qemu-system-riscv32 -machine virt` с выходом через
+  `sifive_test`; запуск не требует платы.
 - Добавить цель `esp32c3-none`: тот же core-набор, `crt0.S`/`link.ld`
   под SRAM ESP32-C3, GPIO MMIO и задержку; прошить и получить видимый
   blink на ESP32-C3.
@@ -60,12 +63,16 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
   `size_t`/указатели - главный риск, а не плата. Spike обязан измерить,
   какие 64-битные допущения реально ломаются в core-наборе.
 - `math/core.c` сейчас имеет ветки `__aarch64__` (fsqrt) и `__x86_64__`
-  (sqrtsd/sqrtss) с `#error` для остальных; для RV32 нужен третий путь:
-  software `sqrt`/`sqrtf` без libm/libgcc или исключение math из
-  bare-набора с явной фиксацией.
+  (sqrtsd/sqrtss) с `#error` для остальных. Для RV32 он **не входит** в
+  bare-набор: его `floor`/`ceil`/`fmod`/`fma` и т.п. на RV32IMC без FPU
+  тянут soft-float libgcc-хелперы. Вместо него добавляется
+  `math/sqrt_soft.c` только с `sqrt`/`sqrtf` на битовой арифметике;
+  остальная математика в S5 не нужна.
 - RV32IMC имеет 32-битные `mul`/`div`; 64-битные деления могут потянуть
   `__udivdi3`/`__umodti3` из libgcc. Приёмка должна проверять `nm -u`
-  бинаря и отсутствие libgcc-хелперов; core-набор не должен их требовать.
+  бинаря и отсутствие libgcc-хелперов, включая soft-float
+  (`__adddf3`, `__mulsf3`, `__divdf3`, `__floatdidf`, `__truncdfsf2` и
+  т.п.); core-набор не должен их требовать.
 - `qemu-system-riscv32` не эмулирует ESP32-C3; для платы нужен
   ESP-IDF RISC-V toolchain (`riscv32-esp-elf-gcc`) и `esptool`.
 - ESP32-C3: RV32IMC, 160 MHz, 400 KB SRAM, 384 KB ROM, GPIO matrix.
@@ -83,9 +90,11 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
 Добавить в `src/targets.json`:
 
 - `riscv32-none`: `arch: riscv32`, `os: none`, `default_cc:
-  clang`, `cflags/program_cflags: -march=rv32imac -mabi=ilp32
-  -ffreestanding ...`, `crt0: -Wl,-T,link.ld`, `lib_sources` - core-набор,
-  `qemu: qemu-system-riscv32`, `elf_machine: 0xf3` (EM_RISCV);
+  riscv32-esp-elf-gcc`, `cflags/program_cflags: -march=rv32imc
+  -mabi=ilp32 -ffreestanding ...`, `crt0: -Wl,-T,link.ld`, `lib_sources` -
+  core-набор с `math/sqrt_soft.c` (без `math/core.c`),
+  `qemu: qemu-system-riscv32`, `elf_machine: 0xf3` (EM_RISCV по ELF
+  RISC-V Supplement, 243);
 - `esp32c3-none`: тот же core-набор и `elf_machine`, но свой
   `crt0_src`/`link.ld` и `qemu` пустой (запуск только на железе).
 
@@ -99,25 +108,29 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
   `0x100000` для выхода, UART `0x10000000` только для отладочной
   печати. Без RWX, `Entry == _start`.
 - `esp32c3-none`: `arch/esp32c3/crt0.S`, `arch/esp32c3/link.ld`;
-  SRAM ESP32-C3 (адреса уточняются по TRM), стек 64 KiB, GPIO MMIO
-  (`GPIO_OUT_W1TS/W1TC`, `GPIO_ENABLE`), простой busy-loop delay.
-  `crt0` копирует `.data`, обнуляет `.bss`, ставит стек, зовёт `main`.
-- `t_bare32.c`: проверяет `memcpy`, `strlen`, `qsort`, целочисленную
-  арифметику и запись в `.data`/`.bss`; для qemu завершает через
-  `sifive_test`; для C3 - blink-цикл.
+  точные адреса SRAM/GPIO и формат загрузки **фиксирует Task 4 spike до
+  Task 5**; известные базы - data SRAM `0x3FC80000`, GPIO
+  `0x60004000`; стек 64 KiB, GPIO MMIO (`GPIO_OUT_W1TS/W1TC`,
+  `GPIO_ENABLE`), простой busy-loop delay. `crt0` копирует `.data`,
+  обнуляет `.bss`, ставит стек, зовёт `main`.
+- `t_bare32.c`: проверяет `memcpy`, `strlen`, `qsort`, битовые паттерны
+  `sqrt`/`sqrtf` от `math/sqrt_soft.c` и запись в `.data`/`.bss`; для
+  qemu завершает через `sifive_test`; для C3 - blink-цикл.
 
 ### 5.3 Сборка и инструменты
 
-- `riscv32-none`: `clang --target=riscv32-unknown-elf -march=rv32imac
-  -mabi=ilp32`, `ld.lld`, `-nostdlib`; для приёмки - `qemu-system-riscv32`.
-- `esp32c3-none`: ESP-IDF `riscv32-esp-elf-gcc` + `esptool`; либо
-  clang + `esptool`, если image header собирается отдельно. Установка
-  ESP-IDF - отдельное согласование (объём, сеть).
-- `scripts/gen_targets.py` порождает три представления; ручных правок
-  нет. `check.py` получает `--target riscv32-none` с bare-секцией,
-  аналогичной `aarch64-none`, но с qemu-запуском/статическими
-  проверками; `esp32c3-none` - только статические проверки и отдельный
-  hardware-шаг.
+- `riscv32-none`: ESP-IDF `riscv32-esp-elf-gcc` с
+  `-march=rv32imc -mabi=ilp32`, `-nostdlib`; для приёмки -
+  `qemu-system-riscv32 10.1`. Если используется clang, линкер задаётся
+  явно (`--ld-path=<...>/ld.lld`), иначе clang 20 не находит `ld.lld`.
+- `esp32c3-none`: тот же ESP-IDF toolchain + `esptool`; установка
+  разрешена 2026-11-30.
+- `scripts/gen_targets.py` порождает три представления; в
+  `HOST_ARCH_PATTERNS` добавляется `riscv32` (иначе генератор отвергает
+  цель), в `src/libgs_c/CMakeLists.txt` - ветка `GS_RISCV32_CC` и
+  dispatch для обеих RV32-целей. `check.py` получает
+  `--target riscv32-none` с bare-секцией и qemu-запуском;
+  `esp32c3-none` - статические проверки и hardware-шаг.
 
 ## 6. План задач (черновик)
 
@@ -126,14 +139,16 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
    размеры `size_t`/указателей/`long`, 64-битные деления и helper-
    символы. Выход: отчёт, без коммита.
 2. **`riscv32-none` target + core libc.** Добавить профиль, arch/crt0/
-   link.ld, `math`-путь или исключение math, `t_bare32`; собрать
-   `build/libgs_c/riscv32-none/`.
+   link.ld, `math/sqrt_soft.c` (без `math/core.c`), `t_bare32`; собрать
+   `build/libgs_c/riscv32-none/`; расширить `HOST_ARCH_PATTERNS` и
+   CMake dispatch.
 3. **qemu-приёмка.** `t_bare32` под `qemu-system-riscv32 -machine virt`,
    `sifive_test` exit; статические проверки ELF32/entry/no-RWX/
    no-libgcc; `check.py --target riscv32-none`.
 4. **ESP32-C3 toolchain и image spike.** Поставить ESP-IDF RISC-V
    toolchain и esptool; собрать минимальный образ, прошить, увидеть
-   UART/GPIO-сигнал; зафиксировать адреса/формат.
+   UART/GPIO-сигнал; зафиксировать адреса SRAM/GPIO, image header и
+   offset. Task 5 не начинается, пока этот отчёт не закрыт.
 5. **`esp32c3-none` blink.** GPIO MMIO, delay, LED-пин, `t_bare32`
    blink-режим; прошить, проверить визуально/логическим анализатором.
 6. **Регрессия и документы.** x86/aarch64/bare гейты; `gen_targets.py
@@ -172,7 +187,10 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
 3. Плата - ESP32-C3 DevKitV1; LED на GPIO2. Active level уточняется на
    железе и задаётся макросом `GS_LED_ACTIVE_LOW` (по умолчанию active
    low).
-4. `math/core.c` остаётся в bare-наборе; `sqrt`/`sqrtf` реализуются
-   software-путём для RV32IMC без FPU, без libgcc soft-float helpers.
+4. `math/core.c` в RV32 bare-набор **не входит** (он тянет soft-float
+   helpers); вместо него `math/sqrt_soft.c` с битовыми `sqrt`/`sqrtf`.
 5. `riscv32-linux` (полный POSIX) в S5 не входит; отдельная волна после
    bare-core.
+6. Toolchain - `riscv32-esp-elf-gcc` из ESP-IDF; `ld.lld` требуется только
+   при сборке через clang и задаётся явным `--ld-path`.
+7. ESP32-C3 memory map и image header фиксируются Task 4 до Task 5.
