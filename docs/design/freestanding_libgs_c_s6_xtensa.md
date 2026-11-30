@@ -1,7 +1,9 @@
 # libgs_c S6: 32-bit freestanding на ESP32 (Xtensa LX6)
 
 Дата: 2026-11-30.
-Статус: согласовано 2026-11-30; план S6 исправлен после ревью.
+Статус: выполнено 2026-11-30. Плата ESP32-D0WD-V3, IDF 6.3
+bootloader + esptool; UART `ok bare32`, LED GPIO2 мигает. Отчёты Task 1-4 -
+в `.superpowers/sdd/2026-11-30-libgs_c-s6-xtensa/`.
 Связанные документы: `docs/design/freestanding_libgs_c_s5_riscv32.md`,
 `docs/design/freestanding_libgs_c.md`.
 
@@ -112,9 +114,16 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 - `xtensa-esp-elf-nm` (алиас `xtensa-esp32-elf-nm`) `-u` of the final image empty; no `__udivdi3`,
   `__umoddi3`, `__multi3`, soft-float helpers.
 - `esptool` image header/offset documented; flash reproducible.
-- GPIO2 blinks at a fixed period; active level documented.
+  Измерено: IROM `0x400D0020` (RX), DROM `0x3F400020` (R, первые 256
+  байт - `esp_app_desc_t` с magic `0xABCD5432`), DRAM `0x3FFB0000` (RW);
+  IDF bootloader `0x1000`, partition table `0x8000`, app `0x10000`.
+- GPIO2 blinks at a fixed period; active level documented: DOIT DevKit V1
+  `GPIO2 -> 1k -> LED -> GND`, active high (`GS_LED_ACTIVE_LOW 0`).
+- Сборка: `xtensa-esp32-elf-gcc` 16.2.0, `esptool` 5.7.0; образ
+  принимается bootloader'ом, UART `ok bare32` после всех контрактов
+  фикстуры, без перезагрузок.
 - x86 134 PASS, aarch64-linux 134 PASS, aarch64-none 6 PASS,
-  riscv32-none 7 PASS unchanged.
+  riscv32-none 7 PASS, `esp32-none` 6 PASS.
 
 ## 8. Решения 2026-11-30
 
@@ -126,3 +135,7 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
    active high (DOIT DevKit V1, GPIO2 -> 1k -> LED -> GND).
 4. План S6 отдельный, core/sqrt переиспользуется.
 5. `riscv32-none 7 PASS` - только при явной сборке, не в дефолтном CI.
+6. IDF 6.3 bootloader требует `esp_app_desc_t` в первых байтах DROM:
+   `crt0.S` эмитит дескриптор в `.app_desc`, `link.ld` ставит его первым
+   в `.rodata`; без него bootloader отвечает "too short for app
+   description" и образ не загружается.

@@ -7883,7 +7883,9 @@ program with `libgs_c`. The layout under `src/libgs_c` separates a core
 layer (syscalls, files, directories, time, signals, pthread); `arch/x86_64`
 holds `crt0.S`, `setjmp.S`, `sigreturn.S`, `syscall.S` and
 `thread_start.S`, `arch/aarch64` the same set less the restorer trampoline,
-and `arch/aarch64-none` a `crt0.S` and a `link.ld` for the bare skeleton.
+`arch/aarch64-none` a `crt0.S` and a `link.ld` for the bare skeleton,
+and `arch/xtensa` a call0 `crt0.S` for the ESP32 (literal pool,
+`esp_app_desc_t`, CPENABLE) with a three-window `link.ld`.
 `crt0.S` is the only object outside the archive: it reads the initial
 stack, passes `stack_top` and the auxiliary vector to `__gs_start_c`, and
 calls the generated `main`. The artifacts go to `build/libgs_c/<target>/`,
@@ -7928,6 +7930,23 @@ links `test/freestanding/t_bare.c` against `arch/aarch64-none/link.ld` and
 inspects the static ELF - entry `_start`, an RX and an RW segment and no
 RWX, `.data`/`.bss` present, `bl main`, no `svc`, no libgcc helper and an
 empty `nm -u` - and runs nothing, there being no machine for it.
+
+`esp32-none` is the same kind of bare core for the ESP32-D0WD-V3
+(Xtensa LX6), built with `xtensa-esp32-elf-gcc` and the call0 ABI
+(`-mabi=call0 -mlongcalls -mtext-section-literals`). Its `link.ld`
+places `.literal` and `.text` in IROM at `0x400D0020`, `.rodata` in DROM
+at `0x3F400020` (the instruction window cannot be read byte-wise) and
+`.data`/`.bss`/the 64 KiB stack in DRAM at `0x3FFB0000`; `crt0.S` masks
+interrupts, copies `.data`, zeroes `.bss` and enables the LX6 FPU before
+`main`, because `math/sqrt_soft.c` uses `rfr`. The first 256 bytes of
+DROM are an `esp_app_desc_t` (`magic 0xABCD5432`), which the ESP-IDF
+second-stage bootloader requires before it will start the app; the image
+is flashed by hand with `esptool` (bootloader `0x1000`, partition table
+`0x8000`, app `0x10000`) and reports on UART0. There is no emulator:
+`check.py --target esp32-none` inspects the prebuilt archive and the
+static Xtensa ELF with `xtensa-esp32-elf-objdump` (6 PASS), and the
+board run is manual. TLS is not supported: `.tdata`/`.tbss` fail the
+link instead of orphaning into IROM.
 
 The transcendental math is a vendored subset of musl 1.2.5:
 `src/libgs_c/math/musl` holds 71 musl `.c` files and 8 data headers

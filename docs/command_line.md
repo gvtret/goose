@@ -218,7 +218,13 @@ there fails the gate rather than skipping it. `check.py --target
 aarch64-none` runs nothing and needs no emulator: it checks the prebuilt
 bare archive (the cross compiler and `llvm-objdump` are still required),
 links `test/freestanding/t_bare.c` against `link.ld` and checks the
-static ELF.
+static ELF. `check.py --target esp32-none` does the same for the Xtensa core:
+the archive and the static ELF are read with
+`xtensa-esp32-elf-objdump` (llvm-objdump aborts on Xtensa), the fixture
+must carry three LOAD windows - IROM `0x400D0020` RX, DROM
+`0x3F400020` R starting with the `esp_app_desc_t` magic, DRAM
+`0x3FFB0000` RW - the call0 entry must mask interrupts and enable CP0,
+and `nm -u` must be empty; nothing is executed.
 
 The profile's limits are deliberate:
 
@@ -265,7 +271,9 @@ The profile's limits are deliberate:
   `x86_64-linux` is the default; `aarch64-linux` is built by this tree
   and accepted under `qemu-aarch64`; `aarch64-none` is the bare skeleton
   of the library, built and inspected as a static ELF but not run, and
-  `goose build --freestanding` refuses it.
+  `goose build --freestanding` refuses it; `esp32-none` is the ESP32
+  Xtensa LX6 bare core, built and inspected statically, flashed by hand
+  (no emulator), and refused by `goose build --freestanding` as well.
 
 ## 4. Checking a program
 

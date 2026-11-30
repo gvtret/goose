@@ -460,6 +460,8 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 | S2 | Сигналы, mmap/guard, pthread и TLS worker-потоков, синхронизация, `clock_gettime`, `sysconf`, каталоги, qsort, dl-заглушки; runtime собирается и линкуется | `app.goose` с памятью, вводом-выводом и потоками в chroot | выполнено |
 | S3 | `nanosleep/time`, `getpid/getppid`, `getenv`, `getentropy`, `getrlimit`, `rand/srand`, `sched_yield`, ядро математики, фикстуры по секциям раздела 6, сводный `posix_selftest`, CI-job, документация; transcendental-математика - отдельным планом остатка S3 | три goose-приложения, `posix_selftest` и все `t_*` проходят 7.2/7.3 в CI (`freestanding` job) | выполнено |
 | S4 | ARM/aarch64: цель как данные в профиле, `--target`, aarch64-linux с полной приёмкой под qemu, per-target baseline; bare-скелет `aarch64-none` | `check.py --target aarch64-linux` - 134 PASS, `check.py --target aarch64-none` - 6 PASS, CI-job `freestanding-aarch64` | aarch64-linux и bare-скелет выполнены (2026-11-29); macOS/Windows-слои не начаты, отдельные планы |
+| S5 | 32-битный RISC-V: цель `riscv32-none`, `math/sqrt_soft.c`, фикстура `t_bare32` под `qemu-system-riscv32` | `check.py --target riscv32-none` - 7 PASS | выполнен и заморожен (2026-11-30): цель остаётся в таблице, по умолчанию не собирается, явная сборка работает |
+| S6 | ESP32 Xtensa LX6: цель `esp32-none`, call0, карта IROM/DROM/DRAM, `esp_app_desc_t`, GPIO2 blink, IDF bootloader + esptool | статический гейт `esp32-none` - 6 PASS; на плате: bootloader грузит образ, UART `ok bare32`, LED мигает | выполнен (2026-11-30); CI без Xtensa toolchain, аппаратная проверка ручная |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка
