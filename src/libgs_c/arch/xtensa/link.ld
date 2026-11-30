@@ -6,13 +6,14 @@
  *   DROM  0x3F400020  flash-mapped .rodata, read only
  *   DRAM  0x3FFB0000  .data, .bss and the stack, read + write
  *
- * .rodata must live in DROM, not IROM: on the ESP32 the instruction bus
- * window accepts only aligned 32-bit accesses (XCHAL_HAVE_IMEM_LOADSTORE
- * is 1, so there is no byte access to instruction memory), while string
- * literals and byte tables are read with l8ui/l32i over the data bus.
- * ESP-IDF therefore aliases its default rodata segment to drom0_0_seg at
- * 0x3F400020. The literal pool is different: l32r fetches it through the
- * instruction path, so it stays in IROM next to the code.
+ * .rodata must live in DROM, not IROM: the ESP32 instruction window
+ * supports data accesses only as aligned 32-bit words
+ * (XCHAL_HAVE_IMEM_LOADSTORE is 1, so l32r and l32i work), while byte
+ * and halfword accesses are not possible there. String literals and
+ * byte tables are read with l8ui through the data bus, so they belong
+ * in DROM. ESP-IDF therefore aliases its default rodata segment to
+ * drom0_0_seg at 0x3F400020. The literal pool is different: l32r fetches
+ * it through the instruction path, so it stays in IROM next to the code.
  *
  * .literal comes first in IROM: l32r only reaches backwards (256 KiB),
  * and a literal that lands after its use fails the link with "l32r:
@@ -66,10 +67,12 @@ SECTIONS
         __data_start = .;
         *(.data .data.*)
         /* Small data lands here too, so it is not orphaned into the RX
-         * segment. There is no TLS runtime on this target and no thread
-         * that could own a TLS block, so .tdata/.tbss are not collected:
-         * a dependency on them must fail the link, not silently produce
-         * an unreachable block. */
+         * segment. TLS is not supported: there is no runtime that sets
+         * a thread pointer or allocates a TLS block, so .tdata/.tbss are
+         * collected into their own empty output sections below and the
+         * ASSERT there fails the link when an object brings TLS. Leaving
+         * them uncollected would let the linker orphan a writable block
+         * into IROM, where it cannot be written at run time. */
         *(.sdata .sdata.* .gnu.linkonce.s.*)
         . = ALIGN(8);
         __data_end = .;
@@ -84,6 +87,19 @@ SECTIONS
         . = ALIGN(8);
         _end = .;
     } :data
+
+    /* TLS has no runtime on this target. The two output sections exist
+     * only to give the linker a defined place for TLS input, so the
+     * ASSERT below can turn a TLS-using object into a link error instead
+     * of a silent orphan in IROM. */
+    .tdata : {
+        *(.tdata .tdata.*)
+    } :data
+    .tbss (NOLOAD) : {
+        *(.tbss .tbss.*)
+    } :data
+    ASSERT(SIZEOF(.tdata) == 0 && SIZEOF(.tbss) == 0,
+        "esp32-none has no TLS runtime: .tdata/.tbss must stay empty")
 
     /* 64 KiB of stack, NOLOAD: address space and memory size only, never
      * file bytes. It grows down from _stack_top, which crt0 loads. */
