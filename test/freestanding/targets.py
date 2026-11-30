@@ -411,6 +411,80 @@ TARGETS = {
     "machine": "AArch64",
     "elf_machine": "0xb7",
     "pending_sources": []
+  },
+  "riscv32-none": {
+    "name": "riscv32-none",
+    "arch": "riscv32",
+    "os": "none",
+    "default_cc": "riscv32-esp-elf-gcc",
+    "cflags": [
+      "-std=c11",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-fno-ident",
+      "-march=rv32imc",
+      "-mabi=ilp32",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off",
+      "-Wall",
+      "-Wextra"
+    ],
+    "link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-march=rv32imc",
+      "-mabi=ilp32",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off"
+    ],
+    "program_link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "crt0": "-Wl,-T,link.ld",
+    "crt0_src": "arch/riscv32/crt0.S",
+    "lib_sources": [
+      "core/strings.c",
+      "core/builtins.c",
+      "core/qsort.c",
+      "math/sqrt_soft.c",
+      "core/errno_bare.c"
+    ],
+    "qemu": "qemu-system-riscv32",
+    "machine": "RISC-V",
+    "elf_machine": "0xf3",
+    "pending_sources": []
   }
 }
 

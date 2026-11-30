@@ -243,6 +243,73 @@ static const char* const gs_aarch64_none_pending_sources[] = {
     NULL,
 };
 
+static const char* const gs_riscv32_none_cflags[] = {
+    "-std=c11",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-fno-ident",
+    "-march=rv32imc",
+    "-mabi=ilp32",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    "-Wall",
+    "-Wextra",
+    NULL,
+};
+
+static const char* const gs_riscv32_none_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_riscv32_none_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-march=rv32imc",
+    "-mabi=ilp32",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    NULL,
+};
+
+static const char* const gs_riscv32_none_program_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_riscv32_none_pending_sources[] = {
+    NULL,
+};
+
 const TargetSpec kTargets[] = {
     {
         "x86_64-linux", "x86_64", "linux", "cc",
@@ -270,6 +337,15 @@ const TargetSpec kTargets[] = {
         "core/strings.c;core/builtins.c;core/qsort.c;math/core.c;core/errno_bare.c",
         "", "AArch64", 0xb7,
         gs_aarch64_none_pending_sources,
+    },
+    {
+        "riscv32-none", "riscv32", "none", "riscv32-esp-elf-gcc",
+        gs_riscv32_none_cflags, gs_riscv32_none_link_flags,
+        gs_riscv32_none_program_cflags, gs_riscv32_none_program_link_flags,
+        "-Wl,-T,link.ld", "arch/riscv32/crt0.S",
+        "core/strings.c;core/builtins.c;core/qsort.c;math/sqrt_soft.c;core/errno_bare.c",
+        "qemu-system-riscv32", "RISC-V", 0xf3,
+        gs_riscv32_none_pending_sources,
     },
 };
 

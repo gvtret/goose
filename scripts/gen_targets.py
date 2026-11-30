@@ -57,8 +57,8 @@ FLAT_FALLBACK_TARGET = "x86_64-linux"
 # program_cflags/program_link_flags are what the driver compiles and
 # links a goose program with: the shared freestanding set plus the
 # target's own additions (-fcf-protection=none on x86-64,
-# -mno-outline-atomics on aarch64), while cflags/link_flags are the
-# library's own build flags.
+# -mno-outline-atomics on aarch64, -march=rv32imc -mabi=ilp32 on
+# riscv32), while cflags/link_flags are the library's own build flags.
 FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
           "program_cflags", "program_link_flags",
           "crt0", "crt0_src", "lib_sources", "qemu", "machine",
@@ -69,6 +69,7 @@ FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
 HOST_ARCH_PATTERNS = {
     "x86_64": "^(x86_64|AMD64|amd64)$",
     "aarch64": "^(aarch64|arm64)$",
+    "riscv32": "^(riscv32|rv32)$",
 }
 
 

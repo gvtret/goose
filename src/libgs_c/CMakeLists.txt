@@ -137,19 +137,30 @@ add_dependencies(libgs_c-sym-check libgs_c)
 # a stage list that left the target's profile.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
 
-set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none" CACHE STRING
+set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none;riscv32-none" CACHE STRING
     "Non-host targets whose libgs_c artifacts this build assembles")
 # A build tree configured before the bare target existed keeps its old
 # cache value even though the default above now names it. The bare
 # acceptance is a mandatory CI gate, so make the target unconditional
-# instead of letting a stale cache silently drop it.
+# instead of letting a stale cache silently drop it. The same applies to
+# riscv32-none, added with the S5 target.
 list(FIND GS_EXTRA_TARGETS "aarch64-none" gs_bare_target_index)
 if(gs_bare_target_index EQUAL -1)
     list(APPEND GS_EXTRA_TARGETS "aarch64-none")
 endif()
+list(FIND GS_EXTRA_TARGETS "riscv32-none" gs_riscv32_target_index)
+if(gs_riscv32_target_index EQUAL -1)
+    list(APPEND GS_EXTRA_TARGETS "riscv32-none")
+endif()
 set(GS_AARCH64_CC "aarch64-linux-gnu-gcc" CACHE STRING
     "The compiler program for the aarch64 targets")
 find_program(GS_AARCH64_CC_PROGRAM "${GS_AARCH64_CC}")
+# riscv32-none builds with the ESP-IDF RISC-V gcc
+# (riscv32-esp-elf-gcc), whose -dumpmachine is riscv32-esp-elf; the
+# cross rule checks the arch prefix only for os "none".
+set(GS_RISCV32_CC "riscv32-esp-elf-gcc" CACHE STRING
+    "The compiler program for the riscv32-none target")
+find_program(GS_RISCV32_CC_PROGRAM "${GS_RISCV32_CC}")
 
 foreach(gs_extra ${GS_EXTRA_TARGETS})
     if(gs_extra STREQUAL GS_HOST_TARGET)
@@ -178,6 +189,20 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         endif()
         gs_build_libc_for_target("${gs_extra}" "${GS_AARCH64_CC_PROGRAM}"
             "${GS_TARGET_AARCH64_NONE_LIB_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+    elseif(gs_extra STREQUAL "riscv32-none")
+        # RV32IMC bare core: the same five-source subset with
+        # math/sqrt_soft.c instead of math/core.c, which pulls soft-float
+        # libgcc helpers on a machine without an FPU. The link.ld beside
+        # crt0.S is the qemu-virt map (arch/riscv32).
+        gs_check_target_sources("${gs_extra}"
+            "${GS_TARGET_RISCV32_NONE_LIB_SOURCES}")
+        if(NOT GS_RISCV32_CC_PROGRAM)
+            message(STATUS "riscv32-none skipped: no ${GS_RISCV32_CC}")
+            continue()
+        endif()
+        gs_build_libc_for_target("${gs_extra}" "${GS_RISCV32_CC_PROGRAM}"
+            "${GS_TARGET_RISCV32_NONE_LIB_SOURCES}"
             "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
     else()
         message(FATAL_ERROR

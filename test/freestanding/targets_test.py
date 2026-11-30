@@ -2,11 +2,12 @@
 """Check the single source of the build targets and its three views.
 
 Reads src/targets.json and verifies it against the plan's Global
-Constraints: schema 1, exactly the three targets x86_64-linux,
-aarch64-linux and aarch64-none, -fcf-protection=none only on x86 and
--mno-outline-atomics only on aarch64, qemu empty on x86 and
+Constraints: schema 1, exactly the four targets x86_64-linux,
+aarch64-linux, aarch64-none and riscv32-none, -fcf-protection=none only
+on x86, -mno-outline-atomics only on aarch64, the RV32 flags on both
+bare targets, qemu empty on x86 and the bare targets and
 qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
-lists (the bare target's core subset) and the default target. It
+lists (the bare targets' core subsets) and the default target. It
 checks pending_sources against the tree in both directions (a pending
 path must be missing, a lib_sources path must be present or pending),
 compiles the generated src/targets.h at -std=c++20 -Wall -Wextra -Werror
@@ -43,16 +44,25 @@ GENERATED = [
 ]
 
 SCHEMA = "1"
-NAMES = ["x86_64-linux", "aarch64-linux", "aarch64-none"]
+NAMES = ["x86_64-linux", "aarch64-linux", "aarch64-none",
+         "riscv32-none"]
 QEMU = {"x86_64-linux": "", "aarch64-linux": "qemu-aarch64",
-        "aarch64-none": ""}
+        "aarch64-none": "", "riscv32-none": "qemu-system-riscv32"}
 ELF_MACHINE = {"x86_64-linux": "0x3e", "aarch64-linux": "0xb7",
-               "aarch64-none": "0xb7"}
+               "aarch64-none": "0xb7", "riscv32-none": "0xf3"}
 X86_ONLY = "-fcf-protection=none"
 AARCH64_ONLY = "-mno-outline-atomics"
-# The bare target's core subset, as the plan fixes it.
+# The RV32 ISA/ABI pair both bare targets compile with; the ESP-IDF
+# compiler rejects -mno-outline-atomics, which stays aarch64-only.
+RV32_ONLY = ("-march=rv32imc", "-mabi=ilp32")
+# The bare targets' core subsets, as the plan fixes them. The aarch64
+# one takes math/core.c (fsqrt); the RV32IMC one takes math/sqrt_soft.c
+# instead, because math/core.c's float functions pull libgcc soft-float
+# helpers on a machine without an FPU.
 BARE_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
                 "math/core.c", "core/errno_bare.c"]
+RV32_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
+                "math/sqrt_soft.c", "core/errno_bare.c"]
 # The library's literal source block, while src/libgs_c/CMakeLists.txt
 # still lists it; the task 4 rewrite moved the block to the generated
 # variable, and the check then turns to that variable's use.
@@ -112,6 +122,37 @@ def check_json(spec):
         require(AARCH64_ONLY in by_name[name]["cflags"]
                 and X86_ONLY not in by_name[name]["cflags"],
                 "%s cflags %r" % (name, by_name[name]["cflags"]))
+    # riscv32-none: the RV32 ISA and ABI in both flag sets, and neither
+    # of the other architectures' private flags - the ESP-IDF compiler
+    # rejects -mno-outline-atomics outright and -fcf-protection is x86's.
+    rv32 = by_name["riscv32-none"]
+    for field in ("cflags", "program_cflags"):
+        for flag in RV32_ONLY:
+            require(flag in rv32[field],
+                    "riscv32-none %s lacks %s: %r"
+                    % (field, flag, rv32[field]))
+        for flag in (AARCH64_ONLY, X86_ONLY):
+            require(flag not in rv32[field],
+                    "riscv32-none %s carries %s: %r"
+                    % (field, flag, rv32[field]))
+    require(rv32["arch"] == "riscv32" and rv32["os"] == "none",
+            "riscv32-none arch/os %r/%r, expected riscv32/none"
+            % (rv32["arch"], rv32["os"]))
+    require(rv32["default_cc"] == "riscv32-esp-elf-gcc",
+            "riscv32-none default_cc %r, expected 'riscv32-esp-elf-gcc'"
+            % (rv32["default_cc"],))
+    require(rv32["machine"] == "RISC-V",
+            "riscv32-none machine %r, expected 'RISC-V'" % (rv32["machine"],))
+    # The bare link names the script beside crt0.o, and the entry source
+    # is the riscv32 one: a copy-pasted aarch64 path would break Task 3.
+    require(rv32["crt0"] == "-Wl,-T,link.ld",
+            "riscv32-none crt0 %r, expected '-Wl,-T,link.ld'" % (rv32["crt0"],))
+    require(rv32["crt0_src"] == "arch/riscv32/crt0.S",
+            "riscv32-none crt0_src %r, expected 'arch/riscv32/crt0.S'"
+            % (rv32["crt0_src"],))
+    require(not rv32["pending_sources"],
+            "riscv32-none pending_sources %r, expected empty"
+            % (rv32["pending_sources"],))
     for name, want in QEMU.items():
         require(by_name[name]["qemu"] == want,
                 "%s qemu %r, expected %r" % (name, by_name[name]["qemu"], want))
@@ -128,14 +169,21 @@ def check_json(spec):
     require(by_name["aarch64-none"]["lib_sources"] == BARE_SOURCES,
             "aarch64-none lib_sources %r, expected %r"
             % (by_name["aarch64-none"]["lib_sources"], BARE_SOURCES))
-    for name in ("aarch64-linux", "aarch64-none"):
+    require(by_name["riscv32-none"]["lib_sources"] == RV32_SOURCES,
+            "riscv32-none lib_sources %r, expected %r"
+            % (by_name["riscv32-none"]["lib_sources"], RV32_SOURCES))
+    # The software sqrt stands in for math/core.c on RV32: the hardware
+    # instruction module must stay out, or the archive needs an FPU.
+    require("math/core.c" not in by_name["riscv32-none"]["lib_sources"],
+            "riscv32-none lib_sources carries math/core.c")
+    for name in ("aarch64-linux", "aarch64-none", "riscv32-none"):
         require(not any(s.startswith("arch/x86_64/")
                         for s in by_name[name]["lib_sources"]),
                 "%s lib_sources carries an x86_64 arch file" % (name,))
     require(by_name["aarch64-none"]["crt0"] == "-Wl,-T,link.ld",
             "aarch64-none crt0 %r, expected '-Wl,-T,link.ld'"
             % (by_name["aarch64-none"]["crt0"],))
-    print("PASS targets.json: schema 1, three targets, per-target flags, "
+    print("PASS targets.json: schema 1, four targets, per-target flags, "
           "qemu, elf_machine, lib_sources, default")
     return by_name
 
