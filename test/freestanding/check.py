@@ -43,12 +43,13 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build")
 RUN = os.path.join(HERE, "run.py")
 
-# The bare fixture per architecture: each carries its own output path
-# (AArch64 parks in the ELF's static checks, RISC-V writes to the 16550
-# UART and exits through sifive_test under qemu-system).
+# The bare fixture per target name, not per arch: aarch64-none and
+# riscv32-none write different outputs, and a future esp32c3-none will
+# have its own GPIO path. A missing key is a hard failure, not a fallback
+# to another target's fixture.
 BARE_FIXTURES = {
-    "aarch64": "t_bare",
-    "riscv32": "t_bare32",
+    "aarch64-none": "t_bare",
+    "riscv32-none": "t_bare32",
 }
 
 FIXTURES = [
@@ -560,9 +561,9 @@ def bare_check(spec):
         linker_script = stream.read()
     require(re.search(r"ENTRY\s*\(\s*_start\s*\)", linker_script) is not None,
             "link.ld has no ENTRY(_start)")
-    fixture = BARE_FIXTURES.get(spec["arch"])
+    fixture = BARE_FIXTURES.get(spec["name"])
     require(fixture is not None,
-            "no bare fixture is defined for arch " + spec["arch"])
+            "no bare fixture is defined for target " + spec["name"])
     with tempfile.TemporaryDirectory(prefix="gs-bare-") as tmp:
         exe = os.path.join(tmp, fixture)
         proc = run([sys.executable, RUN, "--fixture", fixture,
@@ -592,6 +593,11 @@ def check_bare_run(exe, tmp, spec):
             "%s under %s exited %d:\n%s%s"
             % (os.path.basename(exe), qemu, proc.returncode,
                proc.stdout, proc.stderr))
+    # A green run must not hide QEMU diagnostics; the UART contract is
+    # byte-exact stdout and an empty stderr.
+    require(not proc.stderr.strip(),
+            "%s under %s wrote stderr:\n%s"
+            % (os.path.basename(exe), qemu, proc.stderr))
     require(proc.stdout == "ok bare32\n",
             "%s stdout %r != %r" % (os.path.basename(exe), proc.stdout,
                                     "ok bare32\n"))
