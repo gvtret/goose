@@ -310,6 +310,75 @@ static const char* const gs_riscv32_none_pending_sources[] = {
     NULL,
 };
 
+static const char* const gs_esp32_none_cflags[] = {
+    "-std=c11",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-mabi=call0",
+    "-mlongcalls",
+    "-mtext-section-literals",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    "-Wall",
+    "-Wextra",
+    NULL,
+};
+
+static const char* const gs_esp32_none_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_esp32_none_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-pic",
+    "-fno-pie",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-mabi=call0",
+    "-mlongcalls",
+    "-mtext-section-literals",
+    "-fno-ident",
+    "-ftls-model=local-exec",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    NULL,
+};
+
+static const char* const gs_esp32_none_program_link_flags[] = {
+    "-nostdlib",
+    "-nostartfiles",
+    "-static",
+    "-no-pie",
+    "-Wl,-e,_start",
+    "-Wl,--build-id=none",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_esp32_none_pending_sources[] = {
+    NULL,
+};
+
 const TargetSpec kTargets[] = {
     {
         "x86_64-linux", "x86_64", "linux", "cc",
@@ -346,6 +415,15 @@ const TargetSpec kTargets[] = {
         "core/strings.c;core/builtins.c;core/qsort.c;math/sqrt_soft.c;core/errno_bare.c",
         "qemu-system-riscv32", "RISC-V", 0xf3,
         gs_riscv32_none_pending_sources,
+    },
+    {
+        "esp32-none", "xtensa", "none", "xtensa-esp32-elf-gcc",
+        gs_esp32_none_cflags, gs_esp32_none_link_flags,
+        gs_esp32_none_program_cflags, gs_esp32_none_program_link_flags,
+        "-Wl,-T,link.ld", "arch/xtensa/crt0.S",
+        "core/strings.c;core/builtins.c;core/qsort.c;math/sqrt_soft.c;core/errno_bare.c",
+        "", "Xtensa", 0x5e,
+        gs_esp32_none_pending_sources,
     },
 };
 

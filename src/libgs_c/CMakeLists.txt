@@ -137,20 +137,27 @@ add_dependencies(libgs_c-sym-check libgs_c)
 # a stage list that left the target's profile.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/libgs_c_cross.cmake")
 
-set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none;riscv32-none" CACHE STRING
+set(GS_EXTRA_TARGETS "aarch64-linux;aarch64-none;esp32-none" CACHE STRING
     "Non-host targets whose libgs_c artifacts this build assembles")
 # A build tree configured before the bare target existed keeps its old
 # cache value even though the default above now names it. The bare
 # acceptance is a mandatory CI gate, so make the target unconditional
-# instead of letting a stale cache silently drop it. The same applies to
-# riscv32-none, added with the S5 target.
+# instead of letting a stale cache silently drop it.
 list(FIND GS_EXTRA_TARGETS "aarch64-none" gs_bare_target_index)
 if(gs_bare_target_index EQUAL -1)
     list(APPEND GS_EXTRA_TARGETS "aarch64-none")
 endif()
-list(FIND GS_EXTRA_TARGETS "riscv32-none" gs_riscv32_target_index)
-if(gs_riscv32_target_index EQUAL -1)
-    list(APPEND GS_EXTRA_TARGETS "riscv32-none")
+# riscv32-none is frozen (design, section 8): it stays a target table
+# entry and keeps the branch below, but the default build no longer
+# assembles it. A tree configured before S6 still holds the old default
+# in its cache, so migrate exactly that value; an explicit
+# -DGS_EXTRA_TARGETS="riscv32-none" is left alone and still builds it.
+if(GS_EXTRA_TARGETS STREQUAL "aarch64-linux;aarch64-none;riscv32-none")
+    list(REMOVE_ITEM GS_EXTRA_TARGETS "riscv32-none")
+    list(APPEND GS_EXTRA_TARGETS "esp32-none")
+    set(GS_EXTRA_TARGETS "${GS_EXTRA_TARGETS}" CACHE STRING
+        "Non-host targets whose libgs_c artifacts this build assembles"
+        FORCE)
 endif()
 set(GS_AARCH64_CC "aarch64-linux-gnu-gcc" CACHE STRING
     "The compiler program for the aarch64 targets")
@@ -161,6 +168,12 @@ find_program(GS_AARCH64_CC_PROGRAM "${GS_AARCH64_CC}")
 set(GS_RISCV32_CC "riscv32-esp-elf-gcc" CACHE STRING
     "The compiler program for the riscv32-none target")
 find_program(GS_RISCV32_CC_PROGRAM "${GS_RISCV32_CC}")
+# esp32-none builds with the ESP-IDF Xtensa gcc
+# (xtensa-esp32-elf-gcc), whose -dumpmachine is xtensa-esp-elf; the
+# cross rule checks the arch prefix only for os "none".
+set(GS_XTENSA_CC "xtensa-esp32-elf-gcc" CACHE STRING
+    "The compiler program for the esp32-none target")
+find_program(GS_XTENSA_CC_PROGRAM "${GS_XTENSA_CC}")
 
 foreach(gs_extra ${GS_EXTRA_TARGETS})
     if(gs_extra STREQUAL GS_HOST_TARGET)
@@ -203,6 +216,21 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         endif()
         gs_build_libc_for_target("${gs_extra}" "${GS_RISCV32_CC_PROGRAM}"
             "${GS_TARGET_RISCV32_NONE_LIB_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+    elseif(gs_extra STREQUAL "esp32-none")
+        # Xtensa LX6 bare core: the same five-source subset, with the
+        # software sqrt because the LX6 FPU is single-precision and rfr
+        # needs CP0, which crt0 enables before main. The link.ld beside
+        # crt0.S is the provisional ESP32 map (IROM 0x400D0020, DRAM
+        # 0x3FFB0000); Task 4 measures it and owns corrections.
+        gs_check_target_sources("${gs_extra}"
+            "${GS_TARGET_ESP32_NONE_LIB_SOURCES}")
+        if(NOT GS_XTENSA_CC_PROGRAM)
+            message(STATUS "esp32-none skipped: no ${GS_XTENSA_CC}")
+            continue()
+        endif()
+        gs_build_libc_for_target("${gs_extra}" "${GS_XTENSA_CC_PROGRAM}"
+            "${GS_TARGET_ESP32_NONE_LIB_SOURCES}"
             "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
     else()
         message(FATAL_ERROR

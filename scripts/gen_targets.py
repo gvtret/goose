@@ -58,18 +58,22 @@ FLAT_FALLBACK_TARGET = "x86_64-linux"
 # links a goose program with: the shared freestanding set plus the
 # target's own additions (-fcf-protection=none on x86-64,
 # -mno-outline-atomics on aarch64, -march=rv32imc -mabi=ilp32 on
-# riscv32), while cflags/link_flags are the library's own build flags.
+# riscv32, -mabi=call0 -mlongcalls -mtext-section-literals on xtensa),
+# while cflags/link_flags are the library's own build flags.
 FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
           "program_cflags", "program_link_flags",
           "crt0", "crt0_src", "lib_sources", "qemu", "machine",
           "elf_machine", "pending_sources"]
 
 # CMAKE_SYSTEM_PROCESSOR values that select a target of an arch; the
-# x86-64 pattern is the one the root CMakeLists has always used.
+# x86-64 pattern is the one the root CMakeLists has always used. The
+# Xtensa triple is xtensa-esp-elf (the xtensa-esp32-elf-* driver's
+# -dumpmachine), so a prefix, not an exact name, selects it.
 HOST_ARCH_PATTERNS = {
     "x86_64": "^(x86_64|AMD64|amd64)$",
     "aarch64": "^(aarch64|arm64)$",
     "riscv32": "^(riscv32|rv32)$",
+    "xtensa": "^xtensa",
 }
 
 

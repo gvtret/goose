@@ -485,6 +485,82 @@ TARGETS = {
     "machine": "RISC-V",
     "elf_machine": "0xf3",
     "pending_sources": []
+  },
+  "esp32-none": {
+    "name": "esp32-none",
+    "arch": "xtensa",
+    "os": "none",
+    "default_cc": "xtensa-esp32-elf-gcc",
+    "cflags": [
+      "-std=c11",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-mabi=call0",
+      "-mlongcalls",
+      "-mtext-section-literals",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off",
+      "-Wall",
+      "-Wextra"
+    ],
+    "link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-pic",
+      "-fno-pie",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-mabi=call0",
+      "-mlongcalls",
+      "-mtext-section-literals",
+      "-fno-ident",
+      "-ftls-model=local-exec",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off"
+    ],
+    "program_link_flags": [
+      "-nostdlib",
+      "-nostartfiles",
+      "-static",
+      "-no-pie",
+      "-Wl,-e,_start",
+      "-Wl,--build-id=none",
+      "-Wl,--gc-sections"
+    ],
+    "crt0": "-Wl,-T,link.ld",
+    "crt0_src": "arch/xtensa/crt0.S",
+    "lib_sources": [
+      "core/strings.c",
+      "core/builtins.c",
+      "core/qsort.c",
+      "math/sqrt_soft.c",
+      "core/errno_bare.c"
+    ],
+    "qemu": "",
+    "machine": "Xtensa",
+    "elf_machine": "0x5e",
+    "pending_sources": []
   }
 }
 

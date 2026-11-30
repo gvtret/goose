@@ -2,12 +2,16 @@
 """Check the single source of the build targets and its three views.
 
 Reads src/targets.json and verifies it against the plan's Global
-Constraints: schema 1, exactly the four targets x86_64-linux,
-aarch64-linux, aarch64-none and riscv32-none, -fcf-protection=none only
-on x86, -mno-outline-atomics only on aarch64, the RV32 flags on both
-bare targets, qemu empty on x86 and the bare targets and
+Constraints: schema 1, exactly the five targets x86_64-linux,
+aarch64-linux, aarch64-none, riscv32-none and esp32-none,
+-fcf-protection=none only on x86, -mno-outline-atomics only on aarch64,
+the RV32 flags on the riscv32 bare target, the call0 literal-pool flags
+on the Xtensa bare target, qemu empty on x86 and the bare targets and
 qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
-lists (the bare targets' core subsets) and the default target. It
+lists (the bare targets' core subsets) and the default target. The
+default GS_EXTRA_TARGETS must name the three non-host targets of the
+default build and must not name riscv32-none, which stays a target
+table entry built only when asked for. It
 checks pending_sources against the tree in both directions (a pending
 path must be missing, a lib_sources path must be present or pending),
 compiles the generated src/targets.h at -std=c++20 -Wall -Wextra -Werror
@@ -45,24 +49,38 @@ GENERATED = [
 
 SCHEMA = "1"
 NAMES = ["x86_64-linux", "aarch64-linux", "aarch64-none",
-         "riscv32-none"]
+         "riscv32-none", "esp32-none"]
 QEMU = {"x86_64-linux": "", "aarch64-linux": "qemu-aarch64",
-        "aarch64-none": "", "riscv32-none": "qemu-system-riscv32"}
+        "aarch64-none": "", "riscv32-none": "qemu-system-riscv32",
+        "esp32-none": ""}
 ELF_MACHINE = {"x86_64-linux": "0x3e", "aarch64-linux": "0xb7",
-               "aarch64-none": "0xb7", "riscv32-none": "0xf3"}
+               "aarch64-none": "0xb7", "riscv32-none": "0xf3",
+               "esp32-none": "0x5e"}
 X86_ONLY = "-fcf-protection=none"
 AARCH64_ONLY = "-mno-outline-atomics"
-# The RV32 ISA/ABI pair both bare targets compile with; the ESP-IDF
-# compiler rejects -mno-outline-atomics, which stays aarch64-only.
+# The RV32 ISA/ABI pair the riscv32 bare target compiles with; the
+# ESP-IDF compiler rejects -mno-outline-atomics, which stays
+# aarch64-only.
 RV32_ONLY = ("-march=rv32imc", "-mabi=ilp32")
+# The call0 ABI plus the literal-pool flags: without
+# -mtext-section-literals the assembler scatters l32r literals behind
+# their uses, and without -mlongcalls a call to an address more than
+# 256 KiB away does not encode. -mabi=call0 keeps the register-window
+# option out of the objects: a bare entry point manages no window state.
+XTENSA_ONLY = ("-mabi=call0", "-mlongcalls", "-mtext-section-literals")
 # The bare targets' core subsets, as the plan fixes them. The aarch64
-# one takes math/core.c (fsqrt); the RV32IMC one takes math/sqrt_soft.c
-# instead, because math/core.c's float functions pull libgcc soft-float
-# helpers on a machine without an FPU.
+# one takes math/core.c (fsqrt); the RV32IMC and Xtensa LX6 ones take
+# math/sqrt_soft.c instead, because math/core.c's float functions pull
+# libgcc soft-float helpers on a machine without a hardware sqrt.
 BARE_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
                 "math/core.c", "core/errno_bare.c"]
 RV32_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
                 "math/sqrt_soft.c", "core/errno_bare.c"]
+ESP32_SOURCES = ["core/strings.c", "core/builtins.c", "core/qsort.c",
+                 "math/sqrt_soft.c", "core/errno_bare.c"]
+# The default build's non-host targets (src/libgs_c/CMakeLists.txt):
+# riscv32-none is frozen out of it and builds only when named.
+DEFAULT_EXTRA_TARGETS = ["aarch64-linux", "aarch64-none", "esp32-none"]
 # The library's literal source block, while src/libgs_c/CMakeLists.txt
 # still lists it; the task 4 rewrite moved the block to the generated
 # variable, and the check then turns to that variable's use.
@@ -153,6 +171,43 @@ def check_json(spec):
     require(not rv32["pending_sources"],
             "riscv32-none pending_sources %r, expected empty"
             % (rv32["pending_sources"],))
+    # esp32-none: the call0 Xtensa bare target. Its flag sets carry the
+    # literal-pool trio and none of the other architectures' private
+    # flags (the ESP-IDF compiler rejects -mno-outline-atomics, RV32
+    # rejects -mabi=call0, and -fcf-protection is x86's).
+    esp = by_name["esp32-none"]
+    require(esp["arch"] == "xtensa" and esp["os"] == "none",
+            "esp32-none arch/os %r/%r, expected xtensa/none"
+            % (esp["arch"], esp["os"]))
+    require(esp["default_cc"] == "xtensa-esp32-elf-gcc",
+            "esp32-none default_cc %r, expected 'xtensa-esp32-elf-gcc'"
+            % (esp["default_cc"],))
+    require(esp["machine"] == "Xtensa",
+            "esp32-none machine %r, expected 'Xtensa'" % (esp["machine"],))
+    for field in ("cflags", "program_cflags"):
+        for flag in XTENSA_ONLY:
+            require(flag in esp[field],
+                    "esp32-none %s lacks %s: %r"
+                    % (field, flag, esp[field]))
+        for flag in (AARCH64_ONLY, X86_ONLY) + RV32_ONLY:
+            require(flag not in esp[field],
+                    "esp32-none %s carries %s: %r"
+                    % (field, flag, esp[field]))
+    # The bare entry pairs crt0.o with the linker script beside it; the
+    # script itself puts the .literal pool before .text.
+    require(esp["crt0"] == "-Wl,-T,link.ld",
+            "esp32-none crt0 %r, expected '-Wl,-T,link.ld'" % (esp["crt0"],))
+    require(esp["crt0_src"] == "arch/xtensa/crt0.S",
+            "esp32-none crt0_src %r, expected 'arch/xtensa/crt0.S'"
+            % (esp["crt0_src"],))
+    require(esp["lib_sources"] == ESP32_SOURCES,
+            "esp32-none lib_sources %r, expected %r"
+            % (esp["lib_sources"], ESP32_SOURCES))
+    require("math/core.c" not in esp["lib_sources"],
+            "esp32-none lib_sources carries math/core.c")
+    require(not esp["pending_sources"],
+            "esp32-none pending_sources %r, expected empty"
+            % (esp["pending_sources"],))
     for name, want in QEMU.items():
         require(by_name[name]["qemu"] == want,
                 "%s qemu %r, expected %r" % (name, by_name[name]["qemu"], want))
@@ -176,14 +231,15 @@ def check_json(spec):
     # instruction module must stay out, or the archive needs an FPU.
     require("math/core.c" not in by_name["riscv32-none"]["lib_sources"],
             "riscv32-none lib_sources carries math/core.c")
-    for name in ("aarch64-linux", "aarch64-none", "riscv32-none"):
+    for name in ("aarch64-linux", "aarch64-none", "riscv32-none",
+                 "esp32-none"):
         require(not any(s.startswith("arch/x86_64/")
                         for s in by_name[name]["lib_sources"]),
                 "%s lib_sources carries an x86_64 arch file" % (name,))
     require(by_name["aarch64-none"]["crt0"] == "-Wl,-T,link.ld",
             "aarch64-none crt0 %r, expected '-Wl,-T,link.ld'"
             % (by_name["aarch64-none"]["crt0"],))
-    print("PASS targets.json: schema 1, four targets, per-target flags, "
+    print("PASS targets.json: schema 1, five targets, per-target flags, "
           "qemu, elf_machine, lib_sources, default")
     return by_name
 
@@ -209,6 +265,28 @@ def check_pending(by_name):
                         "%s: lib_sources lists %s, which is neither in the "
                         "tree nor in pending_sources" % (name, path))
     print("PASS pending_sources: the declared absence matches the tree")
+
+
+def check_frozen_riscv():
+    """riscv32-none is frozen, not removed: it stays a target table
+    entry and keeps its CMake branch, but the default GS_EXTRA_TARGETS
+    must not name it (a plain configure would otherwise build it again).
+    Read as plain text so the check needs no configure."""
+    path = os.path.join(ROOT, "src", "libgs_c", "CMakeLists.txt")
+    text = open(path, encoding="utf-8").read()
+    match = re.search(r'set\(GS_EXTRA_TARGETS "([^"]*)" CACHE STRING', text)
+    require(match is not None,
+            "src/libgs_c/CMakeLists.txt has no set(GS_EXTRA_TARGETS ... "
+            "CACHE STRING) default")
+    names = match.group(1).split(";")
+    require(names == DEFAULT_EXTRA_TARGETS,
+            "default GS_EXTRA_TARGETS %r, expected %r"
+            % (names, DEFAULT_EXTRA_TARGETS))
+    require("riscv32-none" not in names,
+            "the default GS_EXTRA_TARGETS still names the frozen "
+            "riscv32-none")
+    print("PASS frozen riscv32-none: still in the table, not in the "
+          "default GS_EXTRA_TARGETS")
 
 
 def check_generator():
@@ -340,6 +418,7 @@ def main(argv):
             spec = json.load(f)
         by_name = check_json(spec)
         check_pending(by_name)
+        check_frozen_riscv()
         check_python_view(by_name)
         # Before the byte-level --check: a corrupted header must be caught
         # by the compiler, not only by the diff.
