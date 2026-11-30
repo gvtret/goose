@@ -75,31 +75,47 @@ Windows-слой (S8) и другие платформы остаются отд
    `service` - только числовая строка (`strtoul`); нечисловое значение
    даёт `EAI_SERVICE`, `/etc/services` не читается.
    `getnameinfo` - числовой вывод, `NI_NAMEREQD` без имени даёт
-   `EAI_NONAME`; `AI_ADDRCONFIG`/`AI_V4MAPPED` принимаются и
-   игнорируются. Обратный DNS не делаем.
-2. **`fork` через `clone`.** На x86-64 syscall `fork` отсутствует;
-   `clone(SIGCHLD, 0)` на обеих архитектурах. Стек ребёнка - родительский
-   (как у glibc для fork): C wrapper с inline-asm,_child сразу возвращает
-   0.
+   `EAI_NONAME`. `AI_ADDRCONFIG` не игнорируется, а фильтрует семейства
+   дешёвой пробой (`socket(AF_INET/AF_INET6)` без bind, как в musl):
+   на машине без работающего IPv6-маршрута AAAA-ответы убрали бы
+   приложения в `ENETUNREACH`. `AI_V4MAPPED` принимается и
+   игнорируется. Обратный DNS не делаем. Переход по CNAME ограничен
+   восемью шагами, дальше - `EAI_FAIL`.
+2. **`fork` через `clone`.** Единая точка для обеих архитектур:
+   `clone(SIGCHLD, 0)` - на aarch64 syscall `fork` отсутствует вовсе,
+   а на x86-64 он есть (`__NR_fork 57`), но не используется ради
+   одинаковой обёртки. Ребёнок после syscall сразу возвращается в C
+   через per-arch asm-обёртку по образцу `arch/*/thread_start.S`
+   (не inline-asm: хрупко при `-O2` и разный порядок аргументов
+   `clone` на aarch64 - урок S4). Стек ребёнка - родительский.
 3. **`waitpid` через `wait4`**, `WNOHANG/WUNTRACED` и статус-макросы
    (`WIFEXITED` и др.) - свои макросы над `wait4`-статусом.
 4. **`execvp`** ищет по `PATH` из `environ`; `execv/execl/execve` -
-   прямые обёртки.
+   прямые обёртки. Неудачный exec в ребёнке fork - `_exit(127)`;
+   `execvp` различает `ENOENT` (пробуем дальше) и `EACCES`
+   (запоминаем, в конце - `EACCES`, если хоть раз встретился).
 5. **`system`/`popen`** требуют `/bin/sh`; в chroot-прогоне
    `check.py` их тесты недоступны (в корне только программа), поэтому
    они проверяются в обычном (не-chroot) прогоне приёмки, а в
    `posix_selftest` под chroot помечаются как пропускаемые через
-   `access("/bin/sh", X_OK)`.
+   `access("/bin/sh", X_OK)`. `popen` - `pipe2(O_CLOEXEC)` плюс
+   fork/exec; `system` при недоступном `/bin/sh` возвращает 127.
 6. **Семафоры.** `sem_init` - futex-слово в памяти семафора (layout наш:
    `uint32_t value; uint32_t waiters;`); `sem_open` - файл
-   `sem.<name>` в `/dev/shm` с тем же layout, отображённый
-   `MAP_SHARED`; `sem_timedwait` через `futex(FUTEX_WAIT_BITSET)` с
-   абсолютным `CLOCK_REALTIME` временем.
+   `sem.<name>` в `/dev/shm` с расширенным layout
+   (`uint32_t refcount; uint32_t value; uint32_t waiters;`),
+   отображённый `MAP_SHARED`: refcount поддерживается
+   `sem_open`/`sem_close`, `sem_unlink` при живых ссылках откладывает
+   удаление до последнего `sem_close` (POSIX-семантика «тот же
+   семафор из другого процесса»); `sem_timedwait` через
+   `futex(FUTEX_WAIT_BITSET)` с абсолютным `CLOCK_REALTIME` временем.
 7. **rwlock/барьер** - futex-реализации в `thread/sync.c` в стиле
-   существующих mutex/cond; layout типов наш, не glibc.
-8. **`atexit`** - статический массив 32 слотов + переполнение в
+   существующих mutex/cond; layout типов наш, не glibc; политика -
+   writer-preference, фиксируется комментарием и тестом.
+8. **`atexit`** - статический массив 32 слотов `{fn, arg}` (аргумент -
+   бесплатная страховка под будущий `__cxa_atexit`) + переполнение в
    динамический список; LIFO; вызывается из `exit` до сброса stdio.
-9. **`%n`** - только `%n`/`%ln`; в `snprintf` считает в пределах буфера
+9. **`%n`** - `%n/%hn/%hhn/%ln`; в `snprintf` считает в пределах буфера
    как записанные байты (усечение учитывается), как у glibc.
 10. **Кодировка ошибок** - все новые функции ставят `errno` и возвращают
     `-1`/`NULL`/`EAI_*` по POSIX; `EAI_*` коды - свои константы,
@@ -107,12 +123,14 @@ Windows-слой (S8) и другие платформы остаются отд
 11. **EINTR** - блокирующие вызовы (`poll/select`, `accept`/`recv*`,
     `sem_timedwait`, `waitpid`) не ретраятся внутри libc: `EINTR`
     возвращается приложению, как у Linux по умолчанию; тесты
-    обрабатывают `EINTR` явно.
-12. **exec-тест в chroot без `/proc`.** `check.py` кладёт в корень
-    chroot копию бинарника selftest под именем `child`;
-    `posix_selftest` делает `execve("/child", ["child", "--selftest-child"])`,
-    ребёнок печатает свой маркер и выходит. Никакой зависимости от
-    смонтированного proc.
+    обрабатывают `EINTR` явно. Исключение по семантике futex: если
+    `sem_timedwait` успел захватить семафор до сигнала, возвращается
+    успех, а не `EINTR` (захват проверяется после разбуживания).
+12. **exec-тест в chroot без `/proc`.** `posix_selftest` делает
+    `execve(argv[0], [argv[0], "--selftest-child"])` - путь тот же
+    бинарник, `check.py` гарантирует абсолютный `argv[0]` внутри
+    chroot; ребёнок печатает свой маркер и выходит. Никакой
+    зависимости от смонтированного proc и от копий бинарника.
 
 ## 5. Приёмка
 
@@ -125,8 +143,8 @@ Windows-слой (S8) и другие платформы остаются отд
   есть, и даёт строку только в не-chroot прогоне.
 - fork/wait-тесты в chroot обязаны работать без `/bin/sh` (ребёнок
   делает `_exit(код)`); `exec` проверяется через
-  `execve("/child", ...)` - копию бинарника selftest в корне chroot
-  (4.12); `system/popen` под chroot пропускаются (4.5).
+  `execve(argv[0], ...)` с флагом в argv (4.12); `system/popen` под
+  chroot пропускаются (4.5).
 - **Пропуски и byte-exact.** Пропущенный тест не печатает строки.
   Ожидаемый набор ok-строк у двух прогонов разный: chroot-набор не
   содержит `system/popen` (нет `/bin/sh`), `sem_open` (нет `/dev/shm`)
