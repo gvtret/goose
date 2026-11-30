@@ -1,13 +1,13 @@
 # libgs_c S5: 32-битный freestanding на RISC-V32
 
 Дата: 2026-11-30.
-Статус: исправлено после ревью плана 2026-11-30. Первый рубеж -
-bare-core `riscv32-none` под qemu-system-riscv32 `virt`; ESP-IDF RISC-V
-toolchain (`riscv32-esp-elf-gcc`) и esptool разрешены; плата - ESP32-C3
-DevKitV1, LED GPIO2, active level уточняется. Для RV32 без FPU выбран
-отдельный `math/sqrt_soft.c` (только `sqrt`/`sqrtf` на битовой
-арифметике); `math/core.c` в bare-набор RV32 не входит. Код ещё не
-менялся.
+Статус: **riscv32-none заморожен 2026-11-30**. Первый рубеж S5 -
+bare-core `riscv32-none` под qemu-system-riscv32 `virt` - реализован и
+принят (7 PASS). Подключённая плата оказалась ESP32 (Xtensa), а не
+ESP32-C3; дальнейшая 32-битная работа переориентирована на S6
+(`docs/design/freestanding_libgs_c_s6_xtensa.md`). Цель `riscv32-none`
+остаётся в таблице и коде, но исключается из сборки по умолчанию;
+`riscv32-linux` в S5 не входит. `math/sqrt_soft.c` переиспользуется S6.
 Связанные документы: `docs/design/freestanding_libgs_c.md`,
 `docs/design/freestanding_libgs_c_s4_aarch64.md`,
 `docs/superpowers/plans/2026-11-28-libgs_c-s4-aarch64.md`.
@@ -194,3 +194,6 @@ bare-скелет на ESP32-C3 (RV32IMC, 32-bit RISC-V).
 6. Toolchain - `riscv32-esp-elf-gcc` из ESP-IDF; `ld.lld` требуется только
    при сборке через clang и задаётся явным `--ld-path`.
 7. ESP32-C3 memory map и image header фиксируются Task 4 до Task 5.
+8. 2026-11-30: `riscv32-none` заморожен, потому что подключённая плата -
+   ESP32-D0WD-V3 (Xtensa), а не C3. S6 ведёт Xtensa-цель; qemu-приёмка
+   riscv32 остаётся историческим результатом.
