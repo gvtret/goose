@@ -542,6 +542,18 @@ def check_bare_program(exe, spec):
         require(rodata_addr == 0x3f400020,
                 "readelf -S puts .rodata at 0x%x, expected 0x3f400020 "
                 "(DROM)" % rodata_addr)
+        # The IDF bootloader reads esp_app_desc_t from the first bytes of
+        # the DROM segment and rejects an image without the magic word
+        # (measured on the board: "length is too short for app
+        # description"). crt0.o emits the descriptor into .app_desc and
+        # link.ld KEEPs it first.
+        dump = run(["readelf", "-x", ".rodata", exe])
+        require(dump.returncode == 0,
+                "readelf -x .rodata failed: " + dump.stderr.strip())
+        require(re.search(r"0x3f400020\s+3254cdab", dump.stdout,
+                          re.IGNORECASE) is not None,
+                "the DROM segment does not start with the esp_app_desc_t "
+                "magic 0xABCD5432:\n" + dump.stdout)
         if rodata_size:
             require(len(ronly) == 1 and int(ronly[0][2], 16) == 0x3f400020,
                     "a non-empty .rodata needs one R LOAD at 0x3f400020:\n"

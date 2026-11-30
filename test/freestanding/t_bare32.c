@@ -41,16 +41,19 @@ static void bare_exit(int code) {
 #ifdef GS_BARE_ESP32
 /* ESP32-D0WD-V3 (Xtensa LX6) bare fixture path. GPIO2 is the board LED;
  * UART0 is the boot console at 115200 left by the ROM loader. The blink
- * period is a build-time spin constant calibrated at 240 MHz by Task 4;
- * until then it is a visible placeholder that keeps the loop volatile
- * and free of 32-bit wrap bugs. GS_LED_ACTIVE_LOW defaults to 1 because
- * most DevKitV1 boards tie GPIO2 active-low through the USB-serial DTR
- * line; Task 4 measures the real level and records it. */
+ * period is a build-time spin constant; the spin loop below runs about
+ * six cycles per iteration, so 5,000,000 iterations is roughly 0.3 s at
+ * 160 MHz and 0.2 s at 240 MHz - a visible blink on either clock.
+ * GS_LED_ACTIVE_LOW defaults to 0: the DOIT DevKit V1 wires the blue LED
+ * on GPIO2 as GPIO2 -> 1k -> LED -> GND, so the LED is lit while the pin
+ * is high (the board's schematic and three independent pinout
+ * references agree). A board wired the other way overrides it at build
+ * time. */
 #ifndef GS_LED_ACTIVE_LOW
-#define GS_LED_ACTIVE_LOW 1
+#define GS_LED_ACTIVE_LOW 0
 #endif
 #ifndef GS_BLINK_SPIN
-#define GS_BLINK_SPIN 120000U
+#define GS_BLINK_SPIN 5000000U
 #endif
 
 #define GPIO_BASE          ((volatile uint32_t *)0x3FF44000U)
@@ -105,8 +108,9 @@ static void esp32_led_set(int on) {
 static void esp32_blink_forever(unsigned int period) {
     /* A volatile counter prevents the compiler from eliding the loop or
      * folding it into a single instruction. The constant is unsigned so
-     * the comparison never wraps on a 32-bit target. Task 4 replaces
-     * GS_BLINK_SPIN with a measured value at 240 MHz. */
+     * the comparison never wraps on a 32-bit target. The period follows
+     * the CPU clock, which the IDF bootloader sets; both 160 MHz and
+     * 240 MHz leave a visible blink. */
     for (;;) {
         esp32_led_set(1);
         for (volatile unsigned int i = 0; i < period; i++) {}

@@ -58,6 +58,10 @@ SECTIONS
      * in-image offset has the same low 16 bits as the virtual address,
      * which is what the cache mapping needs. */
     .rodata 0x3F400020 : {
+        /* The ESP-IDF bootloader reads esp_app_desc_t from the first
+         * bytes of the DROM segment (crt0.o emits it); KEEP survives
+         * --gc-sections because no C symbol references it. */
+        KEEP(*(.app_desc))
         *(.rodata .rodata.* .gnu.linkonce.r.*)
     } :rodata
 

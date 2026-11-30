@@ -16,7 +16,45 @@
  * every .literal input section at the start of the IROM section, and
  * this stub keeps its own pool ahead of the code behind a jump.
  *
- * No ROM calls and no syscall: a bare target has no OS ABI to call. */
+ * No ROM calls and no syscall: a bare target has no OS ABI to call.
+ *
+ * The file also carries esp_app_desc_t. The ESP-IDF second-stage
+ * bootloader (measured on 2026-11-30, IDF 6.3) rejects an app image
+ * whose first segment is shorter than the 256-byte descriptor, and it
+ * requires the descriptor's magic word at the first byte of the DROM
+ * segment. Its fields are reserved in the bare image: version "s6",
+ * project "libgs_c", an all-zero ELF hash (secure boot is off), the
+ * 64 KiB MMU page (log2 16) and DIO flash mode. link.ld places
+ * .app_desc first in .rodata, so every esp32-none image starts with
+ * the descriptor and remains bootable. */
+
+    /* esp_app_desc_t, 256 bytes, byte-for-byte the layout in
+     * esp_app_format/include/esp_app_desc.h. Do not reorder: the
+     * bootloader reads magic_word at offset 0 and the page-size byte at
+     * its fixed offset. */
+    .section .app_desc,"a",@progbits
+    .align 4
+gs_esp32_app_desc:
+    .long 0xABCD5432            /* magic_word */
+    .long 0                     /* secure_version */
+    .long 0, 0                  /* reserv1 */
+    .ascii "s6\0"               /* version[32] */
+    .fill 29, 1, 0
+    .ascii "libgs_c\0"          /* project_name[32] */
+    .fill 24, 1, 0
+    .ascii "00:00:00\0"         /* time[16] */
+    .fill 7, 1, 0
+    .ascii "Nov 30 2026\0"      /* date[16] */
+    .fill 4, 1, 0
+    .ascii "esp-idf\0"          /* idf_ver[32] */
+    .fill 24, 1, 0
+    .fill 32, 1, 0              /* app_elf_sha256 */
+    .short 0                    /* min_efuse_blk_rev_full */
+    .short 0xffff               /* max_efuse_blk_rev_full */
+    .byte 16                    /* mmu_page_size: log2(64 KiB) */
+    .byte 2                     /* spi_flash_mode: DIO */
+    .fill 2, 1, 0               /* reserv3 */
+    .fill 72, 1, 0              /* reserv2[18] */
 
     /* link.ld KEEPs .text.start first in the IROM output section, so the
      * entry stub keeps its place whatever order the objects are linked. */

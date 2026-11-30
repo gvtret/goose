@@ -59,7 +59,7 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 - ESP32 image header/flash offset: `esptool elf2image` + `write_flash`;
   bootloader/ROM constraints надо измерить.
 - qemu не эмулирует ESP32; аппаратная приёмка обязательна.
-- GPIO2 DevKitV1: active level измеряется на плате; `GS_LED_ACTIVE_LOW` - build-time константа, не измерение на ходу.
+- GPIO2 DevKitV1: blue LED подключён `GPIO2 -> 1k -> LED -> GND`, active high; `GS_LED_ACTIVE_LOW` - build-time константа (default 0), не измерение на ходу.
 - FreeRTOS/ESP-IDF не используются; ROM-функции не вызываются.
 
 ## 5. Архитектура
@@ -85,6 +85,9 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
   поэтому ESP-IDF держит rodata в `drom0_0_seg`. `.literal` обязателен: с
   `-mlongcalls`/`-mtext-section-literals` литералы попадают в `.literal`,
   и скрипт без него падает с `l32r: literal placed after use`.
+  Первые 256 байт DROM - `esp_app_desc_t` (`magic_word 0xABCD5432`,
+  `mmu_page_size 16`, DIO): IDF 6.3 bootloader отвергает образ, если
+  первый сегмент короче дескриптора (измерено на плате 2026-11-30).
 - `t_bare32`: GPIO2 enable/output toggles (GPIO `0x3FF44000`);
   `GS_BARE_QEMU` not used; UART0 `0x3FF40000` for the `ok bare32`
   report. TLS не поддерживается: `.tdata/.tbss` дают ошибку линковки.
@@ -120,6 +123,6 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
    конфигурацией.
 2. ABI - call0 (`-mabi=call0 -mlongcalls -mtext-section-literals`).
 3. GPIO2 active level подтверждается на плате в Task 4; по умолчанию
-   active low.
+   active high (DOIT DevKit V1, GPIO2 -> 1k -> LED -> GND).
 4. План S6 отдельный, core/sqrt переиспользуется.
 5. `riscv32-none 7 PASS` - только при явной сборке, не в дефолтном CI.
