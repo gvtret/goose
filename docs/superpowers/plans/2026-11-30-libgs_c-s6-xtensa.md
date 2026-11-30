@@ -40,10 +40,10 @@
 - Consumes: `build/goose`, `xtensa-esp32-elf-gcc`, `src/libgs_c/core/*`, `math/sqrt_soft.c`.
 - Produces: `.superpowers/sdd/2026-11-30-libgs_c-s6-xtensa/task-1-report.md`.
 
-- [ ] **Step 1:** `source ~/esp-idf/export.sh`; confirm `xtensa-esp32-elf-gcc 16.2.0`, **`-dumpmachine` `xtensa-esp-elf`** (not `xtensa-esp32-elf`), `xtensa-esp-elf-{ar,ranlib,nm}` present, `esptool 5.7.0`, `xtensa-esp32-elf-objdump` (not `llvm-objdump`, which crashes on Xtensa).
-- [ ] **Step 2:** compile `min.c`/`sieve.c` with `-mabi=call0 -mlongcalls -ffreestanding -fno-builtin -nostdinc ...`; record ELF32 Xtensa and undefined symbols.
-- [ ] **Step 3:** compile the five core files with the same flags; list errors/helpers (`__udivdi3`, `__umoddi3`, `__multi3`, soft-float).
-- [ ] **Step 4:** report the call0/windowed decision, pointer/size_t findings, whether the core is helper-free, the `rfr`/CPENABLE need, and a `crt0.S + main` literal-pool link probe with and without `-mtext-section-literals`/`.literal`. No commit.
+- [x] **Step 1:** `source ~/esp-idf/export.sh`; confirm `xtensa-esp32-elf-gcc 16.2.0`, **`-dumpmachine` `xtensa-esp-elf`** (not `xtensa-esp32-elf`), `xtensa-esp-elf-{ar,ranlib,nm}` present, `esptool 5.7.0`, `xtensa-esp32-elf-objdump` (not `llvm-objdump`, which crashes on Xtensa).
+- [x] **Step 2:** compile `min.c`/`sieve.c` with `-mabi=call0 -mlongcalls -ffreestanding -fno-builtin -nostdinc ...`; record ELF32 Xtensa and undefined symbols.
+- [x] **Step 3:** compile the five core files with the same flags; list errors/helpers (`__udivdi3`, `__umoddi3`, `__multi3`, soft-float).
+- [x] **Step 4:** report the call0/windowed decision, pointer/size_t findings, whether the core is helper-free, the `rfr`/CPENABLE need, and a `crt0.S + main` literal-pool link probe with and without `-mtext-section-literals`/`.literal`. No commit.
 
 ---
 
@@ -61,12 +61,12 @@
 - Consumes: Task 1 findings, `math/sqrt_soft.c`.
 - Produces: `build/libgs_c/esp32-none/{libgs_c.a,crt0.o,libgs_c.sym,link.ld}`; target with `crt0_src arch/xtensa/crt0.S`, `qemu ""`, `elf_machine 0x5e`.
 
-- [ ] **Step 1: RED.** Extend `targets_test.py` to expect five targets and Xtensa values; run and see it fail.
-- [ ] **Step 2: JSON/generator.** Add `esp32-none` with `-mabi=call0 -mlongcalls -mtext-section-literals`, core sources, no RV32 flags; add `HOST_ARCH_PATTERNS["xtensa"] = "^xtensa"`; regenerate.
-- [ ] **Step 3: crt0/link.ld.** `_start` in call0: `rsil a2, 15`, SP from `_stack_top` 16-aligned, copy `.data` LMA->VMA, zero `.bss`, enable CPENABLE, `call0 main`, park loop; `link.ld` flash-mapped `.literal` then `.text` at `0x400D0020` (RX), `.rodata` at `0x3F400020` in DROM (R), DRAM `0x3FFB0000` (RW), no RWX, 64 KiB stack, symbols. `.literal` is mandatory with `-mtext-section-literals`; no ROM calls, no `syscall`.
-- [ ] **Step 4: CMake.** Add `GS_XTENSA_CC`/dispatch; remove `riscv32-none` from the default `GS_EXTRA_TARGETS`, remove its unconditional append, and clear an existing cache entry (`list(REMOVE_ITEM)` + `set(... CACHE ... FORCE)` or documented `build-riscv32` configure); keep the explicit branch; config without `xtensa-esp32-elf-gcc` skips cleanly.
-- [ ] **Step 5: Build.** `cmake -B build -DGS_EXTRA_TARGETS="aarch64-linux;aarch64-none;esp32-none"` (explicit riscv target only if asked); `cmake --build build -j8`; verify archive, `crt0.o` `e_machine 0x5e`, `link.ld`, `nm -u` of a probe. `crt0.S` uses the literal-pool pattern: `j .Lbody; .literal_position; .literal .Lstack, _stack_top; .Lbody: l32r a1, .Lstack; call0 main; j 1b`; `_start` need not be the first byte, only `e_entry`.
-- [ ] **Step 6: Commit.** `libc: add the esp32 xtensa bare target`.
+- [x] **Step 1: RED.** Extend `targets_test.py` to expect five targets and Xtensa values; run and see it fail.
+- [x] **Step 2: JSON/generator.** Add `esp32-none` with `-mabi=call0 -mlongcalls -mtext-section-literals`, core sources, no RV32 flags; add `HOST_ARCH_PATTERNS["xtensa"] = "^xtensa"`; regenerate.
+- [x] **Step 3: crt0/link.ld.** `_start` in call0: `rsil a2, 15`, SP from `_stack_top` 16-aligned, copy `.data` LMA->VMA, zero `.bss`, enable CPENABLE, `call0 main`, park loop; `link.ld` flash-mapped `.literal` then `.text` at `0x400D0020` (RX), `.rodata` at `0x3F400020` in DROM (R), DRAM `0x3FFB0000` (RW), no RWX, 64 KiB stack, symbols. `.literal` is mandatory with `-mtext-section-literals`; no ROM calls, no `syscall`.
+- [x] **Step 4: CMake.** Add `GS_XTENSA_CC`/dispatch; remove `riscv32-none` from the default `GS_EXTRA_TARGETS`, remove its unconditional append, and clear an existing cache entry (`list(REMOVE_ITEM)` + `set(... CACHE ... FORCE)` or documented `build-riscv32` configure); keep the explicit branch; config without `xtensa-esp32-elf-gcc` skips cleanly.
+- [x] **Step 5: Build.** `cmake -B build -DGS_EXTRA_TARGETS="aarch64-linux;aarch64-none;esp32-none"` (explicit riscv target only if asked); `cmake --build build -j8`; verify archive, `crt0.o` `e_machine 0x5e`, `link.ld`, `nm -u` of a probe. `crt0.S` uses the literal-pool pattern: `j .Lbody; .literal_position; .literal .Lstack, _stack_top; .Lbody: l32r a1, .Lstack; call0 main; j 1b`; `_start` need not be the first byte, only `e_entry`.
+- [x] **Step 6: Commit.** `libc: add the esp32 xtensa bare target`.
 
 ---
 
@@ -82,11 +82,11 @@
 - Consumes: Task 2 artifacts.
 - Produces: static `esp32-none` PASS, `t_bare32` blink code, no qemu.
 
-- [ ] **Step 1: Fixture.** On `__XTENSA__` (no `GS_BARE_QEMU`), configure GPIO2 (enable/output) and toggle with a fixed constant busy-loop period; `GS_LED_ACTIVE_LOW` is a build-time macro, default 0; on failure blink a distinct fast pattern; keep the qemu UART/sifive_test branch for `riscv32-none`; no strdup/malloc/stdio.
-- [ ] **Step 2: check.py.** Key bare fixtures by target name: `esp32-none -> t_bare32`. `bare_tools` requires `xtensa-esp32-elf-objdump` **instead of** `llvm-objdump` when `arch == "xtensa"`; `dis_for(spec)` selects it for Xtensa, `objdump` for x86, `llvm-objdump` otherwise; require Machine Xtensa, Entry `_start`, `.data`/`.bss`, no RWX, `call0 main`, `l8ui`/`s8i` copy, `s8i` zero, no `syscall`, no soft-float/libgcc helpers, empty `nm -u`. No qemu step for `esp32-none`.
-- [ ] **Step 3: RED/GREEN.** `check.py --target esp32-none` fails before the branch and passes after; `t_bare32` static ELF32 Xtensa.
-- [ ] **Step 4: Regression.** x86/aarch64/bare/riscv32 (explicit) and `t_bare32` qemu RISC-V.
-- [ ] **Step 5: Commit.** `test: accept the esp32 bare target`.
+- [x] **Step 1: Fixture.** On `__XTENSA__` (no `GS_BARE_QEMU`), configure GPIO2 (enable/output) and toggle with a fixed constant busy-loop period; `GS_LED_ACTIVE_LOW` is a build-time macro, default 0; on failure blink a distinct fast pattern; keep the qemu UART/sifive_test branch for `riscv32-none`; no strdup/malloc/stdio.
+- [x] **Step 2: check.py.** Key bare fixtures by target name: `esp32-none -> t_bare32`. `bare_tools` requires `xtensa-esp32-elf-objdump` **instead of** `llvm-objdump` when `arch == "xtensa"`; `dis_for(spec)` selects it for Xtensa, `objdump` for x86, `llvm-objdump` otherwise; require Machine Xtensa, Entry `_start`, `.data`/`.bss`, no RWX, `call0 main`, `l8ui`/`s8i` copy, `s8i` zero, no `syscall`, no soft-float/libgcc helpers, empty `nm -u`. No qemu step for `esp32-none`.
+- [x] **Step 3: RED/GREEN.** `check.py --target esp32-none` fails before the branch and passes after; `t_bare32` static ELF32 Xtensa.
+- [x] **Step 4: Regression.** x86/aarch64/bare/riscv32 (explicit) and `t_bare32` qemu RISC-V.
+- [x] **Step 5: Commit.** `test: accept the esp32 bare target`.
 
 ---
 
@@ -101,10 +101,10 @@
 - Consumes: Task 2 archive, Task 3 fixture.
 - Produces: a measured ESP32 map, a chosen two-stage load strategy, exact `esptool write_flash` offsets, GPIO2 level, and a commit for any map/script fix.
 
-- [ ] **Step 1: Build a raw image.** Use the call0 `crt0`/`link.ld`; convert with `esptool elf2image`; inspect with `esptool image-info`.
-- [ ] **Step 2: Choose the load strategy.** ROM loads `BOOTLOADER_FLASH_OFFSET 0x1000`; a raw app at `0x10000` is not started by ROM. Use the ESP-IDF bootloader at `0x1000` + partition table at `0x8000` + app at `0x10000`, or write a minimal second stage; document the prerequisite bootloader build/binary and the exact `write_flash` offsets in the report. The IDF 6.3 bootloader also requires `esp_app_desc_t` (magic `0xABCD5432`) at the first bytes of the app's DROM segment; `crt0.S` emits it and `link.ld` places it first in `.rodata`.
-- [ ] **Step 3: Flash and observe.** Flash `/dev/ttyUSB0` (ESP32-D0WD-V3); reset; confirm GPIO2 responds and record the active level with its evidence (board schematic, pinout references, or a probe). Rebuild with `-DGS_LED_ACTIVE_LOW=<measured>` if it differs from the default; keep the measured value as the committed default in `t_bare32.c`. If the ROM console appears, adjust the image/offset and repeat.
-- [ ] **Step 4: Commit.** Commit the measured `GS_LED_ACTIVE_LOW` default with any `crt0.S`/`link.ld`/map fix as `libc: fix the esp32 image map` (subject <=72, body <=2 sentences); Task 5 is blocked until this commit exists. No commit if the measured map equals Task 2's and the default is already active low.
+- [x] **Step 1: Build a raw image.** Use the call0 `crt0`/`link.ld`; convert with `esptool elf2image`; inspect with `esptool image-info`.
+- [x] **Step 2: Choose the load strategy.** ROM loads `BOOTLOADER_FLASH_OFFSET 0x1000`; a raw app at `0x10000` is not started by ROM. Use the ESP-IDF bootloader at `0x1000` + partition table at `0x8000` + app at `0x10000`, or write a minimal second stage; document the prerequisite bootloader build/binary and the exact `write_flash` offsets in the report. The IDF 6.3 bootloader also requires `esp_app_desc_t` (magic `0xABCD5432`) at the first bytes of the app's DROM segment; `crt0.S` emits it and `link.ld` places it first in `.rodata`.
+- [x] **Step 3: Flash and observe.** Flash `/dev/ttyUSB0` (ESP32-D0WD-V3); reset; confirm GPIO2 responds and record the active level with its evidence (board schematic, pinout references, or a probe). Rebuild with `-DGS_LED_ACTIVE_LOW=<measured>` if it differs from the default; keep the measured value as the committed default in `t_bare32.c`. If the ROM console appears, adjust the image/offset and repeat.
+- [x] **Step 4: Commit.** Commit the measured `GS_LED_ACTIVE_LOW` default with any `crt0.S`/`link.ld`/map fix as `libc: fix the esp32 image map` (subject <=72, body <=2 sentences); Task 5 is blocked until this commit exists. No commit if the measured map equals Task 2's and the default is already active low.
 
 ---
 
@@ -120,7 +120,7 @@
 - Consumes: all previous tasks.
 - Produces: docs with the Xtensa target, GPIO2, flash command, frozen riscv32 status; final gates.
 
-- [ ] **Step 1: Docs.** Name `esp32-none`, call0, core subset, GPIO2, image/flash, no qemu; mark `riscv32-none` frozen with its 7 PASS history.
-- [ ] **Step 2: Final gates.** `cmake --build`; x86 134; aarch64-linux 134; aarch64-none 6; `esp32-none` static PASS; explicit riscv32 build in a separate build dir (`cmake -B build-riscv32 -DGS_EXTRA_TARGETS="riscv32-none"`) -> 7 PASS; `targets_test.py`, `libc_discover_test.py`, `harness_target_test.py`, `gen_targets.py --check`, `git diff --check`.
-- [ ] **Step 3: Commit.** `docs: record the esp32 xtensa target`.
-- [ ] **Step 4: Report.** Toolchain versions, image/flash command, GPIO2 level, measured sizes, limitations.
+- [x] **Step 1: Docs.** Name `esp32-none`, call0, core subset, GPIO2, image/flash, no qemu; mark `riscv32-none` frozen with its 7 PASS history.
+- [x] **Step 2: Final gates.** `cmake --build`; x86 134; aarch64-linux 134; aarch64-none 6; `esp32-none` static PASS; explicit riscv32 build in a separate build dir (`cmake -B build-riscv32 -DGS_EXTRA_TARGETS="riscv32-none"`) -> 7 PASS; `targets_test.py`, `libc_discover_test.py`, `harness_target_test.py`, `gen_targets.py --check`, `git diff --check`.
+- [x] **Step 3: Commit.** `docs: record the esp32 xtensa target`.
+- [x] **Step 4: Report.** Toolchain versions, image/flash command, GPIO2 level, measured sizes, limitations.
