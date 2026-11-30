@@ -285,8 +285,20 @@ def check_frozen_riscv():
     require("riscv32-none" not in names,
             "the default GS_EXTRA_TARGETS still names the frozen "
             "riscv32-none")
+    # The exact-old-default migration must stay conditional: an
+    # unconditional removal would also delete an explicit
+    # -DGS_EXTRA_TARGETS=riscv32-none and silently break the explicit
+    # build the freeze promises to keep. This static check only proves
+    # the guard is present; a functional configure is exercised by the
+    # explicit riscv32 build in the task report.
+    require(re.search(
+        r'if\(GS_EXTRA_TARGETS STREQUAL "[^"]*"\)\s*'
+        r'list\(REMOVE_ITEM GS_EXTRA_TARGETS "riscv32-none"\)', text),
+        "the riscv32-none cache migration is not guarded by an old-default "
+        "comparison: an explicit -DGS_EXTRA_TARGETS=riscv32-none would be "
+        "removed too")
     print("PASS frozen riscv32-none: still in the table, not in the "
-          "default GS_EXTRA_TARGETS")
+          "default GS_EXTRA_TARGETS; migration is conditional")
 
 
 def check_generator():

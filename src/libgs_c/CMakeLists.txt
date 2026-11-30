@@ -221,8 +221,9 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         # Xtensa LX6 bare core: the same five-source subset, with the
         # software sqrt because the LX6 FPU is single-precision and rfr
         # needs CP0, which crt0 enables before main. The link.ld beside
-        # crt0.S is the provisional ESP32 map (IROM 0x400D0020, DRAM
-        # 0x3FFB0000); Task 4 measures it and owns corrections.
+        # crt0.S is the provisional ESP32 map (IROM 0x400D0020, DROM
+        # 0x3F400020 for .rodata, DRAM 0x3FFB0000); Task 4 measures it
+        # and owns corrections.
         gs_check_target_sources("${gs_extra}"
             "${GS_TARGET_ESP32_NONE_LIB_SOURCES}")
         if(NOT GS_XTENSA_CC_PROGRAM)

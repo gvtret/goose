@@ -77,10 +77,14 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 - `src/libgs_c/CMakeLists.txt`: `GS_XTENSA_CC` + dispatch.
 - `arch/xtensa/crt0.S`: call0-паттерн с literal pool:
   `j .Lbody; .literal_position; .literal .Lstack, _stack_top; .Lbody: l32r a1, .Lstack; call0 main; j 1b`; далее stack, `.data` copy, `.bss` zero, `main`, `wfi`, включение CP0 FPU. `_start` не обязан быть первым байтом; важен `e_entry`.
-- `link.ld`: ESP32 flash-mapped `.literal` затем `.text` at `0x400D0020`,
-  DRAM `.data`/`.bss` at `0x3FFB0000`, RX/RW, no RWX, 64K stack. `.literal`
-  обязателен: с `-mlongcalls`/`-mtext-section-literals` литералы попадают
-  в `.literal`, и скрипт без него падает с `l32r: literal placed after use`.
+- `link.ld`: ESP32 flash-mapped `.literal` затем `.text` at `0x400D0020`
+  (RX), `.rodata` в DROM at `0x3F400020` (R), DRAM `.data`/`.bss` at
+  `0x3FFB0000` (RW), no RWX, 64K stack. `.rodata` не в IROM: на ESP32
+  instruction memory допускает только выровненный 32-битный доступ, а
+  строковые литералы и байтовые таблицы читаются `l8ui` через data bus,
+  поэтому ESP-IDF держит rodata в `drom0_0_seg`. `.literal` обязателен: с
+  `-mlongcalls`/`-mtext-section-literals` литералы попадают в `.literal`,
+  и скрипт без него падает с `l32r: literal placed after use`.
 - `t_bare32`/`t_blink32.c`: GPIO2 enable/output toggles; `GS_BARE_QEMU`
   not used; UART0 `0x3FF40000` for debug.
 - `check.py --target esp32-none`: static ELF32 Xtensa, Entry, sections,

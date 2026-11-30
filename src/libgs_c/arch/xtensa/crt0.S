@@ -1,8 +1,9 @@
 /* Bare-metal entry point for the esp32-none target: the ESP32-D0WD-V3
- * (Xtensa LX6) runs a program from the flash-mapped IROM range
- * (0x400D0020, link.ld) while .data, .bss and the stack live in DRAM
- * (0x3FFB0000). The ROM loads a second-stage image at 0x1000; the
- * bootloader then copies each ELF segment to its own address.
+ * (Xtensa LX6) runs code from the flash-mapped IROM range (0x400D0020,
+ * link.ld), reads .rodata from flash-mapped DROM (0x3F400020), and keeps
+ * .data, .bss and the stack in DRAM (0x3FFB0000). The ROM loads a
+ * second-stage image at 0x1000; the bootloader maps the flash segments
+ * and copies the DRAM segment to its own address.
  *
  * The call0 ABI keeps the return address in a0 and manages no register
  * windows, so a bare entry point needs no window setup and no WINDOWBASE
@@ -37,6 +38,14 @@ _start:
     .literal .Lbss_start, __bss_start
     .literal .Lbss_end, _end
 .Lbody:
+    /* Mask interrupts before touching any state: the bootloader may
+     * leave PS.INTLEVEL below 15, and VECBASE points at a vector table
+     * this image does not provide, so an interrupt taken now would jump
+     * into unmapped memory. Level 15 is the architectural maximum; the
+     * old PS lands in a2 and is not needed. A program that wants
+     * interrupts lowers the level itself once its vectors exist. */
+    rsil a2, 15
+
     /* SP from the top of the .stack section, forced to 16-byte
      * alignment as the call0 ABI requires at every call boundary. A
      * register holds the mask: Xtensa has no immediate AND. */
@@ -47,8 +56,10 @@ _start:
     /* Copy .data from its load address to its virtual address. On this
      * target the linker keeps LMA == VMA (elf2image copies the DRAM
      * segment itself), so the loop moves each byte onto itself; it stays
-     * because the same stub shape serves a split LMA/VMA map too. A byte
-     * loop is enough: the section is tiny and no alignment or tail-size
+     * because the same stub shape serves a map that splits the load and
+     * virtual addresses inside RAM. It never runs from flash: the .data
+     * bytes are already in DRAM by the time crt0 executes. A byte loop
+     * is enough: the section is tiny and no alignment or tail-size
      * assumption can make it skip a final partial byte. bgeu is the
      * semantically right test for two addresses. */
     l32r a2, .Ldata_load
