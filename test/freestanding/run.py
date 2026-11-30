@@ -191,6 +191,8 @@ def build(exe, name, target):
     # never executes a bare fixture; check.py runs the qemu command.
     if bare and spec["qemu"].startswith("qemu-system"):
         cflags = cflags + ["-DGS_BARE_QEMU=1"]
+    elif bare and target == "esp32-none":
+        cflags = cflags + ["-DGS_BARE_ESP32=1"]
     tail = [src, crt0]
     if link_ld:
         tail.append("-Wl,-T," + link_ld)

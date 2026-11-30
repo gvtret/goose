@@ -14,18 +14,19 @@ separate pre-merge check. The program gates accept only --exe
 build/goose: run.py drives them with build/goose, and the math gate
 also depends on the target's libgs_c.a and crt0.o
 (test/freestanding/targets.py: libc_dir). The bare targets
-(aarch64-none, riscv32-none; their crt0 field is a linker-script flag)
-get their own section: no goose program is compiled, no chroot and no
-hosted math, but the prebuilt archive is assembled, the built fixture's
-ELF is machine-checked and, when the target's spec names a static
-system emulator, the fixture is executed under it (check.py: bare_check,
-check_bare_run). A tool the gates run by name - readelf, strace, ar,
-the target's qemu, the disassembler - has to be installed: check.py
-fails up front otherwise, it never skips past a missing one. That list
-also holds two compilers: the target's own (its table default_cc, or
-$CC for the default target) and the aarch64 cross gcc the ABI probe
-compiles with - the probe runs on every target, so an x86-only
-machine hits this early requirement by design, not by accident.
+(aarch64-none, riscv32-none, esp32-none; their crt0 field is a
+linker-script flag) get their own section: no goose program is
+compiled, no chroot and no hosted math, but the prebuilt archive is
+assembled, the built fixture's ELF is machine-checked and, when the
+target's spec names a static system emulator, the fixture is executed
+under it (check.py: bare_check, check_bare_run). A tool the gates run
+by name - readelf, strace, ar, the target's qemu, the disassembler -
+has to be installed: check.py fails up front otherwise, it never skips
+past a missing one. That list also holds two compilers: the target's
+own (its table default_cc, or $CC for the default target) and the
+aarch64 cross gcc the ABI probe compiles with - the probe runs on every
+target, so an x86-only machine hits this early requirement by design,
+not by accident.
 """
 
 import argparse
@@ -44,12 +45,13 @@ BUILD = os.path.join(ROOT, "build")
 RUN = os.path.join(HERE, "run.py")
 
 # The bare fixture per target name, not per arch: aarch64-none and
-# riscv32-none write different outputs, and a future esp32c3-none will
-# have its own GPIO path. A missing key is a hard failure, not a fallback
-# to another target's fixture.
+# riscv32-none write different outputs, and esp32-none shares t_bare32
+# but selects its own GPIO2/UART0 path through GS_BARE_ESP32. A missing
+# key is a hard failure, not a fallback to another target's fixture.
 BARE_FIXTURES = {
     "aarch64-none": "t_bare",
     "riscv32-none": "t_bare32",
+    "esp32-none": "t_bare32",
 }
 
 FIXTURES = [
@@ -232,6 +234,21 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def dis_for(spec):
+    """The disassembler that reads this target's objects and images. GNU
+    objdump reads x86-64 natively; the Xtensa binutils must be the
+    cross objdump, because llvm-objdump aborts on an Xtensa ELF and the
+    host GNU objdump may not carry the Xtensa target; everything else
+    (aarch64, riscv32) is read by llvm-objdump, which the host's GNU
+    objdump cannot decode everywhere."""
+    arch = spec["arch"]
+    if arch == "x86_64":
+        return "objdump"
+    if arch == "xtensa":
+        return "xtensa-esp32-elf-objdump"
+    return "llvm-objdump"
+
+
 def required_tools(spec):
     """The tools the gates below run by name for this target. check.py
     checks them before anything else: a missing required tool is a
@@ -244,7 +261,7 @@ def required_tools(spec):
     tools = [fixture_run.cc_for(spec["name"]),
              targets.TARGETS["aarch64-linux"]["default_cc"]]
     tools += ["file", "readelf", "nm", "ldd", "strace", "ar"]
-    tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
+    tools.append(dis_for(spec))
     if spec["qemu"]:
         tools.append(spec["qemu"])
     return list(dict.fromkeys(tools))  # keep order, drop the duplicate cc
@@ -258,7 +275,7 @@ def bare_tools(spec):
     emulator: check.py runs the fixture under it to prove the UART
     handshake and exit path. A missing tool is still a FAIL."""
     tools = [fixture_run.cc_for(spec["name"]), "file", "readelf", "nm", "ar"]
-    tools.append("objdump" if spec["arch"] == "x86_64" else "llvm-objdump")
+    tools.append(dis_for(spec))
     if spec.get("qemu", "").startswith("qemu-system"):
         tools.append(spec["qemu"])
     return list(dict.fromkeys(tools))
@@ -410,6 +427,21 @@ def check_bare_manifest(lib_dir, spec):
           % (spec["name"], len(manifest)))
 
 
+def section_span(exe):
+    """{name: (addr, size)} of the sections readelf -SW prints, in bytes.
+    readelf prints the section numbers in hex without a 0x prefix; the
+    parse is strict enough to skip the header lines and the key below."""
+    spans = {}
+    pattern = re.compile(r"^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9A-Fa-f]+)\s+"
+                         r"[0-9A-Fa-f]+\s+([0-9A-Fa-f]+)\s+")
+    for line in readelf(exe, "-SW").splitlines():
+        match = pattern.match(line)
+        if match:
+            spans[match.group(1)] = (int(match.group(2), 16),
+                                     int(match.group(3), 16))
+    return spans
+
+
 def check_bare_program(exe, spec):
     """The static checks of the built bare fixture: the ELF itself has
     to prove the skeleton. Every check below is a real property of the
@@ -451,11 +483,15 @@ def check_bare_program(exe, spec):
             "Entry point 0x%x is not _start at 0x%x" % (entry, start))
 
     # The section names must be exact: a substring test would accept
-    # `.bssnothing` for `.bss` and say nothing about `.data`.
+    # `.bssnothing` for `.bss` and say nothing about `.data`. Xtensa also
+    # keeps its read-only strings and byte tables in .rodata so a byte
+    # load goes through the data bus (see link.ld).
     sections = readelf(exe, "-S")
     section_names = set(re.findall(r"^\s*\[\s*\d+\]\s+(\S+)", sections,
                                    re.MULTILINE))
-    for section in (".data", ".bss"):
+    required = (".data", ".bss", ".rodata") if spec["arch"] == "xtensa" \
+        else (".data", ".bss")
+    for section in required:
         require(section in section_names,
                 "readelf -S has no %s section:\n" % section + sections)
 
@@ -468,24 +504,68 @@ def check_bare_program(exe, spec):
              if line.split()[:1] == ["LOAD"]]
     rx = [fields for fields in loads if " ".join(fields[6:-1]) == "R E"]
     rw = [fields for fields in loads if " ".join(fields[6:-1]) == "RW"]
-    require(len(loads) == 2 and len(rx) == 1 and len(rw) == 1,
-            "expected one RX and one RW LOAD segment, got:\n" + programs)
 
-    # The linker script must load .data at its LMA, not in place: with
-    # PhysAddr == VirtAddr the copy in crt0 would read unrelated memory.
     data_start = syms["__data_start"]
     data_end = syms["__data_end"]
     load_start = syms["__data_load_start"]
     require(data_start < data_end, "__data_start >= __data_end")
-    require(load_start != data_start,
-            ".data is loaded in place: no copy is proven")
-    require(any(int(fields[2], 16) == data_start
-                and int(fields[3], 16) == load_start for fields in rw),
-            "no RW LOAD maps PhysAddr __data_load_start 0x%x to "
-            "VirtAddr __data_start 0x%x:\n" % (load_start, data_start)
-            + programs)
 
-    dis = "objdump" if spec["arch"] == "x86_64" else "llvm-objdump"
+    if spec["arch"] == "xtensa":
+        # ESP32/Xtensa: the image is three windows - IROM (code) at
+        # 0x400D0020, DROM (rodata) at 0x3F400020 and DRAM (.data/.bss)
+        # at 0x3FFB0000. esptool's elf2image copies every LOAD to its
+        # own address, so PhysAddr == VirtAddr on the RW LOAD is the
+        # contract here and the split-LMA assertion below does not
+        # apply. An empty .rodata leaves a zero-size R PHDR at address 0
+        # that elf2image drops, so exactly three LOADs cannot be
+        # demanded for every fixture: the R window is required, and
+        # pinned to 0x3F400020, only when .rodata has bytes.
+        ronly = [fields for fields in loads
+                 if " ".join(fields[6:-1]) == "R"]
+        require(entry == 0x400d0020 and start == 0x400d0020,
+                "the ESP32 entry is 0x%x and _start is 0x%x, expected both "
+                "at 0x400d0020 (the first byte of the IROM segment)"
+                % (entry, start))
+        require(len(rx) == 1 and int(rx[0][2], 16) == 0x400d0020,
+                "expected one RX LOAD at 0x400d0020, got:\n" + programs)
+        require(len(rw) == 1 and int(rw[0][2], 16) == 0x3ffb0000,
+                "expected one RW LOAD at 0x3ffb0000, got:\n" + programs)
+        require(len(rx) + len(rw) + len(ronly) == len(loads),
+                "a LOAD carries permissions other than R, R E or RW:\n"
+                + programs)
+        require(len(ronly) <= 1, "more than one R-only LOAD:\n" + programs)
+        require(int(rw[0][2], 16) == int(rw[0][3], 16),
+                "the ESP32 RW LOAD has PhysAddr != VirtAddr; the "
+                "bootloader copies the DRAM segment from its own "
+                "address:\n" + programs)
+        rodata_addr, rodata_size = section_span(exe).get(".rodata", (0, 0))
+        require(rodata_addr == 0x3f400020,
+                "readelf -S puts .rodata at 0x%x, expected 0x3f400020 "
+                "(DROM)" % rodata_addr)
+        if rodata_size:
+            require(len(ronly) == 1 and int(ronly[0][2], 16) == 0x3f400020,
+                    "a non-empty .rodata needs one R LOAD at 0x3f400020:\n"
+                    + programs)
+        else:
+            require(all(int(fields[5], 16) == 0 for fields in ronly),
+                    "an empty .rodata still produced a non-empty R LOAD:\n"
+                    + programs)
+    else:
+        require(len(loads) == 2 and len(rx) == 1 and len(rw) == 1,
+                "expected one RX and one RW LOAD segment, got:\n" + programs)
+
+        # The linker script must load .data at its LMA, not in place:
+        # with PhysAddr == VirtAddr the copy in crt0 would read
+        # unrelated memory.
+        require(load_start != data_start,
+                ".data is loaded in place: no copy is proven")
+        require(any(int(fields[2], 16) == data_start
+                    and int(fields[3], 16) == load_start for fields in rw),
+                "no RW LOAD maps PhysAddr __data_load_start 0x%x to "
+                "VirtAddr __data_start 0x%x:\n" % (load_start, data_start)
+                + programs)
+
+    dis = dis_for(spec)
     proc = run([dis, "-d", exe])
     require(proc.returncode == 0, "%s -d failed: %s"
             % (dis, proc.stderr.strip()))
@@ -504,6 +584,38 @@ def check_bare_program(exe, spec):
                 "_start has no .bss zeroing loop:\n" + start_body)
         require(re.search(r"\becall\b", text) is None,
                 "the disassembly calls ecall, which a bare target cannot have")
+        for helper in ("__adddf3", "__mulsf3", "__divdf3", "__floatdidf",
+                       "__truncdfsf2", "__udivdi3", "__umoddi3", "__multi3"):
+            require(helper not in text,
+                    "the disassembly references " + helper)
+    elif spec["arch"] == "xtensa":
+        # Xtensa/ESP32 (call0): call0 into main, l8ui/s8i in the .data
+        # copy loop, s8i a0 for the .bss zeroing loop, rsil masking, the
+        # wsr.cpenable/rsync that enable the LX6 FPU before the first
+        # rfr, and no syscall/entry/retw or soft-float/libgcc helper.
+        # xtensa objdump prints target addresses without a 0x prefix.
+        require(re.search(r"\bcall0\s+(?:0x)?[0-9a-fA-F]+\s+<main>", text)
+                is not None,
+                "the disassembly has no call0 into main:\n" + text)
+        start_body = text.split("<main>")[0]
+        require(re.search(r"\bl8ui\b", start_body) is not None
+                and re.search(r"\bs8i\b", start_body) is not None,
+                "_start has no .data copy loop:\n" + start_body)
+        require(re.search(r"\bs8i\s+a0\b", start_body) is not None,
+                "_start has no .bss zeroing loop:\n" + start_body)
+        require(re.search(r"\brsil\b", start_body) is not None,
+                "_start does not mask interrupts with rsil:\n" + start_body)
+        require(re.search(r"\bwsr\.cpenable\b", text) is not None,
+                "the disassembly never enables the FPU coprocessor:\n"
+                + text)
+        require(re.search(r"\brsync\b", text) is not None,
+                "the disassembly has no rsync after wsr.cpenable:\n" + text)
+        for pattern, mnemonic in ((r"\bsyscall\b", "syscall"),
+                                  (r"\bentry\b", "entry"),
+                                  (r"\bretw\b", "retw")):
+            require(re.search(pattern, text) is None,
+                    "the disassembly has %s, which a call0 bare target "
+                    "cannot have" % mnemonic)
         for helper in ("__adddf3", "__mulsf3", "__divdf3", "__floatdidf",
                        "__truncdfsf2", "__udivdi3", "__umoddi3", "__multi3"):
             require(helper not in text,
