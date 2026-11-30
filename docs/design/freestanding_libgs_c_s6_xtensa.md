@@ -1,7 +1,7 @@
 # libgs_c S6: 32-bit freestanding на ESP32 (Xtensa LX6)
 
 Дата: 2026-11-30.
-Статус: предложение, требуется правка S5-плана и подтверждение.
+Статус: согласовано 2026-11-30; план S6 исправлен после ревью.
 Связанные документы: `docs/design/freestanding_libgs_c_s5_riscv32.md`,
 `docs/design/freestanding_libgs_c.md`.
 
@@ -90,12 +90,13 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 
 ## 6. План задач (черновик)
 
-1. Data-model spike: compile `min.c`/`sieve.c` and core subset with
-   `xtensa-esp32-elf-gcc`; record 64-bit/soft-float/windowed-ABI blockers.
-2. `esp32-none` target + core archive + CMake dispatch (map/script may be temporary).
-3. Image/map/bootloader: `esptool elf2image`, `write_flash`, ROM/bootloader, GPIO2;
-   Task 3 owns `crt0.S`/`link.ld` fixes and commits them.
-4. `t_bare32` GPIO2 + static gate + mandatory hardware blink.
+1. Xtensa call0 data-model spike: `min.c`/`sieve.c`, core subset,
+   `rfr`/CPENABLE, literal-pool link probe.
+2. `esp32-none` target + core archive + CMake dispatch (map/script may be
+   temporary).
+3. `t_bare32` GPIO2 + static gate (`dis_for`/xtensa objdump), no qemu.
+4. Image/map/bootloader: `esptool elf2image`, `write_flash`, ROM/bootloader,
+   GPIO2; this task owns `crt0.S`/`link.ld`/map fixes and commits them.
 5. Docs/CI/regression x86/aarch64/riscv32-frozen.
 
 ## 7. Приёмка

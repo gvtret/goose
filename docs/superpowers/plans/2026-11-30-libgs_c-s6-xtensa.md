@@ -18,7 +18,7 @@
 - `riscv32-none` is **frozen**: keep its target table and CMake branch, but remove it from the default `GS_EXTRA_TARGETS` and its unconditional append; it builds only when explicitly named. Do not delete its sources or historical reports.
 - Xtensa: call0 ABI only; no windowed-register code, no ESP-IDF/FreeRTOS, no ROM calls. `-mabi=call0 -mlongcalls -mtext-section-literals`; `link.ld` must put `.literal` before `.text` (otherwise `l32r: literal placed after use`). `xtensa-esp-elf-nm -u` (alias `xtensa-esp32-elf-nm`) of the final image must be empty; no `__udivdi3`, `__umoddi3`, `__multi3`, soft-float helpers. `sqrt_soft.c` uses `rfr`; `crt0` must enable the LX6 FPU coprocessor (CPENABLE) or the first sqrt faults.
 - ESP32 map: flash-mapped `.literal` + `.text` at `0x400D0020`, DRAM `.data`/`.bss` at `0x3FFB0000`, 64 KiB stack. The ROM loads at `BOOTLOADER_FLASH_OFFSET 0x1000`; a two-stage bootloader (ESP-IDF or minimal second stage) is required for an app at `0x10000`. Task 4 owns `crt0.S`/`link.ld`/map and has its own commit; Task 5 waits for its report.
-- GPIO2 is the LED; `GS_LED_ACTIVE_LOW` defaults to active low and is confirmed on hardware.
+- GPIO2 is the LED; `GS_LED_ACTIVE_LOW` is a build-time constant, default active low; Task 4 measures the board's actual level and records it. The blink period is a fixed constant, and a failure is shown as a faster blink pattern.
 - No new program fixture: `t_bare32` is the bare fixture. x86 134, aarch64-linux 134, aarch64-none 6, frozen riscv32 7 PASS when explicitly built.
 - Code comments English; documents Russian; ASCII + Cyrillic only.
 
@@ -82,8 +82,8 @@
 - Consumes: Task 2 artifacts.
 - Produces: static `esp32-none` PASS, `t_bare32` blink code, no qemu.
 
-- [ ] **Step 1: Fixture.** On `__XTENSA__` (no `GS_BARE_QEMU`), configure GPIO2 (enable/output) and toggle with a busy-loop delay; keep the qemu UART/sifive_test branch for `riscv32-none`; return distinct failure codes. No strdup/malloc/stdio.
-- [ ] **Step 2: check.py.** Key bare fixtures by target name: `esp32-none -> t_bare32`. For `arch == "xtensa"`, use `xtensa-esp32-elf-objdump`; require Machine Xtensa, Entry `_start`, `.data`/`.bss`, no RWX, `call0 main`, `l8ui`/`s8i` copy, `s8i` zero, no `syscall`, no soft-float/libgcc helpers, empty `nm -u`. No qemu step for `esp32-none`.
+- [ ] **Step 1: Fixture.** On `__XTENSA__` (no `GS_BARE_QEMU`), configure GPIO2 (enable/output) and toggle with a fixed constant busy-loop period; `GS_LED_ACTIVE_LOW` is a build-time macro, default 1; on failure blink a distinct fast pattern; keep the qemu UART/sifive_test branch for `riscv32-none`; no strdup/malloc/stdio.
+- [ ] **Step 2: check.py.** Key bare fixtures by target name: `esp32-none -> t_bare32`. `bare_tools` adds `xtensa-esp32-elf-objdump`; `dis_for(spec)` selects it for Xtensa, `objdump` for x86, `llvm-objdump` otherwise; require Machine Xtensa, Entry `_start`, `.data`/`.bss`, no RWX, `call0 main`, `l8ui`/`s8i` copy, `s8i` zero, no `syscall`, no soft-float/libgcc helpers, empty `nm -u`. No qemu step for `esp32-none`.
 - [ ] **Step 3: RED/GREEN.** `check.py --target esp32-none` fails before the branch and passes after; `t_bare32` static ELF32 Xtensa.
 - [ ] **Step 4: Regression.** x86/aarch64/bare/riscv32 (explicit) and `t_bare32` qemu RISC-V.
 - [ ] **Step 5: Commit.** `test: accept the esp32 bare target`.
@@ -102,7 +102,7 @@
 - Produces: a measured ESP32 map, a chosen two-stage load strategy, exact `esptool write_flash` offsets, GPIO2 level, and a commit for any map/script fix.
 
 - [ ] **Step 1: Build a raw image.** Use the call0 `crt0`/`link.ld`; convert with `esptool elf2image`; inspect with `esptool image-info`.
-- [ ] **Step 2: Choose the load strategy.** ROM loads `BOOTLOADER_FLASH_OFFSET 0x1000`; a raw app at `0x10000` is not started by ROM. Use the ESP-IDF bootloader at `0x1000` + app at `0x10000`, or write a minimal second stage; document the choice and offsets in the report.
+- [ ] **Step 2: Choose the load strategy.** ROM loads `BOOTLOADER_FLASH_OFFSET 0x1000`; a raw app at `0x10000` is not started by ROM. Use the ESP-IDF bootloader at `0x1000` + partition table at `0x8000` + app at `0x10000`, or write a minimal second stage; document the prerequisite bootloader build/binary and the exact `write_flash` offsets in the report.
 - [ ] **Step 3: Flash and observe.** Flash `/dev/ttyUSB0` (ESP32-D0WD-V3); reset; confirm GPIO2 responds and measure the active level. If the ROM console appears, adjust the image/offset and repeat.
 - [ ] **Step 4: Commit.** Any `crt0.S`/`link.ld`/map fix is committed as `libc: fix the esp32 image map` (subject <=72, body <=2 sentences); Task 5 is blocked until this commit exists. No commit if the measured map equals Task 2's.
 
