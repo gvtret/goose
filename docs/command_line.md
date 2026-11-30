@@ -219,8 +219,9 @@ aarch64-none` runs nothing and needs no emulator: it checks the prebuilt
 bare archive (the cross compiler and `llvm-objdump` are still required),
 links `test/freestanding/t_bare.c` against `link.ld` and checks the
 static ELF. `check.py --target esp32-none` does the same for the Xtensa core:
-the archive and the static ELF are read with
-`xtensa-esp32-elf-objdump` (llvm-objdump aborts on Xtensa), the fixture
+the archive is checked with `ar`/`nm` and the numeric `e_machine`, the
+static ELF is read with `xtensa-esp32-elf-objdump` (llvm-objdump decodes
+Xtensa only partially), the fixture
 must carry three LOAD windows - IROM `0x400D0020` RX, DROM
 `0x3F400020` R starting with the `esp_app_desc_t` magic, DRAM
 `0x3FFB0000` RW - the call0 entry must mask interrupts and enable CP0,

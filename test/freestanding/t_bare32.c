@@ -46,9 +46,10 @@ static void bare_exit(int code) {
  * 160 MHz and 0.2 s at 240 MHz - a visible blink on either clock.
  * GS_LED_ACTIVE_LOW defaults to 0: the DOIT DevKit V1 wires the blue LED
  * on GPIO2 as GPIO2 -> 1k -> LED -> GND, so the LED is lit while the pin
- * is high (the board's schematic and three independent pinout
- * references agree). A board wired the other way overrides it at build
- * time. */
+ * is high. This is reference-derived (the DOIT schematic and the pinout
+ * tables of deepbluembedded, circuitstate and mokxi), not instrumented:
+ * a symmetric blink looks the same at either level, only the phase
+ * changes. A board wired the other way overrides it at build time. */
 #ifndef GS_LED_ACTIVE_LOW
 #define GS_LED_ACTIVE_LOW 0
 #endif
@@ -72,7 +73,7 @@ static void esp32_uart_putc(char c) {
     /* Wait while the TX FIFO has >= 127 bytes queued (bits [23:16]).
      * The mask isolates the count field; shifting yields 0..127. */
     while (((*UART0_STATUS & UART0_TXFIFO_MASK) >> UART0_TXFIFO_SHIFT) >= 127) {
-        /* spin; no timer available before Task 4 calibration. */
+        /* spin; no UART driver and no timer. */
     }
     *UART0_FIFO = (uint32_t)(unsigned char)c;
 }

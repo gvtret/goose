@@ -236,11 +236,13 @@ def require(condition, message):
 
 def dis_for(spec):
     """The disassembler that reads this target's objects and images. GNU
-    objdump reads x86-64 natively; the Xtensa binutils must be the
-    cross objdump, because llvm-objdump aborts on an Xtensa ELF and the
-    host GNU objdump may not carry the Xtensa target; everything else
-    (aarch64, riscv32) is read by llvm-objdump, which the host's GNU
-    objdump cannot decode everywhere."""
+    objdump reads x86-64 natively; the Xtensa binutils must be the cross
+    objdump, because llvm-objdump (LLVM 20.1.8 on the development host)
+    decodes Xtensa only partially: short and extended opcodes come out as
+    <unknown> and branch targets lose their symbol names, so the gate's
+    mnemonics and its <main> anchor cannot be read from that output.
+    Everything else (aarch64, riscv32) is read by llvm-objdump, which the
+    host's GNU objdump cannot decode everywhere."""
     arch = spec["arch"]
     if arch == "x86_64":
         return "objdump"

@@ -19,7 +19,9 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
   `-dumpmachine` -> **`xtensa-esp-elf`** (не `xtensa-esp32-elf`), поэтому
   CMake-инструменты берутся как `xtensa-esp-elf-{ar,ranlib,nm}`; алиасы
   `xtensa-esp32-elf-*` тоже есть. Дизассемблер - `xtensa-esp32-elf-objdump`,
-  не `llvm-objdump` (он падает на Xtensa ELF). `esptool 5.7.0` видит плату
+  не `llvm-objdump`: LLVM 20.1.8 декодирует Xtensa частично (короткие и
+  расширенные коды - `<unknown>`, у ветвлений нет имён символов), поэтому
+  якоря гейта `call0 <main>`, `rsil`, `s8i a0` по нему не читаются. `esptool 5.7.0` видит плату
   на `/dev/ttyUSB0`;
 - `goose -o min.c` и `sieve.c` компилируются `xtensa-esp32-elf-gcc -mlongcalls
   -ffreestanding -fno-builtin ... -c` в ELF32 Xtensa. Это подтверждает
@@ -61,7 +63,7 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
 - ESP32 image header/flash offset: `esptool elf2image` + `write_flash`;
   bootloader/ROM constraints надо измерить.
 - qemu не эмулирует ESP32; аппаратная приёмка обязательна.
-- GPIO2 DevKitV1: blue LED подключён `GPIO2 -> 1k -> LED -> GND`, active high; `GS_LED_ACTIVE_LOW` - build-time константа (default 0), не измерение на ходу.
+- GPIO2 DevKitV1: blue LED подключён `GPIO2 -> 1k -> LED -> GND`, active high по схеме DOIT и pinout-таблицам deepbluembedded/circuitstate/mokxi; `GS_LED_ACTIVE_LOW` - build-time константа (default 0). Это reference-derived, не инструментальное измерение: симметричный blink при любой полярности выглядит одинаково, меняется только фаза.
 - FreeRTOS/ESP-IDF не используются; ROM-функции не вызываются.
 
 ## 5. Архитектура
@@ -117,8 +119,10 @@ S5 был спроектирован под ESP32-C3 (RV32IMC). Фактичес
   Измерено: IROM `0x400D0020` (RX), DROM `0x3F400020` (R, первые 256
   байт - `esp_app_desc_t` с magic `0xABCD5432`), DRAM `0x3FFB0000` (RW);
   IDF bootloader `0x1000`, partition table `0x8000`, app `0x10000`.
-- GPIO2 blinks at a fixed period; active level documented: DOIT DevKit V1
-  `GPIO2 -> 1k -> LED -> GND`, active high (`GS_LED_ACTIVE_LOW 0`).
+- GPIO2 blinks at a fixed period; active level documented as
+  reference-derived: DOIT DevKit V1 `GPIO2 -> 1k -> LED -> GND`, active
+  high (`GS_LED_ACTIVE_LOW 0`); a symmetric blink does not distinguish
+  the level, only the phase.
 - Сборка: `xtensa-esp32-elf-gcc` 16.2.0, `esptool` 5.7.0; образ
   принимается bootloader'ом, UART `ok bare32` после всех контрактов
   фикстуры, без перезагрузок.
