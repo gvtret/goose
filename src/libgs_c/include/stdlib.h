@@ -20,4 +20,8 @@ char *getenv(const char *name);
 int rand(void);
 void srand(unsigned int seed);
 
+/* S7 surface (Task 7 implements atexit, Task 5 implements system). */
+int atexit(void (*function)(void));
+int system(const char *command);
+
 #endif

@@ -39,6 +39,11 @@ int snprintf(char *buf, size_t size, const char *fmt, ...);
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list args);
 int vfprintf(FILE *stream, const char *fmt, va_list args);
 
+/* S7 shell surface (Task 5 implements): /bin/sh -c underneath; the
+ * tests of both run outside chroot, where /bin/sh exists. */
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
+
 int rename(const char *from, const char *to);
 
 #endif

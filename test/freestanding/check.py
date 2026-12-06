@@ -74,8 +74,9 @@ SELFTEST_OUTPUT = {
 }
 
 # posix_selftest: the exact ok-line each covered symbol must print,
-# group -> lines. The set of ok-lines printed in chroot must equal the
-# union of these plus the final line.
+# group -> lines. The chroot run compares its ok-lines as a set against
+# POSIX_SYMBOLS_CHROOT; the mandatory non-chroot run compares against
+# the full POSIX_SYMBOLS.
 POSIX_SYMBOLS = {
     "memory": [
         "ok memory: malloc",
@@ -215,6 +216,23 @@ POSIX_SYMBOLS = {
     ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
+
+# The ok-lines only a non-chroot run can print: system/popen need
+# /bin/sh, named semaphores need /dev/shm, the optional DNS lines need
+# the host's resolver - the empty chroot root has none of these. The
+# owning task adds each of its full-only lines to POSIX_SYMBOLS and to
+# this set in the same commit; every other new line goes to
+# POSIX_SYMBOLS alone and lands in both runs. Empty until Task 3.
+POSIX_SYMBOLS_FULL_ONLY = set()
+
+# The chroot subset: the full set minus the full-only lines, derived as
+# a slice (never a snapshot copy) so a later task cannot leak a
+# full-only line into the chroot expectation by touching only
+# POSIX_SYMBOLS.
+POSIX_SYMBOLS_CHROOT = {
+    group: [line for line in lines if line not in POSIX_SYMBOLS_FULL_ONLY]
+    for group, lines in POSIX_SYMBOLS.items()
+}
 
 
 def fail(message):
@@ -844,30 +862,56 @@ def check_chroot(path, expected, tmp, spec):
             % (name, proc.stdout, expected))
 
 
-def check_posix_selftest(path, tmp, spec):
-    """Run posix_selftest in chroot and compare its ok-lines as a set.
-
-    The comparison is symmetric: a missing symbol line and a stray or
-    misspelled ok-line both fail, so the POSIX_SYMBOLS literal cannot
-    drift from what the fixture actually prints. Exit 0 already proves
-    no FAIL line was printed; the final line rides in the expected set.
-    """
-    proc = chroot_run(path, tmp, spec)
-    require(proc.returncode == 0,
-            "posix_selftest in chroot exited %d:\n%s%s"
-            % (proc.returncode, proc.stdout, proc.stderr))
-    actual = {line for line in proc.stdout.splitlines()
-              if line.startswith("ok ")}
+def posix_expected_lines(expected_groups):
+    """The expected ok-line set: the union of the group lines plus the
+    final line the fixture prints after every group passes."""
     expected = set()
-    for lines in POSIX_SYMBOLS.values():
+    for lines in expected_groups.values():
         expected.update(lines)
     expected.add(POSIX_SELFTEST_FINAL)
+    return expected
+
+
+def check_posix_ok_lines(name, proc, expected):
+    """The symmetric set comparison of one posix_selftest run: a missing
+    symbol line and a stray or misspelled ok-line both fail, so the
+    POSIX_SYMBOLS literals cannot drift from what the fixture actually
+    prints. Exit 0 already proves no FAIL line was printed; the final
+    line rides in the expected set."""
+    require(proc.returncode == 0,
+            "%s exited %d:\n%s%s"
+            % (name, proc.returncode, proc.stdout, proc.stderr))
+    actual = {line for line in proc.stdout.splitlines()
+              if line.startswith("ok ")}
     missing = sorted(expected - actual)
     extra = sorted(actual - expected)
-    require(not missing,
-            "posix_selftest missing ok-lines: " + ", ".join(missing))
-    require(not extra,
-            "posix_selftest unexpected ok-lines: " + ", ".join(extra))
+    require(not missing, "%s missing ok-lines: %s"
+            % (name, ", ".join(missing)))
+    require(not extra, "%s unexpected ok-lines: %s"
+            % (name, ", ".join(extra)))
+
+
+def check_posix_selftest(exe, tmp, spec):
+    """Run posix_selftest in chroot and compare its ok-lines as a set
+    against POSIX_SYMBOLS_CHROOT (the full set minus the full-only
+    lines; today the two sets are equal)."""
+    proc = chroot_run(exe, tmp, spec)
+    check_posix_ok_lines("posix_selftest (chroot)", proc,
+                         posix_expected_lines(POSIX_SYMBOLS_CHROOT))
+
+
+def check_posix_selftest_full(exe, tmp, spec):
+    """The mandatory non-chroot run of posix_selftest, compared against
+    the full POSIX_SYMBOLS: x86-64 executes directly, aarch64 through
+    run.py's qemu prefix. The fixture's temp files land in tmp, and the
+    GS_POSIX_MARKER the getenv line reads is planted in the environment
+    the way chroot_run plants it for the chrooted run."""
+    env = dict(os.environ)
+    env["GS_POSIX_MARKER"] = "gs-posix"
+    proc = run(fixture_run.qemu_prefix(spec["name"]) + [exe],
+               cwd=tmp, env=env, timeout=120)
+    check_posix_ok_lines("posix_selftest (full)", proc,
+                         posix_expected_lines(POSIX_SYMBOLS))
 
 
 def check_strace(path, tmp, spec):
@@ -954,11 +998,13 @@ def fixtures_check(spec):
 def selftest_check(tmp, spec):
     """Build the SELFTEST fixtures via run.py --exe and run them in chroot.
 
-    posix_selftest prints one ok-line per covered symbol and is compared
-    against POSIX_SYMBOLS as a set; the other entries compare byte-exact
-    against SELFTEST_OUTPUT. Both comparisons cover stdout and exit code.
-    The export mode of run.py leaves the binary in hand (bare): it is
-    machine-checked here, against the target, before it runs."""
+    posix_selftest runs twice: in chroot against POSIX_SYMBOLS_CHROOT
+    (check_posix_selftest) and without chroot against the full
+    POSIX_SYMBOLS (check_posix_selftest_full) - the split the dual
+    expected sets exist for. The other entries compare byte-exact
+    against SELFTEST_OUTPUT. Both comparisons cover stdout and exit
+    code. The export mode of run.py leaves the binary in hand (bare):
+    it is machine-checked here, against the target, before it runs."""
     for name in SELFTEST:
         exe = os.path.join(tmp, name)
         proc = run([sys.executable, RUN, "--fixture", name, "--exe", exe,
@@ -970,6 +1016,7 @@ def selftest_check(tmp, spec):
                 % (name, spec["elf_machine"], spec["name"]))
         if name == "posix_selftest":
             check_posix_selftest(exe, tmp, spec)
+            check_posix_selftest_full(exe, tmp, spec)
         else:
             check_chroot(exe, SELFTEST_OUTPUT[name], tmp, spec)
         print("PASS %s (chroot)" % name)

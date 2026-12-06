@@ -34,6 +34,17 @@ void _exit(int code) __attribute__((noreturn));
 int pause(void);
 long syscall(long number, ...);
 
+/* S7 process surface (Task 5 implements): fork through
+ * clone(SIGCHLD, 0) via per-arch trampolines, exec* wrappers, pipe
+ * through pipe2. isatty succeeds only on a tty (Task 6). */
+int pipe(int fds[2]);
+pid_t fork(void);
+int isatty(int fd);
+int execv(const char *path, char *const argv[]);
+int execve(const char *path, char *const argv[], char *const envp[]);
+int execl(const char *path, const char *arg0, ...);
+int execvp(const char *file, char *const argv[]);
+
 extern char **environ;
 
 #endif

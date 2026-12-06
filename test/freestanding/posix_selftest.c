@@ -10,8 +10,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -19,10 +23,24 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+/*
+ * The S7 headers above are included for their compile-time checks:
+ * every kernel-layout static assert (sockaddr/msghdr, sockaddr_in{,6},
+ * sockaddr_un, pollfd, fd_set, termios) is exercised here on both
+ * targets, so a drifted layout fails the build before any test runs.
+ * The structs are referenced lightly below for the same reason.
+ */
 
 /*
  * The numbers the wrappers and the kernel exchange verbatim must match
@@ -1539,6 +1557,41 @@ static void test_threads(void) {
           pthread_cond_destroy(&cond_mono) == 0);
 }
 
+/*
+ * S7 group stubs. Each owning task fills its group and adds that
+ * group's ok-lines to check.py's expected sets in the same commit:
+ * net -> Tasks 3-4 (sockets, poll/select, resolver), process -> Task 5
+ * (extends the existing group above with fork/exec/pipe), termios ->
+ * Task 6, sync2 and format -> Task 7. Until then they print nothing
+ * and every comparison stays as-is.
+ */
+static void test_net(void) {
+    /* Tasks 3-4 fill this group; the probes keep the kernel-layout
+     * types referenced until the real tests land. */
+    (void)sizeof(struct sockaddr);
+    (void)sizeof(struct sockaddr_in);
+    (void)sizeof(struct sockaddr_in6);
+    (void)sizeof(struct sockaddr_un);
+    (void)sizeof(struct msghdr);
+    (void)sizeof(struct pollfd);
+    (void)sizeof(fd_set);
+    (void)sizeof(struct addrinfo);
+}
+
+static void test_termios(void) {
+    /* Task 6 fills this group. */
+    (void)sizeof(struct termios);
+}
+
+static void test_sync2(void) {
+    /* Task 7 fills this group. */
+    (void)sizeof(sem_t);
+}
+
+static void test_format(void) {
+    /* Task 7 fills this group (%n family). */
+}
+
 int main(void) {
     test_memory();
     test_strings();
@@ -1551,6 +1604,10 @@ int main(void) {
     test_syscalls();
     test_signals();
     test_threads();
+    test_net();
+    test_termios();
+    test_sync2();
+    test_format();
     cleanup();
     if (failures) {
         return 1;
