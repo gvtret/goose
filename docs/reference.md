@@ -67,8 +67,8 @@ without running, and `goose build` makes an executable
 ## 1. Lexical structure
 
 A Goose source file is UTF-8 text. A byte-order mark at its start is
-ignored, and line endings are read as `\n` whatever convention the file
-uses.
+ignored. Lines end in LF or CRLF, both read as `\n`; a carriage return
+without a line feed after it is an error.
 
 **Comments** are `//` to the end of the line and `/* … */`, which nests:
 `/* a /* b */ c */` is one comment.
@@ -811,8 +811,10 @@ either. Spec §3.3.
   string's own length and bytes, back to back.
 * An array with variable-size elements is **sequential**: where an element
   starts depends on every element before it, so the array can be iterated
-  but not indexed, and has no `pop`. To reach its elements in any order,
-  keep an index of references beside it
+  but not indexed, and has no `pop`. It is sliced only where that costs
+  nothing: by count from its start, and from the element a `for` over it is
+  at ([section 7](#slicing-a-sequential-array)). To reach its elements in
+  any order, keep an index of references beside it
   ([section 11](#an-index-for-a-sequential-array)).
 
 ```goose
@@ -1098,7 +1100,8 @@ elements.
   element, a `return`, and a branch of an `if` whose other branch is a
   slice.
 * Slices of fixed-size elements index and iterate, bounds-checked against
-  the slice's own length. Slices of variable-size elements iterate only.
+  the slice's own length. Slices of variable-size elements iterate, and are
+  sliced as their arrays are ([below](#slicing-a-sequential-array)).
 * A slice of a grow-only array taken before a `push` stays valid, but does
   not include the new elements.
 
@@ -1176,6 +1179,66 @@ fn main() {
 ```
 8 distinct words; 'the' x3
 ```
+
+### Slicing a sequential array
+
+A slice is a data pointer and an element count, so a prefix of a
+sequential array or slice costs nothing, while reaching the start of a
+suffix walks every element before it. The one place a suffix is free is a
+`for` over the sequence, whose cursor is at the current element. So a
+sequential array or slice takes:
+
+* any upper bound: `s[..n]` is its first `n` elements and `s[..^k]` all
+  but the last `k`, checked against the length as any bound is;
+* a lower bound of `0`, or the index of a `for` over that same sequence, in
+  that loop's own body: `log[i..]` and `log[i..j]` start at the element the
+  loop is at.
+
+Any other lower bound is an error. The loop's sequence and the receiver
+must be named the same way, through variables, parameters, loop binders
+and fields that the body cannot re-point: not through a `var` slice or
+reference, a slice or reference field, or an element. A copy of the index
+is an ordinary integer, and a nested function or a trailing block in the
+body may run when the loop is elsewhere, so neither slices at the cursor.
+
+A scan that finds a run captures the suffix at the run's first element and
+counts the run, which is a prefix of that suffix:
+
+```goose
+struct Event { t: i64, text: u8[varint] }
+
+fn in_range(log: const Event[:], lo: i64, hi: i64) -> const Event[:] {
+    var from = log[..0];
+    var n = 0;
+    for e, i in log {
+        if e.t >= lo && e.t <= hi {
+            if n == 0 { from = log[i..]; }   // the run's first element onward
+            n += 1;
+        }
+    }
+    return from[..n];
+}
+
+fn main() {
+    var log: Event[>..] = [];
+    for i in 10 { log.push(Event { t: i * 30, text: str("event ", i) }); }
+    for e in in_range(log, 100, 200) { print(e.t, " ", e.text); }
+    for e, i in log { if e.t == 240 { print(log[..i].len, " before, ", log[i..].len, " from"); } }
+}
+```
+
+```
+120 event 4
+150 event 5
+180 event 6
+8 before, 2 from
+```
+
+The suffix holds the elements present when it was made, as any slice of a
+grow-only array does, so a count that takes in elements pushed during the
+scan aborts at `from[..n]`. The count is the program's own integer, so
+`from[..n]` keeps its bounds check; in a `checkfree` function,
+`assert(n <= from.len)` before it states the fact. Spec §3.10.
 
 ---
 
@@ -1906,9 +1969,9 @@ A node is 16 bytes: two `i32`s and two 4-byte links. `cur.left .=
 pool.push(…)` pushes the node and stores the offset, and the push cannot
 invalidate `cur`, because nothing moves. Storing a self-relative link
 requires the compiler to see that the reference and the destination derive
-from the **same root array, exactly**: here both are `pool`. The offset is
-range-checked at the store only where the array could span more than the
-width holds.
+from the **same root array, exactly**: here both are `pool`. The store
+aborts if the signed byte distance from the link to its target does not
+fit the declared width.
 
 ### Copying values that hold self-relative links
 
@@ -3460,6 +3523,11 @@ foo(1, h)                            // a named function
 * A block's value type is inferred without the destination type its call
   meets, so a block's value cannot be `[]`. The storage that receives it
   is still known, and is used to check relative links in a fresh result.
+* A block's value is received after the block ends, like a bare block's
+  ([section 12](#12-lifetimes-roots-stores-and-writability)), so it may
+  not view the block's own locals or its by-value parameters:
+  `{ xs: i64[>..] => xs[..] }` is an error, even where the value is only
+  passed to another call.
 
 ```goose
 fn each_pair<T, F>(xs: T[:]) {
@@ -3894,6 +3962,11 @@ Goose value is contiguous, so a job or a result carries real data,
 including its variable-size parts, as a single copy. A `thread_fn`'s
 parameters have no defaults.
 
+The queue is the one for the type the value has: a variant literal such as
+`Shape.Circle { r: 1.0 }` has its variant's type, and `7` is an `i64`, so
+neither reaches a `qget<Shape>()` or a `qget<i32>()`. A `qget` or `qpoll`
+of a type that no `qput` in the program sends gives a warning.
+
 <!-- check-only -->
 ```goose
 struct Job    { n: i32 }
@@ -4213,7 +4286,11 @@ declaring `goose_init(argc, argv)`, which the host calls once before
 anything else. That function sets up the runtime and the globals and runs
 the Goose `main`, if there is one, so `main` is where a library keeps its
 start-up code. Exported functions are not thread-safe: call them from the
-thread that called `goose_init`. `goose_exit()` ends the program and
+thread that called `goose_init`. Only the host calls them, between its
+calls into Goose: C that Goose code called calling an export back before
+it returns (a toolkit's handler, a `qsort` comparator) is a runtime error.
+Where Goose and C must interleave, have the C return to Goose rather than
+call it back. `goose_exit()` ends the program and
 releases what the start set up, so that `goose_init` can start it, or
 another build of it, again in the same process; it is a runtime error
 while a worker of the program still runs. `goose build --shared --header
@@ -4330,7 +4407,8 @@ Spec §6.1, Appendix D.
 * **Root**: the variable that bounds the lifetime of a reference's target;
   inferred, never written. §12.
 * **Sequential array**: one whose elements vary in size, which can be
-  iterated but not indexed. §5.
+  iterated but not indexed, and sliced only from its start or a loop's
+  cursor. §5, §7.
 * **Slot**: a location with a declared type (a field, an element, a
   global, an annotated variable), which says whether what it holds may be
   read-only. §12.

@@ -90,6 +90,11 @@ int getrlimit(int resource, struct rlimit *limit) {
                                       0, 0, 0, 0));
 }
 
+int setrlimit(int resource, const struct rlimit *limit) {
+    return (int)checked(__gs_syscall6(SYS_setrlimit, resource, (long)limit,
+                                      0, 0, 0, 0));
+}
+
 static unsigned int gs_rand_state;
 
 void srand(unsigned int seed) {

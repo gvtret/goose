@@ -121,17 +121,21 @@ inline int Space(const Item &a, const Item &b) {
     return 1;
 }
 
-// Whether two tokens written with nothing between them would lex as
-// something else: `- -x` as `--x`.
-inline bool Glues(string_view a, string_view b) {
-    auto s = cat(a, b);
+// Whether two tokens written with nothing between them (followed by `tail`
+// when the next token also glues to `b`) would lex as something else: `- -x`
+// as `--x`, or `0x1 .a` as a malformed hex float `0x1.a`.
+inline bool Glues(string_view a, string_view b, string_view tail = {}) {
+    auto s = cat(a, b, tail);
     try {
         Lexer lx("", s.c_str());
         if (lx.attr.data() != s.c_str() || lx.attr.size() != a.size()) return true;
         lx.Next();
         if (lx.attr.data() != s.c_str() + a.size() || lx.attr.size() != b.size()) return true;
-        lx.Next();
-        return lx.tok != T_EOF;
+        if (tail.empty()) {
+            lx.Next();
+            return lx.tok != T_EOF;
+        }
+        return false;
     } catch (CompileError &) {
         return true;
     }
@@ -259,6 +263,20 @@ inline vector<Item> Collect(const string &src, const vector<pair<const char *, u
         if (IsTok(items[t], T_DOTDOT) && !(items[t].roles & R_TYPE_POSTFIX) &&
             IsTok(items[o], T_LCURLY))
             continue;
+        // An unparenthesized `return` in the last element would read a
+        // trailing comma as another return value, and a valueless `break`
+        // would read it as its value.
+        if (IsTok(items[t], T_BREAK)) continue;
+        auto takescomma = true;
+        for (auto k = t; k > o;) {
+            if (items[k].kind == Item::TOKEN) {
+                if (Closes(items[k]) && items[k].match >= o) { k = items[k].match - 1; continue; }
+                if (items[k].tok == T_COMMA) break;
+                if (items[k].tok == T_RETURN) { takescomma = false; break; }
+            }
+            k--;
+        }
+        if (!takescomma) continue;
         items[t].comma = true;
     }
     return items;
@@ -471,9 +489,12 @@ inline vector<OutLine> Lines(const vector<Item> &items, const unordered_map<int,
             if (prev) {
                 auto sp = it.kind == Item::TOKEN && prev->kind == Item::TOKEN ? Space(*prev, it)
                                                                               : (int)it.space;
-                if (!sp && it.kind == Item::TOKEN && prev->kind == Item::TOKEN &&
-                    Glues(prev->comma ? string_view(",") : prev->text, it.text))
-                    sp = 1;
+                if (!sp && it.kind == Item::TOKEN && prev->kind == Item::TOKEN) {
+                    string_view tail;
+                    if (k + 1 < j && items[k + 1].kind == Item::TOKEN && Space(it, items[k + 1]) == 0)
+                        tail = items[k + 1].text;
+                    if (Glues(prev->comma ? string_view(",") : prev->text, it.text, tail)) sp = 1;
+                }
                 // A statement after a `;` on its line, set off by more than a
                 // space, keeps its column, moved with its line: a table of
                 // declarations stays a table.
@@ -681,7 +702,7 @@ inline bool ParseForCheck(const string &filename, const string &text, string &du
     ast.sink = [](const Diagnostic &) {};
     ast.sources.emplace_back(filename, make_unique<string>(text));
     try {
-        Parser p(ast, ast.sources[0].first, ast.sources[0].second->c_str(), 0);
+        Parser p(ast, ast.sources[0].first, *ast.sources[0].second, 0);
         p.ParseTop();
     } catch (CompileError &e) {
         why = e.msg;
@@ -768,7 +789,7 @@ inline FormatResult Format(string_view input, const string &filename, bool verif
     auto &text = *ast.sources[0].second;
     vector<pair<const char *, uint8_t>> roles;
     try {
-        Parser p(ast, ast.sources[0].first, text.c_str(), 0);
+        Parser p(ast, ast.sources[0].first, text, 0);
         p.roles = &roles;
         p.ParseTop();
     } catch (CompileError &e) {

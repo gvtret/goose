@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <errno.h>
 #include <sys/mman.h>
 
 #include <stddef.h>
@@ -361,13 +363,56 @@ void free(void *ptr) {
         return;
     }
     if (block->large) {
-        gs_os_free(block, block->size);
+        /* An aligned_alloc block carries the mapping base in next: its
+         * header sits 32 bytes before the aligned pointer, wherever the
+         * alignment put it, and the mapping starts lower. A plain large
+         * block has next == 0 and its header at the mapping base. */
+        gs_os_free(block->next ? (void *)block->next : (void *)block,
+                   block->size);
         return;
     }
     gs_lock_acquire(&gs_heap_lock);
     block->next = gs_free;
     gs_free = block;
     gs_lock_release(&gs_heap_lock);
+}
+
+/* POSIX aligned_alloc: the returned pointer is `alignment`-aligned and
+ * free() accepts it. A dedicated mapping carries the worst-case alignment
+ * padding; the 32-byte block header is written 32 bytes before the
+ * returned pointer, wherever the alignment put it, and records the mapping
+ * base in next for free's large branch. Alignment must be a power of two;
+ * anything below the allocator's own 16 is raised to it. */
+void *aligned_alloc(size_t alignment, size_t size) {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (alignment < GS_ALIGN) {
+        alignment = GS_ALIGN;
+    }
+    if (size > (size_t)-1 - alignment - sizeof(struct gs_block)) {
+        errno = ENOMEM;
+        return 0;
+    }
+    size_t total = sizeof(struct gs_block) + alignment + size;
+    gs_lock_acquire(&gs_heap_lock);
+    void *mapping = gs_os_alloc(total);
+    if (!mapping) {
+        gs_lock_release(&gs_heap_lock);
+        errno = ENOMEM;
+        return 0;
+    }
+    uintptr_t payload = (uintptr_t)mapping + sizeof(struct gs_block);
+    uintptr_t aligned = (payload + alignment - 1) & ~(uintptr_t)(alignment - 1);
+    struct gs_block *block =
+        (struct gs_block *)(aligned - sizeof(struct gs_block));
+    block->size = total;
+    block->next = (struct gs_block *)mapping;
+    block->large = 1;
+    block->tag = 0;
+    gs_lock_release(&gs_heap_lock);
+    return (void *)aligned;
 }
 
 /*

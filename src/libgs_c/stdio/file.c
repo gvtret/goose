@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -289,6 +290,44 @@ size_t fwrite(const void *buf, size_t size, size_t count, FILE *f) {
     }
     file_unlock(f);
     return wrote / size;
+}
+
+/* Seeks the FILE's fd: a write buffer is flushed first, a read buffer is
+ * dropped after the seek, so the logical position matches the fd's. SEEK_CUR
+ * adjusts from the logical position, which on a buffered read stream is the
+ * fd's position minus the bytes the buffer still holds. */
+int fseeko(FILE *f, off_t offset, int whence) {
+    if (!f) {
+        errno = EBADF;
+        return -1;
+    }
+    file_lock(f);
+    if ((f->flags & GS_F_WRITE) && flush_unlocked(f)) {
+        f->flags |= GS_F_ERROR;
+        file_unlock(f);
+        errno = EIO;
+        return -1;
+    }
+    off_t res;
+    if (whence == SEEK_CUR) {
+        off_t cur = lseek(f->fd, 0, SEEK_CUR);
+        if (cur < 0) {
+            file_unlock(f);
+            return -1;
+        }
+        res = lseek(f->fd, cur - (off_t)(f->len - f->pos) + offset, SEEK_SET);
+    } else {
+        res = lseek(f->fd, offset, whence);
+    }
+    if (res < 0) {
+        file_unlock(f);
+        return -1;
+    }
+    f->pos = 0;
+    f->len = 0;
+    f->flags &= ~(unsigned)GS_F_EOF;
+    file_unlock(f);
+    return 0;
 }
 
 int fflush(FILE *f) {

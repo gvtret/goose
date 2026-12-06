@@ -19,6 +19,9 @@ extern FILE *stderr;
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *stream);
+/* Streams the FILE's fd: the read buffer is dropped and the write buffer
+ * flushed first, so the logical position matches the fd's after the seek. */
+int fseeko(FILE *stream, off_t offset, int whence);
 size_t fread(void *buf, size_t size, size_t count, FILE *stream);
 size_t fwrite(const void *buf, size_t size, size_t count, FILE *stream);
 int fflush(FILE *stream);

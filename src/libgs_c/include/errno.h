@@ -19,6 +19,7 @@ int *__errno_location(void);
 #define EBUSY 16
 #define EINVAL 22
 #define EEXIST 17
+#define ENOMEM 12
 #define ENOSYS 38
 #define ETIMEDOUT 110
 

@@ -314,6 +314,10 @@ fn next_pow2(x: i64) -> i64     // smallest power of two >= max(x, 1); asserts x
 fn popcount(x: u64) -> i64
 fn clz(x: u64) -> i64           // 64 for x == 0
 fn ctz(x: u64) -> i64           // 64 for x == 0
+fn mul_hi(a: u64, b: u64) -> u64            // the high 64 bits of a * b
+fn mul_wide(a: u64, b: u64) -> u64, u64     // a * b as high, low
+fn add_carry(a: u64, b: u64, c: u64) -> u64, u64   // a + b + c, carry; c != 0 is 1
+fn sub_borrow(a: u64, b: u64, c: u64) -> u64, u64  // a - b - c, borrow; c != 0 is 1
 fn rotl<N>(x: u32, n: N) -> u32 // and u64, and rotr; n modulo the width
 fn byte_swap(x: u32) -> u32     // and u16, u64
 fn is_pow2<T>(x: T) -> bool
@@ -540,9 +544,9 @@ queue container; a limited `[..k]` inside a struct works too.
 ### 4.8 Strings
 
 ```goose
-fn format_int(out: u8[>..]&, v: i64, base: i64, width: i64, pad: u8)   // base 2..36, right-aligned
-fn format_uint(out: u8[>..]&, v: u64, base: i64, width: i64, pad: u8)
-fn format_flt(out: u8[>..]&, v: f64, decimals: i64)   // fixed decimals
+fn format_int<B>(out: B&, v: i64, base: i64 = 10, width: i64 = 0, padc: u8 = ' ')   // base 2..36, right-aligned
+fn format_uint<B>(out: B&, v: u64, base: i64 = 10, width: i64 = 0, padc: u8 = ' ')
+fn format_flt<B>(out: B&, v: f64, decimals: i64)   // fixed decimals
 fn parse_int(s: u8[:]) -> i64, bool              // optional sign, base 10, whole string
 fn parse_int(s: u8[:], base: i64) -> i64, bool
 fn parse_flt(s: u8[:]) -> f64, bool              // sign, fraction, exponent, or inf/-inf/nan; correctly rounded
