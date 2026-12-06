@@ -45,7 +45,7 @@ Goose позиционируется как самостоятельный яз�
 
 Не цели v1:
 
-- macOS и Windows freestanding; их системный слой - отдельные этапы.
+- macOS и Windows freestanding; их системный слой - отдельные этапы. Следующий за S7 этап - S8: Windows-слой.
 - ARM/aarch64 в объёме v1; реализован отдельным этапом S4 (см. таблицу
   этапов и `docs/design/freestanding_libgs_c_s4_aarch64.md`).
 - bare-metal и ядро; дизайн оставляет для этого задел (см. 5.1).
@@ -362,7 +362,9 @@ sinh/cosh/tanh` и f32-варианты), - вендоренное подмно�
 | Ошибки | `errno`, `__errno_location`, `E*` |
 | Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - musl-слой `math/musl` (остаток S3) |
 
-Откладываем: сокеты, `select/poll`, `fork/exec/wait`, терминал,
+Откладываем (сокеты, процессы, терминал, sem/rwlock/barrier/atexit и `%n`
+спроектированы и утверждены в S7, `freestanding_libgs_c_s7_posix.md`;
+остаются отложенными): `select/poll`, `fork/exec/wait`, терминал,
 locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
 семафоры, rwlocks/barriers, aio, `atexit`, полную буферизацию сверх
 нужного, `%n`. `getc_unlocked` реализуется своим макросом или
@@ -462,6 +464,7 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 | S4 | ARM/aarch64: цель как данные в профиле, `--target`, aarch64-linux с полной приёмкой под qemu, per-target baseline; bare-скелет `aarch64-none` | `check.py --target aarch64-linux` - 134 PASS, `check.py --target aarch64-none` - 6 PASS, CI-job `freestanding-aarch64` | aarch64-linux и bare-скелет выполнены (2026-11-29); macOS/Windows-слои не начаты, отдельные планы |
 | S5 | 32-битный RISC-V: цель `riscv32-none`, `math/sqrt_soft.c`, фикстура `t_bare32` под `qemu-system-riscv32` | `check.py --target riscv32-none` - 7 PASS | выполнен и заморожен (2026-11-30): цель остаётся в таблице, по умолчанию не собирается, явная сборка работает |
 | S6 | ESP32 Xtensa LX6: цель `esp32-none`, call0, карта IROM/DROM/DRAM, `esp_app_desc_t`, GPIO2 blink, IDF bootloader + esptool | статический гейт `esp32-none` - 6 PASS; на плате: bootloader грузит образ, UART `ok bare32`, LED мигает | выполнен (2026-11-30); CI без Xtensa toolchain, аппаратная проверка ручная |
+| S7 | POSIX-хвост на x86-64/aarch64: сокеты, poll/select, процессы, termios, sem/rwlock/barrier, atexit, `%n` | расширенные `check.py`-гейты и `posix_selftest` обеих целей | план утверждён, исполнение не начато |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка

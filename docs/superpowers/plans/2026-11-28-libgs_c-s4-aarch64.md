@@ -4,6 +4,8 @@
 
 **Goal:** Сделать цель сборки данными (единый `src/targets.json` -> C++/CMake/Python), добавить в `libgs_c` полностью рабочий профиль `aarch64-linux` с приёмкой под qemu-aarch64 и собираемый bare-скелет `aarch64-none`, не изменив поведение `x86_64-linux`.
 
+> **Статус:** исполнен 2026-11-29; отчёты в `.superpowers/sdd/2026-11-28-libgs_c-s4-aarch64/`; закрыт (aarch64-linux 134, aarch64-none 6). Чекбоксы шагов не отмечены задним числом - фактическое состояние см. в отчётах задач.
+
 **Architecture:** Фаза A вводит таблицу целей, пер-целевые артефакты `build/libgs_c/<target>/` и флаг `--target` в драйвере. Фаза B добавляет aarch64: asm-generic syscall-слой и ABI-структуры, `crt0.S`/`syscall.S`/`thread_start.S`, TLS варианта 1 с зазором `R = max(p_align, 16)`, clone/futex, сигналы, `setjmp`, математику, затем полную приёмку под qemu и линковку runtime без libgcc. Фаза C - bare-скелет с `link.ld` и core-подмножеством, и документы.
 
 **Tech Stack:** C11 и asm (x86-64, AArch64), C++20 драйвер, CMake + custom-команды для кросс-объектов, Python 3 для харнесса, gcc и `gcc-aarch64-linux-gnu` 15.2, qemu-aarch64 10.1, `llvm-objdump`, GitHub Actions.

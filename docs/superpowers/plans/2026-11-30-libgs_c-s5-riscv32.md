@@ -4,6 +4,8 @@
 
 **Goal:** Add a 32-bit freestanding core target (`riscv32-none`) that runs under `qemu-system-riscv32` and an ESP32-C3 bare target (`esp32c3-none`) that blinks GPIO2, without changing the x86-64 or aarch64 targets.
 
+> **Статус:** исполнен 2026-11-30; отчёты в `.superpowers/sdd/2026-11-30-libgs_c-s5-riscv32/`; закрыт особенным образом: riscv32-none заморожен, esp32c3-none заменён планом S6. Чекбоксы шагов не отмечены задним числом - фактическое состояние см. в отчётах задач.
+
 **Architecture:** The S4 target table and bare CMake path are reused. A new `riscv32-none` profile builds the five-source core subset with the ESP-IDF `riscv32-esp-elf-gcc` toolchain, a qemu-virt `crt0.S`/`link.ld` and a software `sqrt`; `esp32c3-none` uses the same core with a C3 memory map and GPIO2 blink. The qemu target is the first gate; the C3 target is hardware-validated.
 
 **Tech Stack:** C11, RISC-V32 asm, CMake, Python harness, `riscv32-esp-elf-gcc`, `qemu-system-riscv32` 10.1, `esptool`, ESP32-C3 DevKitV1.
