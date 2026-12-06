@@ -36,6 +36,7 @@ struct sigaction {
 #define SIGUSR1 10
 #define SIGSEGV 11
 #define SIGUSR2 12
+#define SIGALRM 14
 #define SIGTERM 15
 
 #define SA_SIGINFO 0x4

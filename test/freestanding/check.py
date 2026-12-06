@@ -214,6 +214,16 @@ POSIX_SYMBOLS = {
         "ok threads: attr_getstack",
         "ok threads: deferred",
     ],
+    "net": [
+        "ok net: socketpair",
+        "ok net: udp sendto recvfrom",
+        "ok net: tcp loopback",
+        "ok net: setsockopt getsockopt",
+        "ok net: poll",
+        "ok net: select",
+        "ok net: inet_pton_ntop",
+        "ok net: ppoll eintr",
+    ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
 
@@ -222,13 +232,16 @@ POSIX_SELFTEST_FINAL = "ok posix selftest"
 # the host's resolver - the empty chroot root has none of these. The
 # owning task adds each of its full-only lines to POSIX_SYMBOLS and to
 # this set in the same commit; every other new line goes to
-# POSIX_SYMBOLS alone and lands in both runs. Empty until Task 3.
+# POSIX_SYMBOLS alone and lands in both runs.
 POSIX_SYMBOLS_FULL_ONLY = set()
 
-# The chroot subset: the full set minus the full-only lines, derived as
-# a slice (never a snapshot copy) so a later task cannot leak a
-# full-only line into the chroot expectation by touching only
-# POSIX_SYMBOLS.
+# The chroot subset: the full set minus the full-only lines. This is a
+# materialized snapshot built once at import, not a lazy view of
+# POSIX_SYMBOLS: appending to POSIX_SYMBOLS in place below this point
+# would not reach it. The protection is that both literals above are
+# edited together, in the same commit as this comprehension - a task
+# touching only POSIX_SYMBOLS after this line gets a stale chroot
+# expectation and fails its gate loudly.
 POSIX_SYMBOLS_CHROOT = {
     group: [line for line in lines if line not in POSIX_SYMBOLS_FULL_ONLY]
     for group, lines in POSIX_SYMBOLS.items()
@@ -1016,10 +1029,12 @@ def selftest_check(tmp, spec):
                 % (name, spec["elf_machine"], spec["name"]))
         if name == "posix_selftest":
             check_posix_selftest(exe, tmp, spec)
+            print("PASS %s (chroot)" % name)
             check_posix_selftest_full(exe, tmp, spec)
+            print("PASS %s (full)" % name)
         else:
             check_chroot(exe, SELFTEST_OUTPUT[name], tmp, spec)
-        print("PASS %s (chroot)" % name)
+            print("PASS %s" % name)
 
 
 def stack_reserve_check(goose, tmp, spec):

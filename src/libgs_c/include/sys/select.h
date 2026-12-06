@@ -20,11 +20,11 @@ typedef struct {
 } fd_set;
 
 #define FD_SET(n, p) \
-    ((p)->fds_bits[(n) / NFDBITS] |= (1L << ((n) % NFDBITS)))
+    ((p)->fds_bits[(n) / NFDBITS] |= (1UL << ((n) % NFDBITS)))
 #define FD_CLR(n, p) \
-    ((p)->fds_bits[(n) / NFDBITS] &= ~(1L << ((n) % NFDBITS)))
+    ((p)->fds_bits[(n) / NFDBITS] &= ~(1UL << ((n) % NFDBITS)))
 #define FD_ISSET(n, p) \
-    ((p)->fds_bits[(n) / NFDBITS] & (1L << ((n) % NFDBITS)))
+    ((p)->fds_bits[(n) / NFDBITS] & (1UL << ((n) % NFDBITS)))
 #define FD_ZERO(p) memset((p), 0, sizeof(*(p)))
 
 /* select's timeout: the kernel modifies it in place to the time left,

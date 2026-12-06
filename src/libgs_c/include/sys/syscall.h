@@ -46,6 +46,21 @@
 #define SYS_pause 34
 #define SYS_nanosleep 35
 #define SYS_getpid 39
+#define SYS_socket 41
+#define SYS_connect 42
+#define SYS_accept 43
+#define SYS_sendto 44
+#define SYS_recvfrom 45
+#define SYS_sendmsg 46
+#define SYS_recvmsg 47
+#define SYS_shutdown 48
+#define SYS_bind 49
+#define SYS_listen 50
+#define SYS_getsockname 51
+#define SYS_getpeername 52
+#define SYS_socketpair 53
+#define SYS_setsockopt 54
+#define SYS_getsockopt 55
 #define SYS_clone 56
 #define SYS_fork 57
 #define SYS_execve 59
@@ -87,6 +102,8 @@
 #define SYS_unlinkat 263
 #define SYS_renameat 264
 #define SYS_readlinkat 267
+#define SYS_pselect6 270
+#define SYS_ppoll 271
 #define SYS_getrandom 318
 
 #elif defined(__aarch64__)
@@ -117,6 +134,7 @@
 #define SYS_writev 66
 #define SYS_pread64 67
 #define SYS_pwrite64 68
+#define SYS_pselect6 72
 #define SYS_ppoll 73
 #define SYS_readlinkat 78
 #define SYS_newfstatat 79
@@ -146,6 +164,21 @@
 #define SYS_getpid 172
 #define SYS_getppid 173
 #define SYS_gettid 178
+#define SYS_socket 198
+#define SYS_socketpair 199
+#define SYS_bind 200
+#define SYS_listen 201
+#define SYS_accept 202
+#define SYS_connect 203
+#define SYS_getsockname 204
+#define SYS_getpeername 205
+#define SYS_sendto 206
+#define SYS_recvfrom 207
+#define SYS_setsockopt 208
+#define SYS_getsockopt 209
+#define SYS_shutdown 210
+#define SYS_sendmsg 211
+#define SYS_recvmsg 212
 #define SYS_brk 214
 #define SYS_munmap 215
 #define SYS_mremap 216

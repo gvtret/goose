@@ -1,10 +1,11 @@
 /* posix_selftest - one meaningful property check per covered symbol.
  *
  * Each check prints "ok <group>: <symbol>" on success and "FAIL ..." on
- * failure; check.py compares the set of ok-lines printed in chroot
- * against POSIX_SYMBOLS, so the line wording is part of the contract.
- * File operations run in the current directory: a private temp dir
- * outside chroot, an empty root inside it. No /proc, /dev or network.
+ * failure. check.py runs the fixture twice and compares the printed
+ * ok-line set: the chroot run against POSIX_SYMBOLS_CHROOT, the
+ * non-chroot run against the full POSIX_SYMBOLS - the line wording is
+ * part of the contract. File operations run in the current directory: a
+ * private temp dir outside chroot, an empty root inside it.
  */
 
 #include <dirent.h>
@@ -1557,25 +1558,321 @@ static void test_threads(void) {
           pthread_cond_destroy(&cond_mono) == 0);
 }
 
+static volatile int alarm_hits;
+static volatile int alarm_done;
+
+static void alarm_handler(int sig) {
+    (void)sig;
+    alarm_hits++;
+}
+
+static void *alarm_worker(void *arg) {
+    (void)arg;
+    while (!alarm_done) {
+        struct timespec tick = {0, 50000000L};
+        nanosleep(&tick, 0);
+        kill(getpid(), SIGALRM);
+    }
+    return 0;
+}
+
 /*
  * S7 group stubs. Each owning task fills its group and adds that
  * group's ok-lines to check.py's expected sets in the same commit:
- * net -> Tasks 3-4 (sockets, poll/select, resolver), process -> Task 5
- * (extends the existing group above with fork/exec/pipe), termios ->
- * Task 6, sync2 and format -> Task 7. Until then they print nothing
- * and every comparison stays as-is.
+ * process -> Task 5 (extends the existing group above with
+ * fork/exec/pipe), termios -> Task 6, sync2 and format -> Task 7. Until
+ * then they print nothing and every comparison stays as-is.
  */
 static void test_net(void) {
-    /* Tasks 3-4 fill this group; the probes keep the kernel-layout
-     * types referenced until the real tests land. */
-    (void)sizeof(struct sockaddr);
-    (void)sizeof(struct sockaddr_in);
-    (void)sizeof(struct sockaddr_in6);
-    (void)sizeof(struct sockaddr_un);
-    (void)sizeof(struct msghdr);
-    (void)sizeof(struct pollfd);
-    (void)sizeof(fd_set);
-    (void)sizeof(struct addrinfo);
+    /* socketpair: two connected AF_UNIX stream descriptors; sendmsg
+     * with one iovec writes, recvmsg reads the same bytes back, and
+     * msg_flags stays clear - this also exercises the kernel msghdr
+     * and iovec layouts at runtime, beyond the header asserts. */
+    int sv[2] = {-1, -1};
+    int paired = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 &&
+                 sv[0] >= 0 && sv[1] >= 0 && sv[0] != sv[1];
+    const char message[] = "pair";
+    struct iovec out_iov;
+    out_iov.iov_base = (void *)message;
+    out_iov.iov_len = sizeof message;
+    struct msghdr out_msg;
+    memset(&out_msg, 0, sizeof out_msg);
+    out_msg.msg_iov = &out_iov;
+    out_msg.msg_iovlen = 1;
+    int sent = paired ? (int)sendmsg(sv[0], &out_msg, 0) : -1;
+    char in_buf[16];
+    struct iovec in_iov;
+    in_iov.iov_base = in_buf;
+    in_iov.iov_len = sizeof in_buf;
+    struct msghdr in_msg;
+    memset(&in_msg, 0, sizeof in_msg);
+    in_msg.msg_iov = &in_iov;
+    in_msg.msg_iovlen = 1;
+    int got = sent == (int)sizeof message
+                  ? (int)recvmsg(sv[1], &in_msg, 0) : -1;
+    check("net: socketpair",
+          sent == (int)sizeof message &&
+          got == (int)sizeof message &&
+          memcmp(in_buf, message, sizeof message) == 0 &&
+          in_msg.msg_flags == 0);
+
+    /* udp sendto recvfrom: two unconnected sockets bound to loopback
+     * port 0; the sender sends one datagram to the port getsockname
+     * reported for the receiver, the receiver gets the same bytes back
+     * from the loopback address. poll guards recvfrom, so a lost
+     * datagram fails the check instead of hanging the gate. */
+    int sender = socket(AF_INET, SOCK_DGRAM, 0);
+    int receiver = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in rx_addr;
+    memset(&rx_addr, 0, sizeof rx_addr);
+    rx_addr.sin_family = AF_INET;
+    rx_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    rx_addr.sin_port = 0;
+    int bound = sender >= 0 && receiver >= 0 &&
+                bind(receiver, (struct sockaddr *)&rx_addr,
+                     sizeof rx_addr) == 0;
+    socklen_t rx_len = sizeof rx_addr;
+    bound = bound &&
+            getsockname(receiver, (struct sockaddr *)&rx_addr,
+                        &rx_len) == 0;
+    const char datagram[] = "udp";
+    int sent_udp = bound
+        ? (int)sendto(sender, datagram, sizeof datagram, 0,
+                      (struct sockaddr *)&rx_addr, rx_len)
+        : -1;
+    struct pollfd rx_poll;
+    rx_poll.fd = receiver;
+    rx_poll.events = POLLIN;
+    rx_poll.revents = 0;
+    int ready = sent_udp == (int)sizeof datagram
+                    ? poll(&rx_poll, 1, 1000) : -1;
+    struct sockaddr_in from_addr;
+    socklen_t from_len = sizeof from_addr;
+    int got_udp = ready == 1
+        ? (int)recvfrom(receiver, in_buf, sizeof in_buf, 0,
+                        (struct sockaddr *)&from_addr, &from_len)
+        : -1;
+    check("net: udp sendto recvfrom",
+          got_udp == (int)sizeof datagram &&
+          memcmp(in_buf, datagram, sizeof datagram) == 0 &&
+          from_addr.sin_family == AF_INET &&
+          from_addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+          from_addr.sin_port != 0);
+
+    /* tcp loopback: listen, connect, accept, echo one message, then
+     * getpeername on the client must report the listener's address.
+     * SO_REUSEADDR keeps rebinding a TIME_WAIT listener harmless. */
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    struct sockaddr_in listen_addr;
+    memset(&listen_addr, 0, sizeof listen_addr);
+    listen_addr.sin_family = AF_INET;
+    listen_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    listen_addr.sin_port = 0;
+    int listening = listener >= 0 && client >= 0 &&
+                    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR,
+                               &one, sizeof one) == 0 &&
+                    bind(listener, (struct sockaddr *)&listen_addr,
+                         sizeof listen_addr) == 0 &&
+                    listen(listener, 4) == 0;
+    socklen_t listen_len = sizeof listen_addr;
+    listening = listening &&
+                getsockname(listener, (struct sockaddr *)&listen_addr,
+                            &listen_len) == 0;
+    int connected = listening &&
+                    connect(client, (struct sockaddr *)&listen_addr,
+                            sizeof listen_addr) == 0;
+    struct sockaddr accepted_addr;
+    socklen_t accepted_len = sizeof accepted_addr;
+    int server = connected ? accept(listener, &accepted_addr,
+                                    &accepted_len) : -1;
+    const char request[] = "ping";
+    int sent_tcp = server >= 0
+        ? (int)send(client, request, sizeof request, 0) : -1;
+    struct pollfd server_poll;
+    server_poll.fd = server;
+    server_poll.events = POLLIN;
+    server_poll.revents = 0;
+    int server_ready = sent_tcp == (int)sizeof request
+        ? poll(&server_poll, 1, 1000) : -1;
+    int got_tcp = server_ready == 1
+        ? (int)recv(server, in_buf, sizeof in_buf, 0) : -1;
+    int echoed = got_tcp == (int)sizeof request
+        ? (int)send(server, in_buf, (size_t)got_tcp, 0) : -1;
+    struct pollfd client_poll;
+    client_poll.fd = client;
+    client_poll.events = POLLIN;
+    client_poll.revents = 0;
+    int client_ready = echoed == got_tcp ? poll(&client_poll, 1, 1000) : -1;
+    int back = client_ready == 1
+        ? (int)recv(client, in_buf, sizeof in_buf, 0) : -1;
+    struct sockaddr_in client_peer;
+    socklen_t client_peer_len = sizeof client_peer;
+    int named = client >= 0 &&
+                getpeername(client, (struct sockaddr *)&client_peer,
+                            &client_peer_len) == 0;
+    check("net: tcp loopback",
+          server >= 0 &&
+          back == (int)sizeof request &&
+          memcmp(in_buf, request, sizeof request) == 0 &&
+          named &&
+          client_peer.sin_family == AF_INET &&
+          client_peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+          client_peer.sin_port == listen_addr.sin_port &&
+          shutdown(client, SHUT_RDWR) == 0);
+    close(listener);
+    close(client);
+    if (server >= 0) {
+        close(server);
+    }
+
+    /* setsockopt getsockopt: SO_REUSEADDR round-trips the value that
+     * was set, and SO_TYPE reports what socket() created. */
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    int reuse = 0;
+    socklen_t opt_len = sizeof reuse;
+    int options = sock >= 0 &&
+                  setsockopt(sock, SOL_SOCKET, SO_REUSEADDR,
+                             &one, sizeof one) == 0 &&
+                  getsockopt(sock, SOL_SOCKET, SO_REUSEADDR,
+                             &reuse, &opt_len) == 0 &&
+                  reuse == 1;
+    int sock_type = 0;
+    opt_len = sizeof sock_type;
+    options = options &&
+              getsockopt(sock, SOL_SOCKET, SO_TYPE, &sock_type,
+                         &opt_len) == 0 &&
+              sock_type == SOCK_DGRAM &&
+              opt_len == sizeof sock_type;
+    check("net: setsockopt getsockopt", options);
+    if (sock >= 0) {
+        close(sock);
+    }
+
+    /* poll: a fresh socketpair end is writable without waiting, the
+     * reading end reports POLLIN only once data arrived, and a POLLIN
+     * wait with no data and a 1 ms timeout expires with no bits. */
+    int pv[2] = {-1, -1};
+    int made = socketpair(AF_UNIX, SOCK_STREAM, 0, pv) == 0;
+    struct pollfd both[2];
+    both[0].fd = pv[0];
+    both[0].events = POLLIN;
+    both[0].revents = 0;
+    both[1].fd = pv[1];
+    both[1].events = POLLOUT;
+    both[1].revents = 0;
+    int writable = made ? poll(both, 2, 0) : -1;
+    int wr0 = both[0].revents;
+    int wr1 = both[1].revents;
+    const char byte[] = "x";
+    int wrote = writable == 1 ? (int)write(pv[1], byte, 1) : -1;
+    struct pollfd reads;
+    reads.fd = pv[0];
+    reads.events = POLLIN;
+    reads.revents = 0;
+    int readable = wrote == 1 ? poll(&reads, 1, 0) : -1;
+    /* revents is captured right after each poll: the next poll
+     * overwrites it. */
+    int rd = readable == 1 ? reads.revents : -1;
+    int drained = readable == 1 ? (int)read(pv[0], in_buf, 1) : -1;
+    int empty = drained == 1 ? poll(&reads, 1, 1) : -1;
+    int em = empty == 0 ? reads.revents : -1;
+    check("net: poll",
+          writable == 1 &&
+          wr0 == 0 &&
+          wr1 == POLLOUT &&
+          readable == 1 &&
+          rd == POLLIN &&
+          empty == 0 &&
+          em == 0);
+
+    /* select: after FD_SET of both ends and FD_CLR of the reading end,
+     * only the writing end of a fresh socketpair is reported. */
+    fd_set writes;
+    FD_ZERO(&writes);
+    FD_SET(pv[0], &writes);
+    FD_SET(pv[1], &writes);
+    FD_CLR(pv[0], &writes);
+    struct timeval timeout;
+    timeout.tv_sec = 0;
+    timeout.tv_usec = 0;
+    int selected = made ? select(pv[1] + 1, 0, &writes, 0, &timeout) : -1;
+    check("net: select",
+          selected == 1 &&
+          FD_ISSET(pv[1], &writes) &&
+          !FD_ISSET(pv[0], &writes));
+    close(pv[0]);
+    close(pv[1]);
+
+    /* inet_pton inet_ntop: v4 and v6 round-trip through the wire bytes
+     * and the canonical text, malformed input is rejected with 0. */
+    struct in_addr v4;
+    char text4[INET_ADDRSTRLEN];
+    int v4_ok = inet_pton(AF_INET, "127.0.0.1", &v4) == 1 &&
+                inet_ntop(AF_INET, &v4, text4, sizeof text4) == text4 &&
+                strcmp(text4, "127.0.0.1") == 0;
+    int v4_bad = inet_pton(AF_INET, "999.0.0.1", &v4) == 0 &&
+                 inet_pton(AF_INET, "1.2.3", &v4) == 0 &&
+                 inet_pton(AF_INET, "1.2.3.4.5", &v4) == 0;
+    struct in6_addr v6;
+    char text6[INET6_ADDRSTRLEN];
+    int v6_ok = inet_pton(AF_INET6, "::1", &v6) == 1 &&
+                inet_ntop(AF_INET6, &v6, text6, sizeof text6) == text6 &&
+                strcmp(text6, "::1") == 0 &&
+                inet_pton(AF_INET6, "2001:db8::1", &v6) == 1 &&
+                inet_ntop(AF_INET6, &v6, text6, sizeof text6) == text6 &&
+                strcmp(text6, "2001:db8::1") == 0 &&
+                inet_pton(AF_INET6, "::ffff:192.168.1.1", &v6) == 1 &&
+                memcmp(v6.s6_addr + 12, "\xc0\xa8\x01\x01", 4) == 0;
+    int v6_bad = inet_pton(AF_INET6, ":::", &v6) == 0 &&
+                 inet_pton(AF_INET6, "1::2::3", &v6) == 0 &&
+                 inet_pton(AF_INET6, "12345::", &v6) == 0 &&
+                 inet_pton(AF_INET6, "1:2", &v6) == 0;
+    check("net: inet_pton_ntop", v4_ok && v4_bad && v6_ok && v6_bad);
+
+    /* ppoll eintr: a helper thread raises SIGALRM while the main
+     * thread waits in ppoll with no data and no timeout; the library
+     * must return -1/EINTR, not retry (Review Focus 1, design 4.11).
+     * The mask is blocked around pthread_create so the worker inherits
+     * it, then restored before ppoll: the process-directed signal has
+     * exactly one unblocked destination, the main thread's ppoll. The
+     * worker keeps signalling until the main thread reports the hit,
+     * so a kill landing before ppoll is entered cannot lose the wake. */
+    int ev[2] = {-1, -1};
+    alarm_hits = 0;
+    alarm_done = 0;
+    sigset_t mask;
+    sigset_t previous;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGALRM);
+    struct sigaction alarm_action;
+    memset(&alarm_action, 0, sizeof alarm_action);
+    alarm_action.sa_handler = alarm_handler;
+    int blocked = sigprocmask(SIG_BLOCK, &mask, &previous) == 0;
+    int installed = blocked && sigaction(SIGALRM, &alarm_action, 0) == 0;
+    pthread_t worker;
+    int created = installed && socketpair(AF_UNIX, SOCK_STREAM, 0, ev) == 0
+        ? pthread_create(&worker, 0, alarm_worker, 0)
+        : -1;
+    int restored = created == 0 &&
+                   sigprocmask(SIG_SETMASK, &previous, 0) == 0;
+    struct pollfd wait_read;
+    wait_read.fd = ev[0];
+    wait_read.events = POLLIN;
+    wait_read.revents = 0;
+    int interrupted = restored ? ppoll(&wait_read, 1, 0, 0) : 0;
+    int eintr_errno = interrupted == -1 ? errno : 0;
+    alarm_done = 1;
+    if (created == 0) {
+        pthread_join(worker, 0);
+    }
+    check("net: ppoll eintr",
+          interrupted == -1 &&
+          eintr_errno == EINTR &&
+          alarm_hits >= 1);
+    close(ev[0]);
+    close(ev[1]);
 }
 
 static void test_termios(void) {
