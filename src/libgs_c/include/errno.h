@@ -21,6 +21,8 @@ int *__errno_location(void);
 #define EEXIST 17
 #define ENOMEM 12
 #define ENOSYS 38
+#define ENOSPC 28
+#define EAFNOSUPPORT 97
 #define ETIMEDOUT 110
 
 #endif

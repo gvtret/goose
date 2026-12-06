@@ -1615,6 +1615,8 @@ static void test_net(void) {
           got == (int)sizeof message &&
           memcmp(in_buf, message, sizeof message) == 0 &&
           in_msg.msg_flags == 0);
+    close(sv[0]);
+    close(sv[1]);
 
     /* udp sendto recvfrom: two unconnected sockets bound to loopback
      * port 0; the sender sends one datagram to the port getsockname
@@ -1658,6 +1660,12 @@ static void test_net(void) {
           from_addr.sin_family == AF_INET &&
           from_addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
           from_addr.sin_port != 0);
+    if (sender >= 0) {
+        close(sender);
+    }
+    if (receiver >= 0) {
+        close(receiver);
+    }
 
     /* tcp loopback: listen, connect, accept, echo one message, then
      * getpeername on the client must report the listener's address.
@@ -1814,7 +1822,10 @@ static void test_net(void) {
                 strcmp(text4, "127.0.0.1") == 0;
     int v4_bad = inet_pton(AF_INET, "999.0.0.1", &v4) == 0 &&
                  inet_pton(AF_INET, "1.2.3", &v4) == 0 &&
-                 inet_pton(AF_INET, "1.2.3.4.5", &v4) == 0;
+                 inet_pton(AF_INET, "1.2.3.4.5", &v4) == 0 &&
+                 inet_pton(AF_INET, "01.2.3.4", &v4) == 0 &&
+                 inet_pton(AF_INET, "1.2.3.04", &v4) == 0 &&
+                 inet_pton(AF_INET, "001.2.3.4", &v4) == 0;
     struct in6_addr v6;
     char text6[INET6_ADDRSTRLEN];
     int v6_ok = inet_pton(AF_INET6, "::1", &v6) == 1 &&
@@ -1824,11 +1835,16 @@ static void test_net(void) {
                 inet_ntop(AF_INET6, &v6, text6, sizeof text6) == text6 &&
                 strcmp(text6, "2001:db8::1") == 0 &&
                 inet_pton(AF_INET6, "::ffff:192.168.1.1", &v6) == 1 &&
-                memcmp(v6.s6_addr + 12, "\xc0\xa8\x01\x01", 4) == 0;
+                memcmp(v6.s6_addr + 12, "\xc0\xa8\x01\x01", 4) == 0 &&
+                inet_ntop(AF_INET6, &v6, text6, sizeof text6) == text6 &&
+                strcmp(text6, "::ffff:192.168.1.1") == 0;
     int v6_bad = inet_pton(AF_INET6, ":::", &v6) == 0 &&
                  inet_pton(AF_INET6, "1::2::3", &v6) == 0 &&
                  inet_pton(AF_INET6, "12345::", &v6) == 0 &&
-                 inet_pton(AF_INET6, "1:2", &v6) == 0;
+                 inet_pton(AF_INET6, "1:2", &v6) == 0 &&
+                 inet_pton(AF_INET6, "1:2:3:4:5:6:7:8:9", &v6) == 0 &&
+                 inet_pton(AF_INET6, "1:2:3:4:5:6:7:1.2.3.4", &v6) == 0 &&
+                 inet_pton(AF_INET6, "::01.2.3.4", &v6) == 0;
     check("net: inet_pton_ntop", v4_ok && v4_bad && v6_ok && v6_bad);
 
     /* ppoll eintr: a helper thread raises SIGALRM while the main
@@ -1873,6 +1889,44 @@ static void test_net(void) {
           alarm_hits >= 1);
     close(ev[0]);
     close(ev[1]);
+
+    /* ppoll sigmask: exercises the sixth pselect6/ppoll argument - the
+     * kernel receives the mask by pointer and its size. SIGALRM is
+     * installed, blocked, and raised so it sits pending; ppoll with
+     * that same mask must NOT be interrupted by the pending signal and
+     * must expire with 0, which also proves the sigsetsize argument
+     * was accepted (a wrong size returns -1/EINVAL). On restore the
+     * pending signal is finally delivered and counted. */
+    int mv[2] = {-1, -1};
+    sigset_t blocked_mask;
+    sigset_t blocked_prev;
+    sigemptyset(&blocked_mask);
+    sigaddset(&blocked_mask, SIGALRM);
+    int masked = sigprocmask(SIG_BLOCK, &blocked_mask, &blocked_prev) == 0;
+    int masked_installed = masked &&
+                           sigaction(SIGALRM, &alarm_action, 0) == 0;
+    alarm_hits = 0;
+    int raised = masked_installed && socketpair(AF_UNIX, SOCK_STREAM, 0,
+                                                mv) == 0
+        ? raise(SIGALRM) == 0 : 0;
+    struct pollfd mask_wait;
+    mask_wait.fd = mv[0];
+    mask_wait.events = POLLIN;
+    mask_wait.revents = 0;
+    struct timespec masked_timeout = {0, 50000000L};
+    int expired = raised ? ppoll(&mask_wait, 1, &masked_timeout,
+                                 &blocked_mask) : -2;
+    /* The pending signal cannot be delivered while blocked, so no hit
+     * may arrive before the mask is restored. */
+    int hits_during = alarm_hits;
+    int masked_restored = sigprocmask(SIG_SETMASK, &blocked_prev, 0) == 0;
+    check("net: ppoll sigmask",
+          expired == 0 &&
+          hits_during == 0 &&
+          masked_restored &&
+          alarm_hits >= 1);
+    close(mv[0]);
+    close(mv[1]);
 }
 
 static void test_termios(void) {

@@ -223,6 +223,7 @@ POSIX_SYMBOLS = {
         "ok net: select",
         "ok net: inet_pton_ntop",
         "ok net: ppoll eintr",
+        "ok net: ppoll sigmask",
     ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"

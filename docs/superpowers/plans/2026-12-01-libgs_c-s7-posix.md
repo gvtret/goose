@@ -56,7 +56,7 @@
 - Produces: the dual-set mechanism in `check.py`; the ok-line contract below; `sem_t` as an opaque placeholder `struct { unsigned long sem[4]; }` (Task 7 finalizes it with a pointer to shared words); `EAI_*`/`AI_*`/`NI_*` constants with the numeric values taken from `/usr/include/netdb.h` and pinned in the header comment.
 
 Ok-line contract (group -> lines; the owning task adds its lines to both sets in the same commit):
-- `net` (Task 3): `ok net: socketpair`, `ok net: udp sendto recvfrom`, `ok net: tcp loopback`, `ok net: setsockopt getsockopt`, `ok net: poll`, `ok net: select`, `ok net: inet_pton_ntop`, `ok net: getaddrinfo numeric`, `ok net: getaddrinfo hosts`, `ok net: getnameinfo numeric`
+- `net` (Task 3): `ok net: socketpair`, `ok net: udp sendto recvfrom`, `ok net: tcp loopback`, `ok net: setsockopt getsockopt`, `ok net: poll`, `ok net: select`, `ok net: inet_pton_ntop`, `ok net: getaddrinfo numeric`, `ok net: getaddrinfo hosts`, `ok net: getnameinfo numeric`, `ok net: ppoll eintr` (EINTR probe, both runs), `ok net: ppoll sigmask` (Task 3 fix round 1: pending blocked signal must not interrupt ppoll, sigsetsize sixth-argument path)
 - `net` (Task 4): `ok net: dns optional`
 - `process` (Task 5): `ok process: fork wait`, `ok process: fork exit code`, `ok process: exec self`, `ok process: execvp enoent`, `ok process: pipe`, `ok process: dup2`, `ok process: dup2 same fd`, `ok process: system`, `ok process: popen`
 - `termios` (Task 6): `ok termios: isatty`, `ok termios: tcgetattr enotty`, `ok termios: cfmakeraw`, `ok termios: tcgets real`

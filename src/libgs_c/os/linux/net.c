@@ -210,7 +210,11 @@ static int parse_ipv4(const char *p, unsigned char bytes[4]) {
     for (int i = 0; i < 4; i++) {
         int v = 0;
         int digits = 0;
+        int leading_zero = 0;
         while (*p >= '0' && *p <= '9') {
+            if (digits == 0 && *p == '0') {
+                leading_zero = 1;
+            }
             v = v * 10 + (*p - '0');
             digits++;
             if (digits > 3 || v > 255) {
@@ -218,7 +222,9 @@ static int parse_ipv4(const char *p, unsigned char bytes[4]) {
             }
             p++;
         }
-        if (digits == 0) {
+        /* Leading zeros are rejected like glibc: "01" is the classic
+         * octal ambiguity, a strict parser must not accept it. */
+        if (digits == 0 || (leading_zero && digits > 1)) {
             return 0;
         }
         bytes[i] = (unsigned char)v;
@@ -253,6 +259,11 @@ static int parse_word_list(const char *p, const char *end, unsigned *words,
             if (!allow_quad || p != end) {
                 return 0;
             }
+            /* The quad writes two words at indices *count and
+             * *count + 1: both must stay inside words[8]. */
+            if (*count > 6) {
+                return 0;
+            }
             unsigned char bytes[4];
             if (!parse_ipv4(tok, bytes)) {
                 return 0;
@@ -261,10 +272,13 @@ static int parse_word_list(const char *p, const char *end, unsigned *words,
             words[(*count)++] = ((unsigned)bytes[2] << 8) | bytes[3];
             return *count <= 8;
         }
-        if (!parse_hex_word(tok, p, &words[(*count)++])) {
+        /* Bounds check BEFORE the store: parse_hex_word writes through
+         * &words[(*count)++], and a ninth token would land past the
+         * end of an 8-word array. */
+        if (*count == 8) {
             return 0;
         }
-        if (*count > 8) {
+        if (!parse_hex_word(tok, p, &words[(*count)++])) {
             return 0;
         }
         if (p == end) {
@@ -328,7 +342,7 @@ int inet_pton(int af, const char *src, void *dst) {
     if (af == AF_INET6) {
         return inet_pton6(src, dst);
     }
-    errno = EINVAL;
+    errno = EAFNOSUPPORT;
     return -1;
 }
 
@@ -351,6 +365,29 @@ static const char *inet_ntop6(const unsigned char *src, char *dst,
     unsigned words[8];
     for (int i = 0; i < 8; i++) {
         words[i] = ((unsigned)src[2 * i] << 8) | src[2 * i + 1];
+    }
+    /* Printing policy. RFC 5952 section 5 recommends the dotted-quad
+     * tail for both v4-mapped and v4-compatible addresses, and glibc
+     * prints both with a dotted tail when the zero run starts at word
+     * 0. Our deliberate choice: only the v4-mapped range (::ffff:0:0/96
+     * - five zero words followed by 0xffff) prints in dotted form
+     * (::ffff:a.b.c.d; the zero address of the range, ::ffff:0:0, prints
+     * as ::ffff:0.0.0.0); v4-compatible addresses
+     * (::a.b.c.d) and everything else stay hexadecimal, like musl
+     * prints. The divergence from glibc is limited to the
+     * v4-compatible range. */
+    if (words[0] == 0 && words[1] == 0 && words[2] == 0 &&
+        words[3] == 0 && words[4] == 0 && words[5] == 0xffff) {
+        char buf[INET6_ADDRSTRLEN];
+        snprintf(buf, sizeof buf, "::ffff:%u.%u.%u.%u",
+                 src[12], src[13], src[14], src[15]);
+        size_t len = strlen(buf) + 1;
+        if (len > size) {
+            errno = ENOSPC;
+            return 0;
+        }
+        memcpy(dst, buf, len);
+        return dst;
     }
     /* The longest run of zero words compresses to "::", but only if it
      * spans at least two words (RFC 5952). */
@@ -399,7 +436,7 @@ static const char *inet_ntop6(const unsigned char *src, char *dst,
 
     size_t len = (size_t)(o - buf) + 1;
     if (len > size) {
-        errno = EINVAL;
+        errno = ENOSPC;
         return 0;
     }
     memcpy(dst, buf, len);
@@ -414,7 +451,7 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t size) {
                  a[0], a[1], a[2], a[3]);
         size_t len = strlen(buf) + 1;
         if (len > size) {
-            errno = EINVAL;
+            errno = ENOSPC;
             return 0;
         }
         memcpy(dst, buf, len);
@@ -423,6 +460,6 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t size) {
     if (af == AF_INET6) {
         return inet_ntop6(src, dst, size);
     }
-    errno = EINVAL;
+    errno = EAFNOSUPPORT;
     return 0;
 }
