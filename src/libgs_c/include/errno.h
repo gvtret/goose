@@ -23,6 +23,8 @@ int *__errno_location(void);
 #define ENOSYS 38
 #define ENOSPC 28
 #define EAFNOSUPPORT 97
+#define EADDRNOTAVAIL 99
+#define ENETUNREACH 101
 #define ETIMEDOUT 110
 
 #endif

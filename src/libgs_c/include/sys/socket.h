@@ -6,6 +6,7 @@
 #include <sys/uio.h>
 
 /* Address families: the Linux numeric values. */
+#define AF_UNSPEC 0
 #define AF_UNIX 1
 #define AF_INET 2
 #define AF_INET6 10

@@ -1927,6 +1927,161 @@ static void test_net(void) {
           alarm_hits >= 1);
     close(mv[0]);
     close(mv[1]);
+
+    /* getaddrinfo numeric: a dotted-quad node with AI_NUMERICHOST never
+     * consults files or DNS. hints.ai_socktype is left 0, the resolver's
+     * documented default (SOCK_STREAM entries, one per address). */
+    struct addrinfo ga_hints;
+    memset(&ga_hints, 0, sizeof ga_hints);
+    ga_hints.ai_flags = AI_NUMERICHOST;
+    ga_hints.ai_family = AF_UNSPEC;
+    struct addrinfo *ga = NULL;
+    int ga_rc = getaddrinfo("127.0.0.1", "80", &ga_hints, &ga);
+    struct sockaddr_in *ga_in = ga
+        ? (struct sockaddr_in *)ga->ai_addr : 0;
+    int ga_ok = ga_rc == 0 && ga != NULL &&
+                ga->ai_family == AF_INET &&
+                ga->ai_socktype == SOCK_STREAM &&
+                ga->ai_protocol == IPPROTO_TCP &&
+                ga->ai_addrlen == sizeof(struct sockaddr_in) &&
+                ga->ai_next == NULL &&
+                ga_in && ga_in->sin_family == AF_INET &&
+                ga_in->sin_port == htons(80) &&
+                ga_in->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+    freeaddrinfo(ga);
+    /* a non-numeric node with AI_NUMERICHOST fails without touching
+     * anything: EAI_NONAME and no list. */
+    ga = (struct addrinfo *)1;
+    int ga_bad = getaddrinfo("not-a-host.invalid", "80", &ga_hints, &ga);
+    ga_ok = ga_ok && ga_bad == EAI_NONAME && ga == NULL;
+    check("net: getaddrinfo numeric", ga_ok);
+
+    /* getaddrinfo hosts: a private hosts file through GS_LIBC_HOSTS_FILE.
+     * The negative lookup runs with GS_LIBC_RESOLV_FILE pointed at an
+     * EMPTY file: the DNS stage has no servers, so nothing ever leaves
+     * the machine - no real DNS in a mandatory gate (Review Focus 3). */
+    const char hosts_path[] = "pst-hosts.tmp";
+    FILE *hosts_fp = fopen(hosts_path, "w");
+    int hosts_written = hosts_fp != NULL;
+    if (hosts_fp) {
+        fputs("# made-up names, RFC 5737 documentation addresses\n"
+              "203.0.113.10 pst-example.invalid pst-alias.invalid\n"
+              "2001:db8::10 pst-example.invalid\n",
+              hosts_fp);
+        hosts_written = fclose(hosts_fp) == 0;
+    }
+    const char resolv_path[] = "pst-resolv.tmp";
+    FILE *resolv_fp = fopen(resolv_path, "w");
+    int resolv_written = resolv_fp != NULL;
+    if (resolv_fp) {
+        resolv_written = fclose(resolv_fp) == 0;
+    }
+    int env_set = hosts_written && resolv_written &&
+                  setenv("GS_LIBC_HOSTS_FILE", hosts_path, 1) == 0 &&
+                  setenv("GS_LIBC_RESOLV_FILE", resolv_path, 1) == 0;
+    ga_hints.ai_flags = 0;
+    ga = NULL;
+    int hosts_rc = env_set
+        ? getaddrinfo("pst-example.invalid", "443", &ga_hints, &ga) : -1;
+    /* both families of the matching lines, in file order. */
+    int hosts_ok = hosts_rc == 0 && ga != NULL &&
+                   ga->ai_family == AF_INET &&
+                   ((struct sockaddr_in *)ga->ai_addr)->sin_addr.s_addr ==
+                       htonl(0xCB00710Au) &&
+                   ((struct sockaddr_in *)ga->ai_addr)->sin_port ==
+                       htons(443) &&
+                   ga->ai_next != NULL &&
+                   ga->ai_next->ai_family == AF_INET6 &&
+                   ((struct sockaddr_in6 *)ga->ai_next->ai_addr)
+                           ->sin6_addr.s6_addr[0] == 0x20 &&
+                   ((struct sockaddr_in6 *)ga->ai_next->ai_addr)
+                           ->sin6_addr.s6_addr[1] == 0x01 &&
+                   ((struct sockaddr_in6 *)ga->ai_next->ai_addr)
+                           ->sin6_addr.s6_addr[15] == 0x10;
+    freeaddrinfo(ga);
+    /* the alias column matches too. */
+    ga = NULL;
+    int alias_rc = env_set
+        ? getaddrinfo("pst-alias.invalid", "0", &ga_hints, &ga) : -1;
+    hosts_ok = hosts_ok && alias_rc == 0 && ga != NULL &&
+               ga->ai_family == AF_INET &&
+               ((struct sockaddr_in *)ga->ai_addr)->sin_addr.s_addr ==
+                   htonl(0xCB00710Au);
+    freeaddrinfo(ga);
+    /* negative lookup: unknown name, no servers -> EAI_NONAME. */
+    ga = (struct addrinfo *)1;
+    int neg_rc = env_set
+        ? getaddrinfo("pst-nxdomain.invalid", "80", &ga_hints, &ga) : -1;
+    hosts_ok = hosts_ok && neg_rc == EAI_NONAME && ga == NULL;
+    unsetenv("GS_LIBC_HOSTS_FILE");
+    unsetenv("GS_LIBC_RESOLV_FILE");
+    unlink(hosts_path);
+    unlink(resolv_path);
+    check("net: getaddrinfo hosts", hosts_ok);
+
+    /* getnameinfo numeric: no reverse DNS by design (spec 4.1), the
+     * host is always the inet_ntop form. v4-mapped prints dotted per
+     * the library's inet_ntop policy (::ffff:a.b.c.d). */
+    struct sockaddr_in gn4;
+    memset(&gn4, 0, sizeof gn4);
+    gn4.sin_family = AF_INET;
+    gn4.sin_port = htons(80);
+    gn4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct sockaddr_in6 gn6;
+    memset(&gn6, 0, sizeof gn6);
+    gn6.sin6_family = AF_INET6;
+    gn6.sin6_port = htons(443);
+    inet_pton(AF_INET6, "::1", &gn6.sin6_addr);
+    struct sockaddr_in6 gnm;
+    memset(&gnm, 0, sizeof gnm);
+    gnm.sin6_family = AF_INET6;
+    gnm.sin6_port = htons(8080);
+    inet_pton(AF_INET6, "::ffff:192.168.1.1", &gnm.sin6_addr);
+    char host_buf[NI_MAXHOST];
+    char serv_buf[NI_MAXSERV];
+    int gn4_rc = getnameinfo((struct sockaddr *)&gn4, sizeof gn4,
+                             host_buf, sizeof host_buf,
+                             serv_buf, sizeof serv_buf, 0);
+    int gn4_ok = gn4_rc == 0 &&
+                 strcmp(host_buf, "127.0.0.1") == 0 &&
+                 strcmp(serv_buf, "80") == 0;
+    int gn6_rc = getnameinfo((struct sockaddr *)&gn6, sizeof gn6,
+                             host_buf, sizeof host_buf,
+                             serv_buf, sizeof serv_buf, 0);
+    int gn6_ok = gn6_rc == 0 &&
+                 strcmp(host_buf, "::1") == 0 &&
+                 strcmp(serv_buf, "443") == 0;
+    char mapped_buf[NI_MAXHOST];
+    int gnm_rc = getnameinfo((struct sockaddr *)&gnm, sizeof gnm,
+                             mapped_buf, sizeof mapped_buf, 0, 0, 0);
+    int gnm_ok = gnm_rc == 0 &&
+                 strcmp(mapped_buf, "::ffff:192.168.1.1") == 0;
+    int gnr_rc = getnameinfo((struct sockaddr *)&gn4, sizeof gn4,
+                             host_buf, sizeof host_buf,
+                             serv_buf, sizeof serv_buf, NI_NAMEREQD);
+    check("net: getnameinfo numeric",
+          gn4_ok && gn6_ok && gnm_ok && gnr_rc == EAI_NONAME);
+
+    /* dns optional: opt-in only. Printed when GS_LIBC_S7_DNS=1 AND a
+     * real A query succeeds; in every other case nothing is printed,
+     * and check.py expects the line only when the same variable is set
+     * (never in the chroot set). Bounded cost: one A query, at most
+     * three servers x two attempts x a 2 s timeout each. */
+    const char *dns_opt_in = getenv("GS_LIBC_S7_DNS");
+    if (dns_opt_in && strcmp(dns_opt_in, "1") == 0) {
+        struct addrinfo dns_hints;
+        memset(&dns_hints, 0, sizeof dns_hints);
+        dns_hints.ai_family = AF_INET;
+        struct addrinfo *dns_res = NULL;
+        int dns_rc = getaddrinfo("example.com", "80", &dns_hints,
+                                 &dns_res);
+        if (dns_rc == 0 && dns_res != NULL &&
+            dns_res->ai_family == AF_INET &&
+            dns_res->ai_addr != NULL) {
+            printf("ok net: dns optional\n");
+        }
+        freeaddrinfo(dns_res);
+    }
 }
 
 static void test_termios(void) {

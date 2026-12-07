@@ -224,6 +224,10 @@ POSIX_SYMBOLS = {
         "ok net: inet_pton_ntop",
         "ok net: ppoll eintr",
         "ok net: ppoll sigmask",
+        "ok net: getaddrinfo numeric",
+        "ok net: getaddrinfo hosts",
+        "ok net: getnameinfo numeric",
+        "ok net: dns optional",
     ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
@@ -234,7 +238,9 @@ POSIX_SELFTEST_FINAL = "ok posix selftest"
 # owning task adds each of its full-only lines to POSIX_SYMBOLS and to
 # this set in the same commit; every other new line goes to
 # POSIX_SYMBOLS alone and lands in both runs.
-POSIX_SYMBOLS_FULL_ONLY = set()
+POSIX_SYMBOLS_FULL_ONLY = set(
+    ["ok net: dns optional"],
+)
 
 # The chroot subset: the full set minus the full-only lines. This is a
 # materialized snapshot built once at import, not a lazy view of
@@ -924,8 +930,13 @@ def check_posix_selftest_full(exe, tmp, spec):
     env["GS_POSIX_MARKER"] = "gs-posix"
     proc = run(fixture_run.qemu_prefix(spec["name"]) + [exe],
                cwd=tmp, env=env, timeout=120)
-    check_posix_ok_lines("posix_selftest (full)", proc,
-                         posix_expected_lines(POSIX_SYMBOLS))
+    expected = posix_expected_lines(POSIX_SYMBOLS)
+    # The optional DNS line is expected only when the gate itself runs
+    # with GS_LIBC_S7_DNS=1; the fixture prints it only then, and only
+    # when a real query succeeds.
+    if os.environ.get("GS_LIBC_S7_DNS") != "1":
+        expected.discard("ok net: dns optional")
+    check_posix_ok_lines("posix_selftest (full)", proc, expected)
 
 
 def check_strace(path, tmp, spec):
