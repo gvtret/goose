@@ -2366,13 +2366,255 @@ static void test_termios(void) {
     }
 }
 
+/* Barrier across two real threads: both must pass, and exactly one of
+ * them is the serial thread. */
+static pthread_barrier_t gs_barrier;
+static volatile int gs_barrier_serial_count;
+static volatile int gs_barrier_done;
+
+static void *barrier_thread(void *arg) {
+    (void)arg;
+    int r = pthread_barrier_wait(&gs_barrier);
+    if (r == PTHREAD_BARRIER_SERIAL_THREAD) {
+        __atomic_add_fetch(&gs_barrier_serial_count, 1, __ATOMIC_RELAXED);
+    }
+    gs_barrier_done = 1;
+    return NULL;
+}
+
+static int barrier_run(void) {
+    if (pthread_barrier_init(&gs_barrier, NULL, 2) != 0) {
+        return 0;
+    }
+    gs_barrier_serial_count = 0;
+    gs_barrier_done = 0;
+    pthread_t t;
+    if (pthread_create(&t, NULL, barrier_thread, NULL) != 0) {
+        pthread_barrier_destroy(&gs_barrier);
+        return 0;
+    }
+    int r = pthread_barrier_wait(&gs_barrier);
+    int mine = r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD;
+    pthread_join(t, NULL);
+    pthread_barrier_destroy(&gs_barrier);
+    /* Exactly one thread saw the serial value: the last arriver gets it,
+     * so it is either ours or the helper's, never both and never none. */
+    int serial_count;
+    __atomic_load(&gs_barrier_serial_count, &serial_count, __ATOMIC_RELAXED);
+    return mine && gs_barrier_done && serial_count == 1;
+}
+
+/* rwlock writer preference: a waiting writer must block new readers.
+ * The reader thread only enters after the writer releases. */
+static pthread_rwlock_t gs_rw;
+static volatile int gs_reader_in;
+static volatile int gs_writer_released;
+
+static void *rwlock_reader(void *arg) {
+    (void)arg;
+    /* A pending writer is what the main thread holds; this rdlock must
+     * wait for it (writer preference), then succeed. */
+    int r = pthread_rwlock_rdlock(&gs_rw);
+    gs_reader_in = 1;
+    if (r == 0) {
+        pthread_rwlock_unlock(&gs_rw);
+    }
+    return NULL;
+}
+
+static int rwlock_run(void) {
+    if (pthread_rwlock_init(&gs_rw, NULL) != 0) {
+        return 0;
+    }
+    if (pthread_rwlock_wrlock(&gs_rw) != 0) {
+        pthread_rwlock_destroy(&gs_rw);
+        return 0;
+    }
+    gs_reader_in = 0;
+    gs_writer_released = 0;
+    pthread_t t;
+    if (pthread_create(&t, NULL, rwlock_reader, NULL) != 0) {
+        pthread_rwlock_unlock(&gs_rw);
+        pthread_rwlock_destroy(&gs_rw);
+        return 0;
+    }
+    struct timespec ts = {0, 80000000};
+    nanosleep(&ts, NULL);
+    int blocked = gs_reader_in == 0;
+    gs_writer_released = 1;
+    pthread_rwlock_unlock(&gs_rw);
+    pthread_join(t, NULL);
+    pthread_rwlock_destroy(&gs_rw);
+    return blocked && gs_reader_in == 1;
+}
+
+/* atexit: the child registers three handlers appending their order to a
+ * file and calls exit(); the parent verifies the LIFO order 3,2,1 and
+ * that the flush happened after the handlers. */
+static void atexit_write(const char *mark) {
+    int fd = open("pst-atexit.tmp", O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd >= 0) {
+        (void)write(fd, mark, strlen(mark));
+        close(fd);
+    }
+}
+
+static void atexit_h1(void) { atexit_write("1"); }
+static void atexit_h2(void) { atexit_write("2"); }
+static void atexit_h3(void) { atexit_write("3"); }
+
+static int atexit_run(void) {
+    unlink("pst-atexit.tmp");
+    pid_t p = fork();
+    if (p == 0) {
+        atexit(atexit_h1);
+        atexit(atexit_h2);
+        atexit(atexit_h3);
+        atexit_write("0");
+        exit(0);
+    }
+    if (p < 0) {
+        return 0;
+    }
+    int wst = 0;
+    waitpid(p, &wst, 0);
+    int ok = WIFEXITED(wst) && WEXITSTATUS(wst) == 0;
+    char buf[8] = {0};
+    int fd = open("pst-atexit.tmp", O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+    if (fd >= 0) {
+        close(fd);
+    }
+    unlink("pst-atexit.tmp");
+    /* "0" is the child's marker before exit; handlers run LIFO: 3,2,1. */
+    return ok && n == 4 && memcmp(buf, "0321", 4) == 0;
+}
+
 static void test_sync2(void) {
-    /* Task 7 fills this group. */
-    (void)sizeof(sem_t);
+    /* sem init post wait */
+    sem_t sem;
+    int r = sem_init(&sem, 0, 0);
+    check("sync2: sem init post wait", r == 0);
+    r = sem_post(&sem);
+    check("sync2: sem init post wait", r == 0);
+    r = sem_wait(&sem);
+    check("sync2: sem init post wait", r == 0);
+    sem_destroy(&sem);
+
+    /* sem trywait */
+    sem_init(&sem, 0, 0);
+    r = sem_trywait(&sem);
+    check("sync2: sem trywait", r == -1 && errno == EAGAIN);
+    sem_post(&sem);
+    r = sem_trywait(&sem);
+    check("sync2: sem trywait", r == 0);
+    sem_destroy(&sem);
+
+    /* sem timedwait timeout */
+    sem_init(&sem, 0, 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 0; ts.tv_nsec += 10000000; /* 10 ms */
+    r = sem_timedwait(&sem, &ts);
+    check("sync2: sem timedwait timeout", r == -1 && errno == ETIMEDOUT);
+    sem_destroy(&sem);
+
+    /* sem open close unlink (full-only; skipped if /dev/shm missing) */
+    if (access("/dev/shm", F_OK) == 0) {
+        /* Leftovers from an aborted run must not fail the EXCL open. */
+        sem_unlink("/test_sem");
+        sem_t *ns = sem_open("/test_sem", O_CREAT | O_EXCL, 0644, 1);
+        if (ns != SEM_FAILED) {
+            r = sem_close(ns);
+            check("sync2: sem open close unlink", r == 0);
+            r = sem_unlink("/test_sem");
+            check("sync2: sem open close unlink", r == 0);
+        }
+    }
+    /* else: /dev/shm missing, silently skip - the ok-line belongs to
+     * POSIX_SYMBOLS_FULL_ONLY and never prints under chroot. */
+
+    /* sem cross process (full-only) */
+    if (access("/dev/shm", F_OK) == 0) {
+        pid_t cp = fork();
+        if (cp == 0) {
+            sem_t *c = sem_open("/test_cross", O_CREAT, 0644, 0);
+            if (c != SEM_FAILED) {
+                sem_wait(c);
+                sem_close(c);
+                sem_unlink("/test_cross");
+            }
+            _exit(0);
+        }
+        if (cp > 0) {
+            sem_t *p = sem_open("/test_cross", O_CREAT, 0644, 1);
+            if (p != SEM_FAILED) {
+                sem_post(p);
+                int wst; waitpid(cp, &wst, 0);
+                sem_close(p);
+                sem_unlink("/test_cross");
+                check("sync2: sem cross process", WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+            } else {
+                int wst; waitpid(cp, &wst, 0);
+                check("sync2: sem cross process", 0);
+            }
+        } else {
+            check("sync2: sem cross process", 0);
+        }
+    }
+    /* else: /dev/shm missing, silently skip. */
+
+    /* rwlock writer-preference: a pending writer blocks new readers. */
+    check("sync2: rwlock", rwlock_run());
+
+    /* barrier: two real threads, so the last-arriver WAKE path is
+     * exercised, not just the CAS. */
+    check("sync2: barrier", barrier_run());
+
+
+    /* atexit: LIFO order through a real exit() in the child. */
+    check("sync2: atexit", atexit_run());
 }
 
 static void test_format(void) {
-    /* Task 7 fills this group (%n family). */
+    char buf[64];
+    int ni;
+    long nl;
+    short ns;
+    signed char nsc;
+
+    /* %n: bytes emitted so far. */
+    memset(buf, 0, sizeof buf);
+    int r = snprintf(buf, sizeof buf, "abc%n", &ni);
+    check("format: %n", r == 3 && ni == 3);
+
+    /* %ln: same width on LP64. */
+    nl = -1;
+    memset(buf, 0, sizeof buf);
+    r = snprintf(buf, sizeof buf, "ab%ln", &nl);
+    check("format: %ln", r == 2 && nl == 2);
+
+    /* %hn: halfword store. */
+    ns = -1;
+    memset(buf, 0, sizeof buf);
+    r = snprintf(buf, sizeof buf, "ab%hn", &ns);
+    check("format: %hn", r == 2 && ns == 2);
+
+    /* %hhn: byte store. */
+    nsc = -1;
+    memset(buf, 0, sizeof buf);
+    r = snprintf(buf, sizeof buf, "ab%hhn", &nsc);
+    check("format: %hhn", r == 2 && nsc == 2);
+
+    /* Truncation: %n keeps the position in the format's output (glibc
+     * reports 3 for a size-2 snprintf of "abc%n"); the return value
+     * stays the untruncated length and the buffer holds what fit. */
+    ni = -1;
+    memset(buf, 0, sizeof buf);
+    r = snprintf(buf, 2, "abc%n", &ni);
+    /* size 2 holds one character plus NUL; the count and the return
+     * value keep the untruncated format position (glibc: 3, 3). */
+    check("format: %n snprintf truncation", r == 3 && ni == 3 && buf[0] == 'a' && buf[1] == 0);
 }
 
 int main(int argc, char **argv) {

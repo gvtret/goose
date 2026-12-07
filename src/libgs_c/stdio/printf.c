@@ -508,6 +508,33 @@ static int format(struct sink *s, const char *fmt, va_list args) {
             pad(s, text, (size_t)n, width, left, 0, 0);
             break;
         }
+        case 'n':
+            /* %n stores the byte count emitted so far, the position in
+             * the format's output: truncation does not lower it (glibc
+             * reports 3 for a size-2 snprintf of "abc%n"), and the
+             * call's return value stays the untruncated length. */
+            if (length == 2 || length == 1) {
+                long *target = va_arg(args, long *);
+                if (target) {
+                    *target = (long)s->len;
+                }
+            } else if (length == 4) {
+                short *target = va_arg(args, short *);
+                if (target) {
+                    *target = (short)s->len;
+                }
+            } else if (length == 5) {
+                signed char *target = va_arg(args, signed char *);
+                if (target) {
+                    *target = (signed char)s->len;
+                }
+            } else {
+                int *target = va_arg(args, int *);
+                if (target) {
+                    *target = (int)s->len;
+                }
+            }
+            break;
         case 'f':
         case 'e':
         case 'g':

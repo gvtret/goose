@@ -250,6 +250,23 @@ POSIX_SYMBOLS = {
         "ok termios: cfmakeraw",
         "ok termios: tcgets real",
     ],
+    "sync2": [
+        "ok sync2: sem init post wait",
+        "ok sync2: sem trywait",
+        "ok sync2: sem timedwait timeout",
+        "ok sync2: sem open close unlink",
+        "ok sync2: sem cross process",
+        "ok sync2: rwlock",
+        "ok sync2: barrier",
+        "ok sync2: atexit",
+    ],
+    "format": [
+        "ok format: %n",
+        "ok format: %hn",
+        "ok format: %hhn",
+        "ok format: %ln",
+        "ok format: %n snprintf truncation",
+    ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
 
@@ -263,7 +280,9 @@ POSIX_SYMBOLS_FULL_ONLY = set(
     ["ok net: dns optional",
      "ok process: system",
      "ok process: popen",
-     "ok termios: tcgets real"],
+     "ok termios: tcgets real",
+     "ok sync2: sem open close unlink",
+     "ok sync2: sem cross process"],
 )
 
 # The chroot subset: the full set minus the full-only lines. This is a

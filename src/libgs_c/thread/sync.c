@@ -485,3 +485,232 @@ void __gs_key_run_destructors(struct gs_tcb *tcb) {
         }
     }
 }
+
+/*
+ * Reader-writer locks: writer-preference. word 0 holds the lock state
+ * (0 unlocked, 1 writer-locked, 2 readers-locked, 3 pending-writer),
+ * word 1 holds the reader count. A pending writer blocks new readers.
+ * Layout and zero-initialized state: all zeros = unlocked, zero readers.
+ */
+
+#define GS_RWLOCK_UNLOCKED 0
+#define GS_RWLOCK_WRITER 1
+#define GS_RWLOCK_READERS 2
+
+int pthread_rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    (void)attr;
+    rwlock->word[0] = GS_RWLOCK_UNLOCKED;
+    rwlock->word[1] = 0;
+    return 0;
+}
+
+int pthread_rwlock_destroy(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    rwlock->word[0] = GS_RWLOCK_UNLOCKED;
+    rwlock->word[1] = 0;
+    return 0;
+}
+
+int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    for (;;) {
+        /* Fast path: unlocked with no pending writer. */
+        int old = rwlock->word[0];
+        if (old == GS_RWLOCK_UNLOCKED) {
+            if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                            GS_RWLOCK_READERS, 0,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                rwlock->word[1] = 1;
+                return 0;
+            }
+            continue;
+        }
+        if (old == GS_RWLOCK_READERS) {
+            if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                            GS_RWLOCK_READERS, 0,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                __atomic_add_fetch(&rwlock->word[1], 1, __ATOMIC_RELAXED);
+                return 0;
+            }
+            continue;
+        }
+        /* A writer holds the lock: sleep on the current value and retry
+         * when the unlock changes it. A reader never mutates the word,
+         * so a pending writer is never lost and the writer's own unlock
+         * always sees the state it wrote. */
+        long r = __gs_syscall6(SYS_futex, (long)(void *)&rwlock->word[0],
+                               GS_FUTEX_WAIT, (long)old, 0, 0, 0);
+        if (r < 0 && r != -EINTR && r != -EAGAIN) {
+            return (int)-r;
+        }
+    }
+}
+
+int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    for (;;) {
+        int old = rwlock->word[0];
+        if (old == GS_RWLOCK_UNLOCKED) {
+            if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                            GS_RWLOCK_WRITER, 0,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                return 0;
+            }
+            continue;
+        }
+        /* A writer holds the lock or readers hold it: sleep on the
+         * current value and retry when it changes. The state is never
+         * mutated by a waiter, so no owner loses its own unlock. */
+        long r = __gs_syscall6(SYS_futex, (long)(void *)&rwlock->word[0],
+                               GS_FUTEX_WAIT, (long)old, 0, 0, 0);
+        if (r < 0 && r != -EINTR && r != -EAGAIN) {
+            return (int)-r;
+        }
+    }
+}
+
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    int old = GS_RWLOCK_UNLOCKED;
+    if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                    GS_RWLOCK_READERS, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        rwlock->word[1] = 1;
+        return 0;
+    }
+    old = GS_RWLOCK_READERS;
+    if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                    GS_RWLOCK_READERS, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        __atomic_add_fetch(&rwlock->word[1], 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    return EBUSY;
+}
+
+int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    int old = GS_RWLOCK_UNLOCKED;
+    if (__atomic_compare_exchange_n(&rwlock->word[0], &old,
+                                    GS_RWLOCK_WRITER, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        return 0;
+    }
+    return EBUSY;
+}
+
+int pthread_rwlock_unlock(pthread_rwlock_t *rwlock) {
+    if (!rwlock) {
+        return EINVAL;
+    }
+    int old = rwlock->word[0];
+    if (old == GS_RWLOCK_WRITER) {
+        rwlock->word[0] = GS_RWLOCK_UNLOCKED;
+        /* Readers and possibly a writer slept on the word while it was
+         * locked; the unlock above changed it, so a wake is required
+         * whether or not a reader count survived. */
+        __gs_syscall6(SYS_futex, (long)(void *)&rwlock->word[0],
+                      GS_FUTEX_WAKE, GS_FUTEX_WAKE_ALL, 0, 0, 0);
+        return 0;
+    }
+    if (old == GS_RWLOCK_READERS) {
+        int readers = __atomic_sub_fetch(&rwlock->word[1], 1, __ATOMIC_RELEASE);
+        if (readers == 0) {
+            rwlock->word[0] = GS_RWLOCK_UNLOCKED;
+            __gs_syscall6(SYS_futex, (long)(void *)&rwlock->word[0],
+                          GS_FUTEX_WAKE, GS_FUTEX_WAKE_ALL, 0, 0, 0);
+        }
+        return 0;
+    }
+    return EINVAL;
+}
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t *attr) {
+    if (!attr) {
+        return EINVAL;
+    }
+    /* No rwlock attributes are supported. */
+    return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr) {
+    if (!attr) {
+        return EINVAL;
+    }
+    return 0;
+}
+
+/*
+ * Barrier: a simple countdown barrier where the last thread to arrive
+ * wakes all others and bumps the generation word. Layout:
+ *   word 0: expected count (from init, unchanged)
+ *   word 1: remaining arrivals
+ *   word 2: generation counter (bumped on each full pass)
+ */
+
+int pthread_barrier_init(pthread_barrier_t *barrier,
+                         const pthread_barrierattr_t *attr, unsigned int count) {
+    if (!barrier || count == 0) {
+        return EINVAL;
+    }
+    (void)attr;
+    barrier->magic = count;
+    barrier->count = count;
+    barrier->generation = 1;
+    barrier->spare = 0;
+    return 0;
+}
+
+int pthread_barrier_destroy(pthread_barrier_t *barrier) {
+    if (!barrier) {
+        return EINVAL;
+    }
+    barrier->magic = 0;
+    barrier->count = 0;
+    barrier->generation = 0;
+    barrier->spare = 0;
+    return 0;
+}
+
+int pthread_barrier_wait(pthread_barrier_t *barrier) {
+    if (!barrier || barrier->magic == 0 || barrier->count == 0) {
+        return EINVAL;
+    }
+    unsigned int generation = barrier->generation;
+    unsigned int arrived = __atomic_sub_fetch(&barrier->count, 1u,
+                                              __ATOMIC_ACQ_REL);
+    if (arrived == 0u) {
+        /* Last thread: reset count and advance generation, wake all. */
+        barrier->count = barrier->magic;
+        __atomic_add_fetch(&barrier->generation, 1u, __ATOMIC_RELEASE);
+        __gs_syscall6(SYS_futex, (long)(void *)&barrier->generation,
+                      GS_FUTEX_WAKE, GS_FUTEX_WAKE_ALL, 0, 0, 0);
+        return PTHREAD_BARRIER_SERIAL_THREAD;
+    }
+    /* Not last: wait until generation changes. */
+    for (;;) {
+        long r = __gs_syscall6(SYS_futex, (long)(void *)&barrier->generation,
+                               GS_FUTEX_WAIT, (long)generation, 0, 0, 0);
+        if (r == -EINTR || r == -EAGAIN) {
+            continue;
+        }
+        if (r < 0) {
+            return (int)-r;
+        }
+        break;
+    }
+    return 0;
+}

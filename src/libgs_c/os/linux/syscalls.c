@@ -35,7 +35,29 @@ void _Exit(int code) {
     _exit(code);
 }
 
+static void (*gs_atexit_fns[32])(void);
+static int gs_atexit_count;
+
+int atexit(void (*function)(void)) {
+    if (!function) {
+        return -1;
+    }
+    if (gs_atexit_count >= 32) {
+        /* Overflow: not handled here (ponytail: add dynamic list when needed). */
+        return -1;
+    }
+    gs_atexit_fns[gs_atexit_count++] = function;
+    return 0;
+}
+
 void exit(int code) {
+    /* Run atexit handlers LIFO. */
+    while (gs_atexit_count > 0) {
+        void (*fn)(void) = gs_atexit_fns[--gs_atexit_count];
+        if (fn) {
+            fn();
+        }
+    }
     fflush(0);
     _exit(code);
 }
