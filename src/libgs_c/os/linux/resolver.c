@@ -17,7 +17,7 @@
 #define GS_RESOLVER_LINE_MAX 4096
 #define GS_RESOLVER_MAX_SERVERS 3
 #define GS_RESOLVER_MAX_RESULTS 16
-#define GS_RESOLVER_DNS_TIMEOUT 2000
+#define GS_RESOLVER_DNS_TIMEOUT 1000
 #define GS_RESOLVER_DNS_ATTEMPTS 2
 #define GS_RESOLVER_CNAME_LIMIT 8
 #define GS_RESOLVER_DNS_BUF 4096
@@ -49,7 +49,13 @@ static int name_eq(const char *a, const char *b) {
 static int addrconfig(int family) {
     int fd = socket(family, SOCK_DGRAM, 0);
     if (fd < 0) {
-        return 0;
+        /* ENETUNREACH/EADDRNOTAVAIL means the family is unavailable;
+         * anything else (e.g. EMFILE) is a real error -> EAI_SYSTEM. */
+        if (errno == ENETUNREACH || errno == EADDRNOTAVAIL) {
+            return 0;
+        }
+        errno = errno ? errno : ENOMEM;
+        return -1;
     }
     int r;
     if (family == AF_INET) {
@@ -124,9 +130,12 @@ static struct addrinfo *make_entry(int family, const unsigned char *addr,
     if (canon) {
         size_t cl = strlen(canon);
         e->ai_canonname = (char *)malloc(cl + 1);
-        if (e->ai_canonname) {
-            memcpy(e->ai_canonname, canon, cl + 1);
+        if (!e->ai_canonname) {
+            free(e->ai_addr);
+            free(e);
+            return NULL;
         }
+        memcpy(e->ai_canonname, canon, cl + 1);
     }
     return e;
 }
@@ -486,6 +495,9 @@ static int dns_lookup(const char *node, int qtype,
             }
             unsigned int qdcount = ((unsigned)rbuf[4] << 8) | rbuf[5];
             unsigned int ancount = ((unsigned)rbuf[6] << 8) | rbuf[7];
+    /* ancount is bounded by the buffer: each iteration below advances
+     * apos within rbuf and returns on any out-of-bounds access, so a
+     * hostile ancount (up to 65535) cannot overflow memory (M9). */
             size_t pos = 12;
             int skip_ok = 1;
             char skip_name[GS_RESOLVER_NAME_MAX];
@@ -603,7 +615,9 @@ static int dns_lookup(const char *node, int qtype,
     if (all_timeout) {
         return EAI_AGAIN;
     }
-    return EAI_NONAME;
+    /* Every attempt got a response but none parsed: definitive failure,
+     * not "no such name" (M2). */
+    return EAI_FAIL;
 }
 
 /* ---- getaddrinfo ---- */
@@ -612,6 +626,10 @@ static int dns_lookup(const char *node, int qtype,
  * anything else is EAI_SERVICE. /etc/services is never read. */
 static int parse_port(const char *service, unsigned *port) {
     if (!service || !*service) {
+        return 0;
+    }
+    size_t len = strlen(service);
+    if (len > 5) {
         return 0;
     }
     unsigned long v = 0;
@@ -670,11 +688,23 @@ int getaddrinfo(const char *node, const char *service,
     int want_v4 = (family == AF_INET || family == AF_UNSPEC);
     int want_v6 = (family == AF_INET6 || family == AF_UNSPEC);
     if (flags & AI_ADDRCONFIG) {
-        if (want_v4 && !addrconfig(AF_INET)) {
-            want_v4 = 0;
+        if (want_v4) {
+            int ac = addrconfig(AF_INET);
+            if (ac < 0) {
+                return EAI_SYSTEM;
+            }
+            if (!ac) {
+                want_v4 = 0;
+            }
         }
-        if (want_v6 && !addrconfig(AF_INET6)) {
-            want_v6 = 0;
+        if (want_v6) {
+            int ac = addrconfig(AF_INET6);
+            if (ac < 0) {
+                return EAI_SYSTEM;
+            }
+            if (!ac) {
+                want_v6 = 0;
+            }
         }
     }
     if (!want_v4 && !want_v6) {
@@ -716,7 +746,11 @@ int getaddrinfo(const char *node, const char *service,
                 free_list(head);
                 return EAI_MEMORY;
             }
-            tail->ai_next = e;
+            if (!head) {
+                head = tail = e;
+            } else {
+                tail->ai_next = e;
+            }
             tail = e;
         }
         *res = head;
@@ -758,7 +792,7 @@ int getaddrinfo(const char *node, const char *service,
         canon_buf[0] = '\0';
         int found = 0;
         const char *hosts_path = getenv("GS_LIBC_HOSTS_FILE");
-        if (!hosts_path || !*hosts_path) {
+        if (!hosts_path) {
             hosts_path = "/etc/hosts";
         }
         if (!parse_hosts(hosts_path, node, &have_v4, &have_v6, v4, v6,
@@ -801,13 +835,14 @@ int getaddrinfo(const char *node, const char *service,
         }
     }
 
-    /* DNS stage (design 4.1): UDP A/AAAA, 2 s timeout, 2 attempts,
-     * CNAME chase inside the answer (limit 8), no TCP, no EDNS. */
+    /* DNS stage (design 4.1): UDP A/AAAA, 1 s timeout, 2 attempts,
+     * 2 qtypes -> at most 8 s total; CNAME chase inside the answer
+     * (limit 8), no TCP, no EDNS. */
     {
         char servers[GS_RESOLVER_MAX_SERVERS][64];
         int nserver = 0;
         const char *resolv_path = getenv("GS_LIBC_RESOLV_FILE");
-        if (!resolv_path || !*resolv_path) {
+        if (!resolv_path) {
             resolv_path = "/etc/resolv.conf";
         }
         if (!read_resolv_servers(resolv_path, servers, &nserver)) {
@@ -887,6 +922,9 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen,
     if (!sa) {
         return EAI_FAMILY;
     }
+    if (salen < sizeof(sa_family_t)) {
+        return EAI_FAMILY;
+    }
     unsigned port;
     if (sa->sa_family == AF_INET) {
         if (salen < sizeof(struct sockaddr_in)) {
@@ -905,29 +943,47 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen,
         return EAI_NONAME;
     }
     if (host && hostlen > 0) {
-        char buf[INET6_ADDRSTRLEN];
+        char host_buf[INET6_ADDRSTRLEN];
         const void *addr;
         if (sa->sa_family == AF_INET) {
             addr = &((const struct sockaddr_in *)sa)->sin_addr;
-            inet_ntop(AF_INET, addr, buf, sizeof buf);
+            if (!inet_ntop(AF_INET, addr, host_buf, sizeof host_buf)) {
+                return EAI_SYSTEM;
+            }
         } else {
             addr = &((const struct sockaddr_in6 *)sa)->sin6_addr;
-            inet_ntop(AF_INET6, addr, buf, sizeof buf);
+            if (!inet_ntop(AF_INET6, addr, host_buf, sizeof host_buf)) {
+                return EAI_SYSTEM;
+            }
         }
-        size_t bl = strlen(buf) + 1;
-        if (bl > hostlen) {
+        size_t host_need = strlen(host_buf) + 1;
+        if (host_need > hostlen) {
             return EAI_OVERFLOW;
         }
-        memcpy(host, buf, bl);
+        /* validate serv before writing anything (M6) */
+        char serv_buf[32];
+        size_t serv_need = 0;
+        if (serv && servlen > 0) {
+            snprintf(serv_buf, sizeof serv_buf, "%u", port);
+            serv_need = strlen(serv_buf) + 1;
+            if (serv_need > servlen) {
+                return EAI_OVERFLOW;
+            }
+        }
+        memcpy(host, host_buf, host_need);
+        if (serv && servlen > 0) {
+            memcpy(serv, serv_buf, serv_need);
+        }
+        return 0;
     }
     if (serv && servlen > 0) {
-        char buf[32];
-        snprintf(buf, sizeof buf, "%u", port);
-        size_t bl = strlen(buf) + 1;
-        if (bl > servlen) {
+        char serv_buf[32];
+        snprintf(serv_buf, sizeof serv_buf, "%u", port);
+        size_t serv_need = strlen(serv_buf) + 1;
+        if (serv_need > servlen) {
             return EAI_OVERFLOW;
         }
-        memcpy(serv, buf, bl);
+        memcpy(serv, serv_buf, serv_need);
     }
     return 0;
 }

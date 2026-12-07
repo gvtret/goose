@@ -57,7 +57,7 @@
 
 Ok-line contract (group -> lines; the owning task adds its lines to both sets in the same commit):
 - `net` (Task 3): `ok net: socketpair`, `ok net: udp sendto recvfrom`, `ok net: tcp loopback`, `ok net: setsockopt getsockopt`, `ok net: poll`, `ok net: select`, `ok net: inet_pton_ntop`, `ok net: getaddrinfo numeric`, `ok net: getaddrinfo hosts`, `ok net: getnameinfo numeric`, `ok net: ppoll eintr` (EINTR probe, both runs), `ok net: ppoll sigmask` (Task 3 fix round 1: pending blocked signal must not interrupt ppoll, sigsetsize sixth-argument path)
-- `net` (Task 4): `ok net: dns optional`
+- `net` (Task 4): `ok net: dns optional`, `ok net: getaddrinfo null v4`, `ok net: getaddrinfo null v6`, `ok net: unsetenv path`, `ok net: getnameinfo short salen`
 - `process` (Task 5): `ok process: fork wait`, `ok process: fork exit code`, `ok process: exec self`, `ok process: execvp enoent`, `ok process: pipe`, `ok process: dup2`, `ok process: dup2 same fd`, `ok process: system`, `ok process: popen`
 - `termios` (Task 6): `ok termios: isatty`, `ok termios: tcgetattr enotty`, `ok termios: cfmakeraw`, `ok termios: tcgets real`
 - `sync2` (Task 7): `ok sync2: sem init post wait`, `ok sync2: sem trywait`, `ok sync2: sem timedwait timeout`, `ok sync2: sem open close unlink`, `ok sync2: sem cross process`, `ok sync2: rwlock`, `ok sync2: barrier`, `ok sync2: atexit`

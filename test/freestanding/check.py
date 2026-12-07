@@ -227,6 +227,10 @@ POSIX_SYMBOLS = {
         "ok net: getaddrinfo numeric",
         "ok net: getaddrinfo hosts",
         "ok net: getnameinfo numeric",
+        "ok net: getaddrinfo null v4",
+        "ok net: getaddrinfo null v6",
+        "ok net: unsetenv path",
+        "ok net: getnameinfo short salen",
         "ok net: dns optional",
     ],
 }

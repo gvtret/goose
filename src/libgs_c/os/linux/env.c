@@ -101,12 +101,11 @@ int unsetenv(const char *name) {
     for (size_t read = 0; environ[read]; read++) {
         if (!strncmp(environ[read], name, nlen) && environ[read][nlen] == '=') {
             /* drop this entry */
-            /* free the string if it came from our allocation (the most
-             * recent env_array).  If it was the original envp we cannot
-             * reliably free it, so we leak – matching musl's behaviour. */
-            if (environ == env_array) {
-                free(environ[read]);
-            }
+            /* The removed string is intentionally NOT freed: it may be
+             * a pointer into the inherited envp (kernel start-up stack),
+             * which we cannot reliably identify as ours.  The leak is
+             * bounded by the number of setenv/unsetenv modifications,
+             * matching musl's behaviour. */
             continue;
         }
         environ[write++] = environ[read];

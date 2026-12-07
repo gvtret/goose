@@ -2062,11 +2062,53 @@ static void test_net(void) {
     check("net: getnameinfo numeric",
           gn4_ok && gn6_ok && gnm_ok && gnr_rc == EAI_NONAME);
 
+    /* getaddrinfo(NULL): loopback entries per wanted family. The
+     * v6-only branch once dereferenced a NULL tail (review C1), so
+     * both families are pinned here. */
+    struct addrinfo null_hints;
+    memset(&null_hints, 0, sizeof null_hints);
+    null_hints.ai_family = AF_INET;
+    struct addrinfo *nr = NULL;
+    int n4_rc = getaddrinfo(NULL, "80", &null_hints, &nr);
+    int n4_ok = n4_rc == 0 && nr != NULL &&
+                nr->ai_family == AF_INET &&
+                ((struct sockaddr_in *)nr->ai_addr)->sin_addr.s_addr ==
+                    htonl(INADDR_LOOPBACK) &&
+                nr->ai_next == NULL;
+    freeaddrinfo(nr);
+    null_hints.ai_family = AF_INET6;
+    nr = NULL;
+    int n6_rc = getaddrinfo(NULL, "80", &null_hints, &nr);
+    int n6_ok = n6_rc == 0 && nr != NULL &&
+                nr->ai_family == AF_INET6 &&
+                nr->ai_next == NULL &&
+                ((struct sockaddr_in6 *)nr->ai_addr)
+                        ->sin6_addr.s6_addr[15] == 1;
+    freeaddrinfo(nr);
+    check("net: getaddrinfo null v4", n4_ok);
+    check("net: getaddrinfo null v6", n6_ok);
+
+    /* unsetenv of an inherited variable after a setenv append once
+     * freed a pointer from the start-up envp (review C2); the leak is
+     * documented and must not crash. */
+    int up_ok = setenv("GS_LIBC_T4_PROBE", "1", 0) == 0 &&
+                unsetenv("PATH") == 0 &&
+                getenv("PATH") == NULL &&
+                unsetenv("GS_LIBC_T4_PROBE") == 0 &&
+                getenv("GS_LIBC_T4_PROBE") == NULL;
+    check("net: unsetenv path", up_ok);
+
+    /* salen smaller than sa_family_t must fail with EAI_FAMILY before
+     * the family field is read at all (review I1). */
+    int ss_rc = getnameinfo((struct sockaddr *)&gn4, 1,
+                            host_buf, sizeof host_buf, 0, 0, 0);
+    check("net: getnameinfo short salen", ss_rc == EAI_FAMILY);
+
     /* dns optional: opt-in only. Printed when GS_LIBC_S7_DNS=1 AND a
      * real A query succeeds; in every other case nothing is printed,
      * and check.py expects the line only when the same variable is set
      * (never in the chroot set). Bounded cost: one A query, at most
-     * three servers x two attempts x a 2 s timeout each. */
+     * three servers x two attempts x a 1 s timeout each (8 s max). */
     const char *dns_opt_in = getenv("GS_LIBC_S7_DNS");
     if (dns_opt_in && strcmp(dns_opt_in, "1") == 0) {
         struct addrinfo dns_hints;
