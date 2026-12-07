@@ -153,7 +153,7 @@ Full-only lines (never in the chroot set): `ok process: system`, `ok process: po
 - [ ] **Step 3: Named semaphores.** `/dev/shm/sem.<name>`, `MAP_SHARED` header `{refcount, value, waiters}`, refcount maintained by `sem_open`/`sem_close`, `sem_unlink` defers removal until the last `sem_close`; all named-sem lines skip silently when `/dev/shm` is unavailable (full run only).
 - [ ] **Step 4: rwlock + barrier.** futex state machines in `thread/sync.c`; writer-preference documented in a comment and pinned by the test (a pending writer blocks new readers).
 - [ ] **Step 5: atexit.** Registration array `{fn, arg}` x32 + overflow list; `exit` (os/linux/syscalls.c:38) runs handlers LIFO before `fflush(NULL)` and `_exit`; the test registers three handlers and asserts the reverse order into a file.
-- [ ] **Step 6: %n.** `%n/%hn/%hhn/%ln` store the running output count with the given width; `snprintf` truncation counts bytes that fit (Review Focus 5).
+- [ ] **Step 6: %n.** `%n/%hn/%hhn/%ln` store the running output count with the given width; under `snprintf` truncation the count keeps the format position (glibc-compatible), and the return value stays the untruncated length (Review Focus 5).
 - [ ] **Step 7: Gates + commit.** Both runs PASS; `libc: add semaphores rwlocks and atexit`.
 
 ### Task 8: Docs and final regression
