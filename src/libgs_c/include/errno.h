@@ -28,5 +28,6 @@ int *__errno_location(void);
 #define EADDRNOTAVAIL 99
 #define ENETUNREACH 101
 #define ETIMEDOUT 110
+#define ENOTTY 25
 
 #endif

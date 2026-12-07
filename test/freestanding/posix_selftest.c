@@ -2316,8 +2316,54 @@ static void test_net(void) {
 }
 
 static void test_termios(void) {
-    /* Task 6 fills this group. */
-    (void)sizeof(struct termios);
+    /* isatty: a pipe is not a terminal; fd 0's status is not asserted. */
+    int fds[2];
+    int pipe_ok = pipe(fds) == 0;
+    check("termios: isatty",
+          pipe_ok && isatty(fds[0]) == 0);
+    if (pipe_ok) {
+        close(fds[0]);
+        close(fds[1]);
+    }
+
+    /* Every termios op on a socketpair fd fails with ENOTTY: the ioctl
+     * numbers (TCGETS/TCSETS/TCSBRK/TCFLSH/TCXONC) are exercised here. */
+    int sv[2];
+    int sp_ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+    struct termios ts;
+    int tc_rc = sp_ok ? tcgetattr(sv[0], &ts) : -1;
+    int tc_errno = sp_ok ? errno : 0;
+    int tsb_rc = sp_ok ? tcsendbreak(sv[0], 0) : -1;
+    int tsb_errno = sp_ok ? errno : 0;
+    int tf_rc = sp_ok ? tcflow(sv[0], TCOON) : -1;
+    int tf_errno = sp_ok ? errno : 0;
+    int tfh_rc = sp_ok ? tcflush(sv[0], TCIFLUSH) : -1;
+    int tfh_errno = sp_ok ? errno : 0;
+    int sp_close = sp_ok ? close(sv[0]) == 0 && close(sv[1]) == 0 : 1;
+    check("termios: tcgetattr enotty",
+          sp_ok && tc_rc == -1 && tc_errno == ENOTTY &&
+          tsb_rc == -1 && tsb_errno == ENOTTY &&
+          tf_rc == -1 && tf_errno == ENOTTY &&
+          tfh_rc == -1 && tfh_errno == ENOTTY && sp_close);
+
+    /* cfmakeraw: deterministic clearing/setting of flags. */
+    struct termios t = {0};
+    t.c_iflag = 0xFFFFFFFFu;
+    t.c_oflag = 0xFFFFFFFFu;
+    t.c_cflag = 0;
+    t.c_lflag = 0xFFFFFFFFu;
+    cfmakeraw(&t);
+    check("termios: cfmakeraw",
+          t.c_iflag == 0 && t.c_oflag == 0 && t.c_lflag == 0 &&
+          (t.c_cflag & CSIZE) == CS8 && (t.c_cflag & CREAD) != 0);
+
+    /* tcgets real: full run only — on a real tty fd 0 yields tcgetattr
+     * success. Under the gate, the full run has a pty as stdin; the
+     * chroot run has /dev/null, so isatty(0) is false there. */
+    if (isatty(0)) {
+        struct termios cur;
+        check("termios: tcgets real", tcgetattr(0, &cur) == 0);
+    }
 }
 
 static void test_sync2(void) {

@@ -31,8 +31,10 @@ not by accident.
 
 import argparse
 import os
+import pty
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -242,6 +244,12 @@ POSIX_SYMBOLS = {
         "ok net: getnameinfo short salen",
         "ok net: dns optional",
     ],
+    "termios": [
+        "ok termios: isatty",
+        "ok termios: tcgetattr enotty",
+        "ok termios: cfmakeraw",
+        "ok termios: tcgets real",
+    ],
 }
 POSIX_SELFTEST_FINAL = "ok posix selftest"
 
@@ -254,7 +262,8 @@ POSIX_SELFTEST_FINAL = "ok posix selftest"
 POSIX_SYMBOLS_FULL_ONLY = set(
     ["ok net: dns optional",
      "ok process: system",
-     "ok process: popen"],
+     "ok process: popen",
+     "ok termios: tcgets real"],
 )
 
 # The chroot subset: the full set minus the full-only lines. This is a
@@ -275,11 +284,11 @@ def fail(message):
     return 1
 
 
-def run(cmd, cwd=None, env=None, timeout=600):
+def run(cmd, cwd=None, env=None, timeout=600, stdin=None):
     """fixture_run.run_cmd: a timeout raises RuntimeError, not
     TimeoutExpired, so the gates print FAIL instead of a traceback."""
     return fixture_run.run_cmd(cmd, timeout=timeout, cwd=cwd, env=env,
-                               capture_output=True, text=True)
+                               stdin=stdin, capture_output=True, text=True)
 
 
 def require(condition, message):
@@ -877,14 +886,14 @@ def chroot_run(path, tmp, spec):
     if shutil.which("unshare"):
         proc = run(["unshare", "-r", "-m", "-p", "-f", "sh", "-c", '"$@"',
                     "--", "chroot", root] + prefix + ["/" + name],
-                   env=env, timeout=60)
+                   env=env, stdin=subprocess.DEVNULL, timeout=60)
     if proc is None or chroot_route_refused(proc):
         if not shutil.which("sudo"):
             raise RuntimeError("no chroot path: neither the unshare "
                                "-r -m -p -f route nor the sudo chroot "
                                "fallback is available (fail, not skip)")
         proc = run(["sudo", "env", "GS_POSIX_MARKER=gs-posix", "chroot",
-                    root] + prefix + ["/" + name], timeout=60)
+                    root] + prefix + ["/" + name], timeout=60, stdin=subprocess.DEVNULL)
     return proc
 
 
@@ -943,15 +952,23 @@ def check_posix_selftest_full(exe, tmp, spec):
     the way chroot_run plants it for the chrooted run."""
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    proc = run(fixture_run.qemu_prefix(spec["name"]) + [exe],
-               cwd=tmp, env=env, timeout=120)
+    master, slave = pty.openpty()
+    try:
+        completed = subprocess.run(
+            fixture_run.qemu_prefix(spec["name"]) + [exe],
+            cwd=tmp, env=env, stdin=slave,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=120)
+    finally:
+        os.close(master)
+        os.close(slave)
     expected = posix_expected_lines(POSIX_SYMBOLS)
     # The optional DNS line is expected only when the gate itself runs
     # with GS_LIBC_S7_DNS=1; the fixture prints it only then, and only
     # when a real query succeeds.
     if os.environ.get("GS_LIBC_S7_DNS") != "1":
         expected.discard("ok net: dns optional")
-    check_posix_ok_lines("posix_selftest (full)", proc, expected)
+    check_posix_ok_lines("posix_selftest (full)", completed, expected)
 
 
 def check_strace(path, tmp, spec):
