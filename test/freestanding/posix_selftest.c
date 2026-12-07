@@ -52,6 +52,7 @@ _Static_assert(EINVAL == 22, "EINVAL must match the Linux value");
 _Static_assert(SA_RESTORER == 0x04000000,
                "SA_RESTORER must match the kernel flag");
 
+static char *selftest_argv0;
 static int failures;
 
 static void check(const char *name, int condition) {
@@ -321,6 +322,9 @@ static void cleanup(void) {
     unlink("pst.d/inner.tmp");
     rmdir("pst.d");
     rmdir("pst-empty.d");
+    unlink("pst-dup2.tmp");
+    unlink("pst-dup2same.tmp");
+    unlink("pst-popen-unknown.tmp");
 }
 
 static void test_files(void) {
@@ -951,6 +955,191 @@ static void test_process(void) {
           first_seed != second_seed && first_seed >= 0 &&
           second_seed >= 0 && first_seed <= RAND_MAX &&
           second_seed <= RAND_MAX);
+
+    /* fork: child exits 0, parent waits and reads the status. */
+    pid_t fp = fork();
+    if (fp == 0) {
+        _exit(0);
+    }
+    int fork_wait_ok = 0;
+    if (fp > 0) {
+        int wst = 0;
+        pid_t wr = waitpid(fp, &wst, 0);
+        fork_wait_ok = (wr == fp && WIFEXITED(wst) &&
+                        WEXITSTATUS(wst) == 0);
+    }
+    check("process: fork wait", fork_wait_ok);
+
+    /* fork: child exits 42, parent sees WEXITSTATUS 42. */
+    pid_t fe = fork();
+    if (fe == 0) {
+        _exit(42);
+    }
+    int fork_exit_ok = 0;
+    if (fe > 0) {
+        int wst = 0;
+        waitpid(fe, &wst, 0);
+        fork_exit_ok = WIFEXITED(wst) && WEXITSTATUS(wst) == 42;
+    }
+    check("process: fork exit code", fork_exit_ok);
+
+    /* exec self: re-exec this binary with --selftest-child. */
+    pid_t es = fork();
+    if (es == 0) {
+        char *cargv[] = {selftest_argv0, "--selftest-child", NULL};
+        execve(selftest_argv0, cargv, environ);
+        _exit(127);
+    }
+    int exec_self_ok = 0;
+    if (es > 0) {
+        int wst = 0;
+        waitpid(es, &wst, 0);
+        exec_self_ok = WIFEXITED(wst) && WEXITSTATUS(wst) == 75;
+    }
+    check("process: exec self", exec_self_ok);
+
+    /* execvp enoent: a missing name never execs; errno is ENOENT or
+     * EACCES depending on the PATH components. */
+    char *eargv[] = {"gs-missing-command-xyz", NULL};
+    errno = 0;
+    int eno_rc = execvp("gs-missing-command-xyz", eargv);
+    int eno_ok = (eno_rc == -1 &&
+                  (errno == ENOENT || errno == EACCES));
+    check("process: execvp enoent", eno_ok);
+
+    /* pipe: write and read across a fork. */
+    int pfd[2];
+    int pipe_ok = pipe(pfd) == 0;
+    if (pipe_ok) {
+        pid_t pp = fork();
+        if (pp == 0) {
+            close(pfd[0]);
+            const char msg[] = "gs-pipe";
+            write(pfd[1], msg, sizeof msg - 1);
+            close(pfd[1]);
+            _exit(0);
+        } else if (pp > 0) {
+            close(pfd[1]);
+            char buf[16];
+            size_t total = 0;
+            while (total < sizeof "gs-pipe") {
+                ssize_t n = read(pfd[0], buf + total,
+                                 sizeof buf - total);
+                if (n <= 0) {
+                    break;
+                }
+                total += (size_t)n;
+            }
+            close(pfd[0]);
+            int wst = 0;
+            waitpid(pp, &wst, 0);
+            pipe_ok = pipe_ok &&
+                      total == sizeof "gs-pipe" - 1 &&
+                      memcmp(buf, "gs-pipe", sizeof "gs-pipe" - 1) == 0 &&
+                      WIFEXITED(wst) && WEXITSTATUS(wst) == 0;
+        } else {
+            close(pfd[0]);
+            close(pfd[1]);
+            pipe_ok = 0;
+        }
+    }
+    check("process: pipe", pipe_ok);
+
+    /* dup2: redirect fd 1 to a file, write, then restore. */
+    fflush(stdout);
+    int dup_file = open("pst-dup2.tmp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int saved_fd = dup2(1, 300);
+    int redir_ok = dup_file >= 0 && saved_fd == 300;
+    int r1 = redir_ok ? dup2(dup_file, 1) : -1;
+    close(dup_file);
+    redir_ok = redir_ok && r1 == 1;
+    if (redir_ok) {
+        const char msg[] = "redirected";
+        write(1, msg, sizeof msg - 1);
+    }
+    int r2 = redir_ok ? dup2(saved_fd, 1) : -1;
+    redir_ok = redir_ok && r2 == 1;
+    /* verify the bytes landed in the file. */
+    if (redir_ok) {
+        int vfd = open("pst-dup2.tmp", O_RDONLY);
+        char vbuf[16];
+        ssize_t vn = vfd >= 0
+            ? read(vfd, vbuf, sizeof vbuf - 1) : -1;
+        if (vfd >= 0) {
+            close(vfd);
+        }
+        redir_ok = vn == (ssize_t)(sizeof "redirected" - 1) &&
+                   memcmp(vbuf, "redirected",
+                          sizeof "redirected" - 1) == 0;
+    }
+    if (saved_fd >= 0) {
+        close(saved_fd);
+    }
+    unlink("pst-dup2.tmp");
+    check("process: dup2", redir_ok);
+
+    /* dup2 same fd: dup2(5, 5) returns 5 and does not close 5. */
+    int fd5 = open("pst-dup2same.tmp", O_CREAT | O_RDWR | O_TRUNC, 0644);
+    int dup2same_ok = 0;
+    if (fd5 >= 0) {
+        close(fd5);
+    }
+    int fd5_open = open("pst-dup2same.tmp", O_RDWR);
+    dup2same_ok = fd5_open >= 0;
+    if (dup2same_ok) {
+        int placed = dup2(fd5_open, 5);
+        if (placed == 5) {
+            close(fd5_open);
+            int rc = dup2(5, 5);
+            dup2same_ok = (rc == 5 && fcntl(5, F_GETFD) >= 0);
+        } else {
+            dup2same_ok = 0;
+        }
+    }
+    if (fcntl(5, F_GETFD) >= 0) {
+        close(5);
+    }
+    unlink("pst-dup2same.tmp");
+    check("process: dup2 same fd", dup2same_ok);
+
+    /* system and popen: full run only (need /bin/sh). */
+    if (access("/bin/sh", X_OK) == 0) {
+        int sys_st = system("exit 3");
+        check("process: system",
+              WIFEXITED(sys_st) && WEXITSTATUS(sys_st) == 3);
+
+        FILE *pp = popen("echo gs-popen-hello", "r");
+        char pbuf[64];
+        size_t pn = 0;
+        if (pp) {
+            pn = fread(pbuf, 1, sizeof pbuf - 1, pp);
+            pbuf[pn] = '\0';
+        }
+        int pclose_rc = pp ? pclose(pp) : -1;
+        int popen_ok = pp != NULL &&
+                       strstr(pbuf, "gs-popen-hello") != NULL &&
+                       WIFEXITED(pclose_rc) &&
+                       WEXITSTATUS(pclose_rc) == 0;
+        /* unknown stream: pclose returns -1 with ECHILD. */
+        FILE *fake = fopen("pst-popen-unknown.tmp", "w");
+        if (fake) {
+            fclose(fake);
+        }
+        int fake_fd = open("pst-popen-unknown.tmp", O_CREAT | O_WRONLY | O_TRUNC,
+                           0644);
+        if (fake_fd >= 0) {
+            close(fake_fd);
+        }
+        FILE *unknown_stream = fopen("pst-popen-unknown.tmp", "r");
+        int unknown_rc = unknown_stream ? pclose(unknown_stream) : -1;
+        if (unknown_stream) {
+            fclose(unknown_stream);
+        }
+        /* the above stream was never recorded by popen: ECHILD */
+        popen_ok = popen_ok && unknown_rc == -1 && errno == ECHILD;
+        unlink("pst-popen-unknown.tmp");
+        check("process: popen", popen_ok);
+    }
 }
 
 static volatile int pause_done;
@@ -2140,7 +2329,15 @@ static void test_format(void) {
     /* Task 7 fills this group (%n family). */
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    selftest_argv0 = argv[0];
+    /* Child of the exec-self test: re-executed with this flag, prints
+     * its marker and exits 75 (design 4.12). */
+    if (argc >= 2 && strcmp(argv[1], "--selftest-child") == 0) {
+        printf("selftest child: exec self\n");
+        return 75;
+    }
+
     test_memory();
     test_strings();
     test_stdio();

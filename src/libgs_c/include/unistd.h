@@ -34,9 +34,20 @@ void _exit(int code) __attribute__((noreturn));
 int pause(void);
 long syscall(long number, ...);
 
+/* Access check used by the process surface (Task 5): faccessat-based on
+ * both targets; F_OK/R_OK/W_OK/X_OK match the kernel's mode bits. */
+#define F_OK 0
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
+
+int access(const char *path, int mode);
+
 /* S7 process surface (Task 5 implements): fork through
  * clone(SIGCHLD, 0) via per-arch trampolines, exec* wrappers, pipe
- * through pipe2. isatty succeeds only on a tty (Task 6). */
+ * through pipe2, waitpid/wait through wait4, dup2 via dup2/dup3,
+ * system/popen through /bin/sh -c. isatty succeeds only on a tty
+ * (Task 6). */
 int pipe(int fds[2]);
 pid_t fork(void);
 int isatty(int fd);
@@ -44,6 +55,10 @@ int execv(const char *path, char *const argv[]);
 int execve(const char *path, char *const argv[], char *const envp[]);
 int execl(const char *path, const char *arg0, ...);
 int execvp(const char *file, char *const argv[]);
+pid_t waitpid(pid_t pid, int *status, int options);
+pid_t wait(int *status);
+int dup2(int oldfd, int newfd);
+int system(const char *command);
 
 extern char **environ;
 

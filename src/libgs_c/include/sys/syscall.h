@@ -64,6 +64,9 @@
 #define SYS_clone 56
 #define SYS_fork 57
 #define SYS_execve 59
+#define SYS_pipe2 293
+#define SYS_wait4 61
+#define SYS_faccessat 269
 #define SYS_exit 60
 #define SYS_kill 62
 #define SYS_uname 63
@@ -184,6 +187,8 @@
 #define SYS_mremap 216
 #define SYS_clone 220
 #define SYS_execve 221
+#define SYS_pipe2 59
+#define SYS_wait4 260
 #define SYS_mmap 222
 #define SYS_mprotect 226
 #define SYS_madvise 233

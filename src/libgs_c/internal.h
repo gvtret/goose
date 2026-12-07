@@ -12,6 +12,11 @@
 long __gs_syscall6(long number, long a1, long a2, long a3,
                    long a4, long a5, long a6);
 
+/* arch/{x86_64,aarch64}/fork.S: fork() via clone(SIGCHLD, 0); the child
+ * path calls __gs_fork_child and the trampoline returns 0 to the caller. */
+long __gs_fork(void);
+int __gs_fork_child(void);
+
 /* Called from _start in arch/x86_64/crt0.S. */
 void __gs_start_c(int argc, char **argv, char **envp,
                   unsigned long stack_top, unsigned long *auxv);

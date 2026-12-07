@@ -15,11 +15,13 @@ int *__errno_location(void);
 #define EINTR 4
 #define EIO 5
 #define EBADF 9
+#define EACCES 13
 #define EAGAIN 11
 #define EBUSY 16
 #define EINVAL 22
 #define EEXIST 17
 #define ENOMEM 12
+#define ECHILD 10
 #define ENOSYS 38
 #define ENOSPC 28
 #define EAFNOSUPPORT 97

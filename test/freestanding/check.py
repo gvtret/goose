@@ -164,6 +164,15 @@ POSIX_SYMBOLS = {
         "ok process: getrlimit",
         "ok process: rand",
         "ok process: srand",
+        "ok process: fork wait",
+        "ok process: fork exit code",
+        "ok process: exec self",
+        "ok process: execvp enoent",
+        "ok process: pipe",
+        "ok process: dup2",
+        "ok process: dup2 same fd",
+        "ok process: system",
+        "ok process: popen",
     ],
     "syscalls": [
         "ok syscalls: syscall",
@@ -243,7 +252,9 @@ POSIX_SELFTEST_FINAL = "ok posix selftest"
 # this set in the same commit; every other new line goes to
 # POSIX_SYMBOLS alone and lands in both runs.
 POSIX_SYMBOLS_FULL_ONLY = set(
-    ["ok net: dns optional"],
+    ["ok net: dns optional",
+     "ok process: system",
+     "ok process: popen"],
 )
 
 # The chroot subset: the full set minus the full-only lines. This is a
