@@ -7993,6 +7993,32 @@ inspects the static ELF - entry `_start`, an RX and an RW segment and no
 RWX, `.data`/`.bss` present, `bl main`, no `svc`, no libgcc helper and an
 empty `nm -u` - and runs nothing, there being no machine for it.
 
+The S7 stage filled the v1 POSIX gaps on both Linux targets
+(`docs/design/freestanding_libgs_c_s7_posix.md`): `os/linux/net.c` wraps
+the socket family with `poll`/`ppoll`/`select`/`pselect` on top of
+`SYS_ppoll`/`SYS_pselect6`, and `os/linux/resolver.c` answers
+`getaddrinfo`/`getnameinfo` from numeric addresses, a hosts file
+(`GS_LIBC_HOSTS_FILE` overrides `/etc/hosts`) and a minimal UDP DNS
+resolver (`GS_LIBC_RESOLV_FILE`, 2 s timeout, CNAME chase capped at 8);
+blocking calls return `EINTR` to the caller, and `AI_ADDRCONFIG` probes
+each family with a connected datagram socket. `os/linux/process.c` adds
+`fork` (a per-architecture `fork.S` trampoline over
+`clone(SIGCHLD, 0)` - arm64 passes `(flags, stack, ptid, tls, ctid)`),
+`execv/execve/execl/execvp`, `waitpid` via `wait4`, `pipe2`, `dup2`
+(`dup3` on aarch64), `system` and `popen`/`pclose` (a static
+`{FILE *, pid}` table; `pclose` waits for that exact pid). `termios.c`
+maps `tcgetattr/tcsetattr` and friends onto `ioctl TCGETS/TCSETS*`
+(kernel `struct termios`, 36 bytes, pinned by a static assert).
+`os/linux/sem.c` implements unnamed semaphores as futex words and named
+ones as `MAP_SHARED` blocks in `/dev/shm` with a reference count, so
+`sem_unlink` defers removal to the last `sem_close`;
+`thread/sync.c` adds writer-preferring `pthread_rwlock_*` (readers
+never mutate the lock word, so no owner loses its own unlock) and
+`pthread_barrier_*`; `exit` runs `atexit` handlers LIFO before
+`fflush(NULL)`; `printf` handles `%n/%hn/%hhn/%ln`, where the count
+keeps the format position under `snprintf` truncation, exactly as glibc
+reports it.
+
 `esp32-none` is the same kind of bare core for the ESP32-D0WD-V3
 (Xtensa LX6), built with `xtensa-esp32-elf-gcc` and the call0 ABI
 (`-mabi=call0 -mlongcalls -mtext-section-literals`). Its `link.ld`

@@ -277,6 +277,11 @@ The profile's limits are deliberate:
   `goose build --freestanding` refuses it; `esp32-none` is the ESP32
   Xtensa LX6 bare core, built and inspected statically, flashed by hand
   (no emulator), and refused by `goose build --freestanding` as well.
+- What the freestanding surface still leaves out after S7: `locale`,
+  a real `dlopen` (the stub returns an error), `aio`, and wide-character
+  interfaces. Sockets with `getaddrinfo`, `fork`/`exec`/`wait`, `pipe`,
+  `termios`, POSIX semaphores, rwlocks, barriers, `atexit` and the
+  `%n` family are all in.
 
 ## 4. Checking a program
 

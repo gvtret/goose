@@ -1,7 +1,9 @@
 # libgs_c S7: закрытие POSIX-поверхности на Linux x86-64/aarch64
 
 Дата: 2026-12-01.
-Статус: черновик, требуется подтверждение.
+Статус: выполнен 2026-12-07. Гейты x86/aarch64 по 135 PASS;
+`posix_selftest` 237 ok-строк (обе группы net/process/termios/sync2/format);
+отчёты Task 1-8 в `.superpowers/sdd/2026-12-01-libgs_c-s7-posix/`.
 Связанные документы: `docs/design/freestanding_libgs_c.md`,
 `docs/design/freestanding_libgs_c_s4_aarch64.md`,
 `docs/design/freestanding_libgs_c_s6_xtensa.md`.

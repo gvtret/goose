@@ -362,13 +362,14 @@ sinh/cosh/tanh` и f32-варианты), - вендоренное подмно�
 | Ошибки | `errno`, `__errno_location`, `E*` |
 | Математика | ядро из 5.8, `__popcountdi2`/`__popcountsi2`; transcendental - musl-слой `math/musl` (остаток S3) |
 
-Откладываем (сокеты, процессы, терминал, sem/rwlock/barrier/atexit и `%n`
-спроектированы и утверждены в S7, `freestanding_libgs_c_s7_posix.md`;
-остаются отложенными): `select/poll`, `fork/exec/wait`, терминал,
-locale, полную реализацию `dlopen` (в v1 только заглушки с ошибкой),
-семафоры, rwlocks/barriers, aio, `atexit`, полную буферизацию сверх
-нужного, `%n`. `getc_unlocked` реализуется своим макросом или
-функцией; glibc-макрос и `__uflow` не копируются.
+Откладываем после S7: `locale`, полную реализацию `dlopen` (в v1 только
+заглушки с ошибкой), `aio`, полную буферизацию сверх нужного, `%n` с
+позиционными модификаторами сверх `%n/%hn/%hhn/%ln`. Сокеты и
+мультиплексирование, процессы (`fork/exec/wait`, `system/popen`),
+терминал (`termios`, `isatty`), семафоры, rwlocks/barriers и `atexit`
+реализованы в S7 (`freestanding_libgs_c_s7_posix.md`).
+`getc_unlocked` реализуется своим макросом или функцией; glibc-макрос
+и `__uflow` не копируются.
 
 ## 7. Тестовые приложения и приёмка
 
@@ -464,7 +465,7 @@ stderr и возвращает 1; `nm -D` пишет "no symbols" и возвр�
 | S4 | ARM/aarch64: цель как данные в профиле, `--target`, aarch64-linux с полной приёмкой под qemu, per-target baseline; bare-скелет `aarch64-none` | `check.py --target aarch64-linux` - 134 PASS, `check.py --target aarch64-none` - 6 PASS, CI-job `freestanding-aarch64` | aarch64-linux и bare-скелет выполнены (2026-11-29); macOS/Windows-слои не начаты, отдельные планы |
 | S5 | 32-битный RISC-V: цель `riscv32-none`, `math/sqrt_soft.c`, фикстура `t_bare32` под `qemu-system-riscv32` | `check.py --target riscv32-none` - 7 PASS | выполнен и заморожен (2026-11-30): цель остаётся в таблице, по умолчанию не собирается, явная сборка работает |
 | S6 | ESP32 Xtensa LX6: цель `esp32-none`, call0, карта IROM/DROM/DRAM, `esp_app_desc_t`, GPIO2 blink, IDF bootloader + esptool | статический гейт `esp32-none` - 6 PASS; на плате: bootloader грузит образ, UART `ok bare32`, LED мигает | выполнен (2026-11-30); CI без Xtensa toolchain, аппаратная проверка ручная |
-| S7 | POSIX-хвост на x86-64/aarch64: сокеты, poll/select, процессы, termios, sem/rwlock/barrier, atexit, `%n` | расширенные `check.py`-гейты и `posix_selftest` обеих целей | план утверждён, исполнение не начато |
+| S7 | POSIX-хвост на x86-64/aarch64: сокеты, poll/select, `getaddrinfo`, процессы, termios, sem/rwlock/barrier, atexit, `%n` | `check.py` x86/aarch64 по 135 PASS с расширенными `posix_selftest` (237 ok-строк) | выполнен (2026-12-07) |
 
 Заявленный пользователем рубеж (приложение с памятью, вводом-выводом
 и потоками без системных библиотек) достигается в S2; приёмка
