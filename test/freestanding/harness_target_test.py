@@ -87,6 +87,39 @@ def case_elf_machine(tmp):
           "across both program targets")
 
 
+def case_pe_machine(tmp):
+    """(a2) The pe sentinel of the windows target: an MZ header with a
+    PE signature naming the 0x8664 COFF machine satisfies
+    x86_64-windows, an ELF never does, and a PE never satisfies an ELF
+    target."""
+    require(hasattr(fixture_run, "elf_machine_ok"),
+            "run.py has no elf_machine_ok helper yet")
+    win = targets.TARGETS.get("x86_64-windows")
+    require(win is not None and win["elf_machine"] == "pe",
+            "the table lost the x86_64-windows pe sentinel")
+    mz = bytearray(0x80)
+    mz[0:2] = b"MZ"
+    mz[0x3c:0x40] = (0x40).to_bytes(4, "little")
+    mz[0x40:0x44] = b"PE\x00\x00"
+    mz[0x44:0x46] = (0x8664).to_bytes(2, "little")
+    fake = os.path.join(tmp, "hello.exe")
+    with open(fake, "wb") as f:
+        f.write(mz)
+    require(fixture_run.elf_machine_ok(fake, "x86_64-windows"),
+            "the synthetic PE32+ header does not satisfy x86_64-windows")
+    require(not fixture_run.elf_machine_ok(fake, "x86_64-linux"),
+            "a PE image satisfied an ELF target")
+    require(not fixture_run.elf_machine_ok(fake, "aarch64-linux"),
+            "a PE image satisfied aarch64-linux")
+    bad = os.path.join(tmp, "bad.exe")
+    with open(bad, "wb") as f:
+        f.write(mz[:0x44])  # MZ but no PE signature at e_lfanew
+    require(not fixture_run.elf_machine_ok(bad, "x86_64-windows"),
+            "an MZ file without a PE signature satisfied x86_64-windows")
+    print("PASS harness: elf_machine_ok checks the PE32+ machine of "
+          "x86_64-windows")
+
+
 def case_qemu_required():
     """(b) check.py --target aarch64-linux without qemu: FAIL, exit 1."""
     require(hasattr(acceptance, "required_tools"),
@@ -213,6 +246,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="gs-harness-") as tmp:
             case_elf_machine(tmp)
+            case_pe_machine(tmp)
         case_flags_for()
         case_qemu_required()
         case_strace_argv_full()

@@ -60,10 +60,18 @@ FLAT_FALLBACK_TARGET = "x86_64-linux"
 # -mno-outline-atomics on aarch64, -march=rv32imc -mabi=ilp32 on
 # riscv32, -mabi=call0 -mlongcalls -mtext-section-literals on xtensa),
 # while cflags/link_flags are the library's own build flags.
+# import_dlls/import_dlls_dir_env (os=windows only) name the DLLs the
+# link line imports directly and the environment variable holding the
+# directory they come from (design S8 4.15). They are exposed to the
+# harness (test/freestanding/targets.py, the whole per-target dict)
+# and to CMake (cmake/targets.cmake, the link probe), but NOT to the
+# C++ TargetSpec: the driver stage does not link PE images until S9,
+# and a field the driver cannot act on must not invite it to.
 FIELDS = ["name", "arch", "os", "default_cc", "cflags", "link_flags",
           "program_cflags", "program_link_flags",
           "crt0", "crt0_src", "lib_sources", "qemu", "machine",
-          "elf_machine", "pending_sources"]
+          "elf_machine", "pending_sources",
+          "import_dlls", "import_dlls_dir_env"]
 
 # CMAKE_SYSTEM_PROCESSOR values that select a target of an arch; the
 # x86-64 pattern is the one the root CMakeLists has always used. The
@@ -171,9 +179,23 @@ def load_spec():
                                "are not in lib_sources: " % name
                                + ", ".join(outside))
         if not isinstance(target["elf_machine"], str) \
-                or not target["elf_machine"].startswith("0x"):
-            raise RuntimeError("target %r: elf_machine %r is not a hex string "
-                               "like 0x3e" % (name, target["elf_machine"]))
+                or not (target["elf_machine"].startswith("0x")
+                        or target["elf_machine"] == "pe"):
+            raise RuntimeError("target %r: elf_machine %r is neither a hex "
+                               "string like 0x3e nor the pe sentinel of an "
+                               "os=windows target" % (name, target["elf_machine"]))
+        for field in ("import_dlls",):
+            value = target[field]
+            if not isinstance(value, list) \
+                    or not all(isinstance(item, str) and item for item in value):
+                raise RuntimeError("target %r: %s is not a list of non-empty "
+                                   "strings" % (name, field))
+        if target["import_dlls"] and not target["import_dlls_dir_env"]:
+            raise RuntimeError("target %r: import_dlls without the "
+                               "import_dlls_dir_env that locates them" % name)
+        if not isinstance(target["import_dlls_dir_env"], str):
+            raise RuntimeError("target %r: import_dlls_dir_env is not a "
+                               "string" % name)
     if spec.get("default_target") not in names:
         raise RuntimeError("default_target %r is not one of %r"
                            % (spec.get("default_target"), names))
@@ -189,6 +211,17 @@ def cmake_variable(name):
 def c_identifier(name):
     """The C identifier stem for a target name: aarch64-none -> aarch64_none."""
     return name.replace("-", "_")
+
+
+# The PE/COFF machine of an os=windows target, emitted for the uint16_t
+# elf_machine of the C++ view: the JSON carries the "pe" sentinel (the
+# harness branches on it), the C++ table keeps a number.
+PE_MACHINE = "0x8664"
+
+
+def h_machine(target):
+    machine = target["elf_machine"]
+    return PE_MACHINE if machine == "pe" else machine
 
 
 def render_h(spec):
@@ -233,6 +266,9 @@ def render_h(spec):
     out.append("    const char* lib_sources;")
     out.append("    const char* qemu;")
     out.append("    const char* machine;")
+    out.append("    // The numeric machine of the target's image: the ELF")
+    out.append("    // e_machine, or - for an os=windows target, whose JSON")
+    out.append("    // sentinel is \"pe\" - the PE/COFF machine of the PE image.")
     out.append("    uint16_t elf_machine;")
     out.append("    // lib_sources paths that are not in the tree yet; the port")
     out.append("    // tasks add them, and the generator refuses a stale list.")
@@ -268,7 +304,7 @@ def render_h(spec):
         out.append("        %s," % c_string(";".join(target["lib_sources"])))
         out.append("        %s, %s, %s," % (
             c_string(target["qemu"]), c_string(target["machine"]),
-            target["elf_machine"]))
+            h_machine(target)))
         out.append("        gs_%s_pending_sources," % stem)
         out.append("    },")
     out.append("};")
@@ -317,6 +353,10 @@ def render_cmake(spec):
                    % (stem, c_string(target["machine"])))
         out.append("set(GS_TARGET_%s_ELF_MACHINE %s)"
                    % (stem, c_string(target["elf_machine"])))
+        out.append("set(GS_TARGET_%s_IMPORT_DLLS %s)"
+                   % (stem, c_string(";".join(target["import_dlls"]))))
+        out.append("set(GS_TARGET_%s_IMPORT_DLLS_DIR_ENV %s)"
+                   % (stem, c_string(target["import_dlls_dir_env"])))
         out.append("set(GS_TARGET_%s_PENDING_SOURCES %s)"
                    % (stem, c_string(";".join(target["pending_sources"]))))
         out.append("")

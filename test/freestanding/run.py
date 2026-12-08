@@ -6,8 +6,8 @@ object, crt0.o and libgs_c.a from the build tree's directory of the
 requested target (--target, default test/freestanding/targets.py:
 default_target; libc_dir keeps the pre-target flat layout as a
 fall-back for x86_64-linux). Flags, the compiler, and how the binary
-runs (directly, or under the target's qemu) all come from the same
-generated table.
+runs (directly, under the target's qemu, or - for os=windows - under
+wine with its own WINEPREFIX) all come from the same generated table.
 """
 
 import argparse
@@ -26,6 +26,10 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build")
 LIBGS_INCLUDE = os.path.join(ROOT, "src", "libgs_c", "include")
 
+# Where the import DLLs of an os=windows target come from when
+# $import_dlls_dir_env is unset (design S8 4.15: the Wine DLLs).
+WIN_DLL_DIR_DEFAULT = "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows"
+
 # The host compiler: $CC as always for the default target and for the
 # hosted reference builds; a cross target compiles with its table's
 # default_cc (cc_for), never with whatever cc a shell happens to hold.
@@ -42,12 +46,20 @@ def spec_for(target):
     return spec
 
 
+def is_bare(spec):
+    """A target with no machine to run on: os none. The historical
+    marker was the crt0 field being a linker-script flag rather than
+    the object name, but os=windows carries a link flag there too and
+    still runs (under wine), so the os is the predicate now."""
+    return spec["os"] == "none"
+
+
 def program_target(target):
     """The spec of a target the harness may build and run programs for.
     The bare-metal entry is the library's own target: its crt0 field is
     a linker-script flag, not an object the fixture link can name."""
     spec = spec_for(target)
-    if spec["crt0"] != "crt0.o":
+    if is_bare(spec):
         raise RuntimeError("target %s is a bare-metal target: the harness "
                            "builds programs only" % target)
     return spec
@@ -79,18 +91,41 @@ def qemu_prefix(target):
     return [qemu] if qemu else []
 
 
+def import_dll_paths(spec):
+    """The import DLLs of an os=windows target, as absolute paths:
+    $import_dlls_dir_env (default: the Wine path above) joined with the
+    target's import_dlls. Empty for a target that imports nothing."""
+    env_name = spec.get("import_dlls_dir_env", "")
+    if not env_name or not spec.get("import_dlls"):
+        return []
+    base = os.environ.get(env_name) or WIN_DLL_DIR_DEFAULT
+    return [os.path.join(base, dll) for dll in spec["import_dlls"]]
+
+
 def elf_machine_ok(path, target):
-    """True when path's numeric e_machine - bytes 18-19 of the ELF header,
-    little-endian, the way libc_discover_test.py reads them - equals the
-    target's elf_machine from the table. Never readelf's textual
-    Machine:, which belongs to the binutils version. A file that cannot
-    be read or is not an ELF fails, silently: callers own the wording."""
-    expected = int(spec_for(target)["elf_machine"], 16)
+    """True when path's image machine matches the target. An ELF target
+    compares the numeric e_machine - bytes 18-19 of the ELF header,
+    little-endian, the way libc_discover_test.py reads them - never
+    readelf's textual Machine:, which belongs to the binutils version.
+    An os=windows target carries the "pe" sentinel and compares the
+    PE image: the MZ header, the PE signature at the offset the e_lfanew
+    field names, and the COFF machine (0x8664 for PE32+ x86-64). A file
+    that cannot be read or matches neither format fails, silently:
+    callers own the wording."""
+    expected = spec_for(target)["elf_machine"]
     try:
         with open(path, "rb") as f:
-            head = f.read(20)
+            head = f.read(0x10000)
     except OSError:
         return False
+    if expected == "pe":
+        if len(head) < 0x40 or head[:2] != b"MZ":
+            return False
+        pe_off = int.from_bytes(head[0x3c:0x40], "little")
+        if pe_off + 6 > len(head) or head[pe_off:pe_off + 4] != b"PE\x00\x00":
+            return False
+        return int.from_bytes(head[pe_off + 4:pe_off + 6], "little") == 0x8664
+    expected = int(expected, 16)
     if len(head) < 20 or head[:4] != b"\x7fELF":
         return False
     return (head[18] | (head[19] << 8)) == expected
@@ -115,11 +150,50 @@ EXPECTED = {
     "t_forexit": "",
 }
 
+# The windows fixtures print their own lines where the program differs
+# under GS_TARGET_WINDOWS (t_hello has no write() until the stdio task
+# lands): the per-target override of EXPECTED.
+WINDOWS_EXPECTED = {
+    "t_hello": "ok windows: hello\n",
+}
+
 GOOSE_EXPECTED = {
     "t_app_io": "ok app-io\n",
     "t_app_threads": "ok app-threads\n",
     "t_app_math": "ok app-math\n",
 }
+
+def _sysroot_include(cc, internal):
+    """The compiler's system include directory when its internal
+    freestanding headers are shims: mingw-w64's stddef.h, stdarg.h and
+    stdint.h end in #include_next and are completed by the sysroot
+    copy. Parsed from the compiler's own -E -v search list (the entry
+    after the internal include and include-fixed); None when the
+    internal headers are self-contained, as on the Linux and aarch64
+    compilers."""
+    try:
+        with open(os.path.join(internal, "stddef.h")) as f:
+            if "#include_next" not in f.read(4096):
+                return None
+    except OSError:
+        return None
+    proc = run_cmd([cc, "-xc", "-E", "-v", "-"], timeout=60, input="",
+                   capture_output=True, text=True)
+    lines = (proc.stdout + proc.stderr).splitlines()
+    try:
+        start = lines.index("#include <...> search starts here:") + 1
+    except ValueError:
+        raise RuntimeError("cannot read the include search list of " + cc)
+    for line in lines[start:]:
+        if line.startswith("End of search list"):
+            break
+        directory = line.strip()
+        if directory and directory != internal \
+                and not directory.endswith("include-fixed"):
+            return directory
+    raise RuntimeError("no system include directory completes the "
+                       "#include_next chain of " + cc)
+
 
 _include_flags = {}
 
@@ -150,15 +224,22 @@ def run_cmd(cmd, timeout=60, what=None, **kwargs):
 def include_flags(cc):
     """The compiler's internal headers (stddef.h, stdarg.h) and ours.
     Keyed by compiler: a cross target reads its own internal include
-    directory, never the host cc's."""
+    directory, never the host cc's. A compiler whose internal headers
+    are shims (mingw-w64) also gets the sysroot directory that
+    completes its #include_next chain, after ours: our public headers
+    keep shadowing the system ones (stdio.h and the rest)."""
     if cc not in _include_flags:
         proc = run_cmd([cc, "-print-file-name=include"], timeout=60,
                        capture_output=True, text=True)
         if proc.returncode != 0 or not os.path.isdir(proc.stdout.strip()):
             raise RuntimeError("cannot find the internal include "
                                "directory of " + cc)
-        _include_flags[cc] = ["-nostdinc", "-isystem", proc.stdout.strip(),
-                              "-isystem", LIBGS_INCLUDE]
+        internal = proc.stdout.strip()
+        flags = ["-nostdinc", "-isystem", internal, "-isystem", LIBGS_INCLUDE]
+        sysroot = _sysroot_include(cc, internal)
+        if sysroot:
+            flags += ["-isystem", sysroot]
+        _include_flags[cc] = flags
     return _include_flags[cc]
 
 
@@ -169,9 +250,10 @@ def build(exe, name, target):
     # A target whose crt0 field is not the plain object name is bare: the
     # field then carries the linker-script flag (aarch64-none), the crt0
     # object keeps its usual name and the link also names the script
-    # beside it (controller ruling 1 in the task 12 brief).
+    # beside it (controller ruling 1 in the task 12 brief). os=windows
+    # carries the entry flag there too but still links the plain object.
     spec = spec_for(target)
-    bare = spec["crt0"] != "crt0.o"
+    bare = is_bare(spec)
     lib_dir = targets.libc_dir(target)
     crt0 = os.path.join(lib_dir, "crt0.o")
     archive = os.path.join(lib_dir, "libgs_c.a")
@@ -196,6 +278,15 @@ def build(exe, name, target):
     tail = [src, crt0]
     if link_ld:
         tail.append("-Wl,-T," + link_ld)
+    # An os=windows target links its import DLLs directly (design S8
+    # 4.15): a missing DLL or directory is a named error, not a
+    # mysterious ld failure.
+    for dll in import_dll_paths(spec):
+        if not os.path.isfile(dll):
+            return ("missing import DLL %s; point %s at the directory "
+                    "that holds the Wine DLLs"
+                    % (dll, spec["import_dlls_dir_env"]))
+        tail.append(dll)
     tail += [archive, "-o", exe]
     cmd = [cc] + cflags + include_flags(cc) + ldflags + tail
     proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
@@ -206,11 +297,21 @@ def build(exe, name, target):
 
 
 def elf_check(exe, target):
-    """A freestanding program of its target: the target's numeric
-    e_machine, no dynamic loader and no shared libraries."""
+    """A freestanding program of its target: the target's image machine,
+    and for an ELF no dynamic loader and no shared libraries. An
+    os=windows target is a PE: the machine check plus the console
+    subsystem wording of `file`."""
+    spec = spec_for(target)
     if not elf_machine_ok(exe, target):
-        return ("ELF e_machine is not %s, the machine of target %s"
-                % (spec_for(target)["elf_machine"], target))
+        return ("image machine is not %s, the machine of target %s"
+                % (spec["elf_machine"], target))
+    if spec["os"] == "windows":
+        proc = run_cmd(["file", exe], capture_output=True, text=True)
+        if proc.returncode != 0:
+            return "file failed: " + proc.stderr.strip()
+        if "PE32+" not in proc.stdout or "console" not in proc.stdout:
+            return "not a PE32+ console executable: " + proc.stdout.strip()
+        return None
     proc = run_cmd(["readelf", "-l", "--wide", exe],
                    capture_output=True, text=True)
     if proc.returncode != 0:
@@ -232,19 +333,65 @@ def elf_check(exe, target):
     return None
 
 
+def wine_env(cwd=None):
+    """The environment of a wine run: WINEPREFIX in its own tmp
+    directory (never the user's ~/.wine, and never on a drvfs mount,
+    where a prefix stalls), win64, all Wine chatter off (the gate
+    compares stdout byte-exactly). The caller removes the directory
+    after kill_wineserver."""
+    prefix = tempfile.mkdtemp(prefix="gs-wineprefix-")
+    env = dict(os.environ)
+    env["WINEPREFIX"] = prefix
+    env["WINEARCH"] = "win64"
+    env["WINEDEBUG"] = "-all"
+    return env
+
+
+def wine_prefix(env):
+    """The WINEPREFIX wine_env planted, for the caller's cleanup."""
+    return env.get("WINEPREFIX")
+
+
+def kill_wineserver(env):
+    """Best-effort `wineserver -k` after a wine run: no stray processes
+    outlive the gate. A missing wineserver is not an error here (the
+    presence check happens before the run)."""
+    ws = shutil.which("wineserver")
+    if ws:
+        subprocess.run([ws, "-k"], env=env, capture_output=True, timeout=30)
+
+
 def run_and_check(exe, cwd, name, target):
     """Run a built fixture and enforce exit 0 and EXPECTED[name]. A
-    cross target runs through its qemu, as [qemu, exe]."""
+    cross target runs through its qemu, as [qemu, exe]; an os=windows
+    target through wine, whose prefix and hygiene come from wine_env."""
+    spec = spec_for(target)
     # GS_POSIX_MARKER: the environment probe posix_selftest expects; the
     # harness plants the marker, overriding an inherited value.
     env = dict(os.environ)
     env["GS_POSIX_MARKER"] = "gs-posix"
-    proc = run_cmd(qemu_prefix(target) + [exe], timeout=60, cwd=cwd, env=env,
-                   capture_output=True, text=True, what=name + " run")
+    if spec["os"] == "windows":
+        if not shutil.which("wine"):
+            raise RuntimeError("wine is not installed: the windows target "
+                               "runs its fixtures through wine")
+        if not shutil.which("wineserver"):
+            raise RuntimeError("wineserver is not installed: the windows "
+                               "target runs its fixtures through wine")
+        env.update(wine_env(cwd))
+    try:
+        proc = run_cmd(qemu_prefix(target) + [exe], timeout=60, cwd=cwd,
+                       env=env, capture_output=True, text=True,
+                       what=name + " run")
+    finally:
+        if spec["os"] == "windows":
+            kill_wineserver(env)
+            shutil.rmtree(wine_prefix(env), ignore_errors=True)
     if proc.returncode != 0:
         return fail("%s exited %d: stdout=%r stderr=%r"
                     % (name, proc.returncode, proc.stdout, proc.stderr))
     expected = EXPECTED.get(name)
+    if spec["os"] == "windows" and name in WINDOWS_EXPECTED:
+        expected = WINDOWS_EXPECTED[name]
     if expected is not None and proc.stdout != expected:
         return fail("%s: stdout %r != %r"
                     % (name, proc.stdout, expected))
@@ -263,7 +410,8 @@ def run_fixture(name, check_elf, exe, target):
     # binary proves itself through the static checks in check.py only.
     # Skipping the run here is the harness's rule, not a flag a caller
     # can ask for.
-    bare = spec_for(target)["crt0"] != "crt0.o"
+    spec = spec_for(target)
+    bare = is_bare(spec)
     if exe:
         # Export mode: build to the exact path OUT and keep the binary.
         out_path = os.path.abspath(exe)
@@ -276,13 +424,16 @@ def run_fixture(name, check_elf, exe, target):
             error = elf_check(out_path, target)
             if error:
                 return fail(error)
-            print("ELF: no INTERP, no NEEDED")
+            print("PE: PE32+ console, machine ok"
+                  if spec["os"] == "windows"
+                  else "ELF: no INTERP, no NEEDED")
         if bare:
             print("PASS %s: static ELF, not executed (bare target)" % name)
             return 0
         return run_and_check(out_path, parent, name, target)
     with tempfile.TemporaryDirectory(prefix="gs-fixture-") as tmp:
-        exe_path = os.path.join(tmp, name)
+        exe_path = os.path.join(tmp, name +
+                                (".exe" if spec["os"] == "windows" else ""))
         error = build(exe_path, name, target)
         if error:
             return fail(error)
@@ -290,7 +441,9 @@ def run_fixture(name, check_elf, exe, target):
             error = elf_check(exe_path, target)
             if error:
                 return fail(error)
-            print("ELF: no INTERP, no NEEDED")
+            print("PE: PE32+ console, machine ok"
+                  if spec["os"] == "windows"
+                  else "ELF: no INTERP, no NEEDED")
         if bare:
             print("PASS %s: static ELF, not executed (bare target)" % name)
             return 0

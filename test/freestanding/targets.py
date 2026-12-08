@@ -179,7 +179,9 @@ TARGETS = {
     "qemu": "",
     "machine": "Advanced Micro Devices X86-64",
     "elf_machine": "0x3e",
-    "pending_sources": []
+    "pending_sources": [],
+    "import_dlls": [],
+    "import_dlls_dir_env": ""
   },
   "aarch64-linux": {
     "name": "aarch64-linux",
@@ -348,7 +350,9 @@ TARGETS = {
     "qemu": "qemu-aarch64",
     "machine": "AArch64",
     "elf_machine": "0xb7",
-    "pending_sources": []
+    "pending_sources": [],
+    "import_dlls": [],
+    "import_dlls_dir_env": ""
   },
   "aarch64-none": {
     "name": "aarch64-none",
@@ -420,7 +424,9 @@ TARGETS = {
     "qemu": "",
     "machine": "AArch64",
     "elf_machine": "0xb7",
-    "pending_sources": []
+    "pending_sources": [],
+    "import_dlls": [],
+    "import_dlls_dir_env": ""
   },
   "riscv32-none": {
     "name": "riscv32-none",
@@ -494,7 +500,9 @@ TARGETS = {
     "qemu": "qemu-system-riscv32",
     "machine": "RISC-V",
     "elf_machine": "0xf3",
-    "pending_sources": []
+    "pending_sources": [],
+    "import_dlls": [],
+    "import_dlls_dir_env": ""
   },
   "esp32-none": {
     "name": "esp32-none",
@@ -570,7 +578,74 @@ TARGETS = {
     "qemu": "",
     "machine": "Xtensa",
     "elf_machine": "0x5e",
-    "pending_sources": []
+    "pending_sources": [],
+    "import_dlls": [],
+    "import_dlls_dir_env": ""
+  },
+  "x86_64-windows": {
+    "name": "x86_64-windows",
+    "arch": "x86_64",
+    "os": "windows",
+    "default_cc": "x86_64-w64-mingw32-gcc",
+    "cflags": [
+      "-std=c11",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-fno-ident",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off",
+      "-DGS_TARGET_WINDOWS",
+      "-Wall",
+      "-Wextra"
+    ],
+    "link_flags": [
+      "-nostdlib",
+      "-Wl,-e,_start",
+      "-Wl,--subsystem,console",
+      "-Wl,--stack,0x2000000",
+      "-Wl,--gc-sections"
+    ],
+    "program_cflags": [
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-U_FORTIFY_SOURCE",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
+      "-fno-ident",
+      "-ffunction-sections",
+      "-fdata-sections",
+      "-ffp-contract=off",
+      "-DGS_TARGET_WINDOWS"
+    ],
+    "program_link_flags": [
+      "-nostdlib",
+      "-Wl,-e,_start",
+      "-Wl,--subsystem,console",
+      "-Wl,--stack,0x2000000",
+      "-Wl,--gc-sections"
+    ],
+    "crt0": "-Wl,-e,_start",
+    "crt0_src": "arch/x86_64_windows/crt0.S",
+    "lib_sources": [
+      "arch/x86_64_windows/argv.c",
+      "os/windows/syscalls.c",
+      "os/windows/emutls.c"
+    ],
+    "qemu": "wine",
+    "machine": "PE32+",
+    "elf_machine": "pe",
+    "pending_sources": [],
+    "import_dlls": [
+      "kernel32.dll",
+      "ws2_32.dll"
+    ],
+    "import_dlls_dir_env": "GS_WIN_DLL_DIR"
   }
 }
 

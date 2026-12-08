@@ -2,13 +2,17 @@
 """Check the single source of the build targets and its three views.
 
 Reads src/targets.json and verifies it against the plan's Global
-Constraints: schema 1, exactly the five targets x86_64-linux,
-aarch64-linux, aarch64-none, riscv32-none and esp32-none,
+Constraints: schema 1, exactly the six targets x86_64-linux,
+aarch64-linux, aarch64-none, riscv32-none, esp32-none and
+x86_64-windows,
 -fcf-protection=none only on x86, -mno-outline-atomics only on aarch64,
 the RV32 flags on the riscv32 bare target, the call0 literal-pool flags
 on the Xtensa bare target, qemu empty on x86 and the bare targets and
-qemu-aarch64 on aarch64-linux, the elf_machine values, the lib_sources
-lists (the bare targets' core subsets) and the default target. The
+qemu-aarch64 on aarch64-linux and wine on x86_64-windows, the
+elf_machine values (the pe sentinel on the windows target), the
+import_dlls surface of the windows target (harness-only: no TargetSpec
+field), the lib_sources lists (the bare targets' core subsets) and the
+default target. The
 default GS_EXTRA_TARGETS must name the three non-host targets of the
 default build and must not name riscv32-none, which stays a target
 table entry built only when asked for. It
@@ -49,13 +53,19 @@ GENERATED = [
 
 SCHEMA = "1"
 NAMES = ["x86_64-linux", "aarch64-linux", "aarch64-none",
-         "riscv32-none", "esp32-none"]
+         "riscv32-none", "esp32-none", "x86_64-windows"]
 QEMU = {"x86_64-linux": "", "aarch64-linux": "qemu-aarch64",
         "aarch64-none": "", "riscv32-none": "qemu-system-riscv32",
-        "esp32-none": ""}
+        "esp32-none": "", "x86_64-windows": "wine"}
 ELF_MACHINE = {"x86_64-linux": "0x3e", "aarch64-linux": "0xb7",
                "aarch64-none": "0xb7", "riscv32-none": "0xf3",
-               "esp32-none": "0x5e"}
+               "esp32-none": "0x5e", "x86_64-windows": "pe"}
+# The windows target's direct-DLL import surface and the environment
+# variable that locates the DLLs (design S8 4.15). The fields are
+# harness-only: TargetSpec carries none of them until the driver stage
+# links PE images (S9).
+WINDOWS_IMPORT_DLLS = ["kernel32.dll", "ws2_32.dll"]
+WINDOWS_DLL_DIR_ENV = "GS_WIN_DLL_DIR"
 X86_ONLY = "-fcf-protection=none"
 AARCH64_ONLY = "-mno-outline-atomics"
 # The RV32 ISA/ABI pair the riscv32 bare target compiles with; the
@@ -239,8 +249,49 @@ def check_json(spec):
     require(by_name["aarch64-none"]["crt0"] == "-Wl,-T,link.ld",
             "aarch64-none crt0 %r, expected '-Wl,-T,link.ld'"
             % (by_name["aarch64-none"]["crt0"],))
-    print("PASS targets.json: schema 1, five targets, per-target flags, "
-          "qemu, elf_machine, lib_sources, default")
+    # x86_64-windows: the PE target of S8. The runner doubles as the
+    # launch prefix (qemu_prefix() returns ["wine"]), the crt0 field
+    # records the entry flag (the object keeps its plain name), and the
+    # import surface is exactly the two allowed DLLs.
+    win = by_name["x86_64-windows"]
+    require(win["arch"] == "x86_64" and win["os"] == "windows",
+            "x86_64-windows arch/os %r/%r, expected x86_64/windows"
+            % (win["arch"], win["os"]))
+    require(win["default_cc"] == "x86_64-w64-mingw32-gcc",
+            "x86_64-windows default_cc %r, expected "
+            "'x86_64-w64-mingw32-gcc'" % (win["default_cc"],))
+    require(win["machine"] == "PE32+",
+            "x86_64-windows machine %r, expected 'PE32+'" % (win["machine"],))
+    require(win["crt0"] == "-Wl,-e,_start",
+            "x86_64-windows crt0 %r, expected '-Wl,-e,_start'"
+            % (win["crt0"],))
+    require(win["crt0_src"] == "arch/x86_64_windows/crt0.S",
+            "x86_64-windows crt0_src %r, expected "
+            "'arch/x86_64_windows/crt0.S'" % (win["crt0_src"],))
+    require(win["import_dlls"] == WINDOWS_IMPORT_DLLS,
+            "x86_64-windows import_dlls %r, expected %r"
+            % (win["import_dlls"], WINDOWS_IMPORT_DLLS))
+    require(win["import_dlls_dir_env"] == WINDOWS_DLL_DIR_ENV,
+            "x86_64-windows import_dlls_dir_env %r, expected %r"
+            % (win["import_dlls_dir_env"], WINDOWS_DLL_DIR_ENV))
+    require("-DGS_TARGET_WINDOWS" in win["cflags"]
+            and "-DGS_TARGET_WINDOWS" in win["program_cflags"],
+            "x86_64-windows flags lack the GS_TARGET_WINDOWS marker")
+    for flag in ("-Wl,-e,_start", "-Wl,--subsystem,console",
+                 "-Wl,--stack,0x2000000"):
+        require(flag in win["program_link_flags"],
+                "x86_64-windows program_link_flags lack %s" % flag)
+    require("-ftls-model=local-exec" not in win["cflags"],
+            "x86_64-windows cflags carry the local-exec TLS model, which "
+            "emutls ignores (measured no-op, Task 2)")
+    for name, target in by_name.items():
+        if name == "x86_64-windows":
+            continue
+        require(not target["import_dlls"]
+                and not target["import_dlls_dir_env"],
+                "%s carries a windows-only import field" % name)
+    print("PASS targets.json: schema 1, six targets, per-target flags, "
+          "qemu, elf_machine, import_dlls, lib_sources, default")
     return by_name
 
 

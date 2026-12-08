@@ -174,6 +174,11 @@ find_program(GS_RISCV32_CC_PROGRAM "${GS_RISCV32_CC}")
 set(GS_XTENSA_CC "xtensa-esp32-elf-gcc" CACHE STRING
     "The compiler program for the esp32-none target")
 find_program(GS_XTENSA_CC_PROGRAM "${GS_XTENSA_CC}")
+# x86_64-windows builds with the mingw-w64 gcc; the cross rule matches
+# its triple by "mingw32", the spelling mingw uses for windows.
+set(GS_MINGW_CC "x86_64-w64-mingw32-gcc" CACHE STRING
+    "The compiler program for the x86_64-windows target")
+find_program(GS_MINGW_CC_PROGRAM "${GS_MINGW_CC}")
 
 foreach(gs_extra ${GS_EXTRA_TARGETS})
     if(gs_extra STREQUAL GS_HOST_TARGET)
@@ -232,6 +237,23 @@ foreach(gs_extra ${GS_EXTRA_TARGETS})
         endif()
         gs_build_libc_for_target("${gs_extra}" "${GS_XTENSA_CC_PROGRAM}"
             "${GS_TARGET_ESP32_NONE_LIB_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+    elseif(gs_extra STREQUAL "x86_64-windows")
+        # The windows PE target builds the full lib_sources of its
+        # profile: at S8 Task 2 that is the windows glue alone (the
+        # argv builder, the exit, the emutls provider); the layer
+        # tasks grow the list in src/targets.json. Skipped cleanly
+        # without mingw, like every other cross target.
+        gs_check_target_sources("${gs_extra}"
+            "${GS_TARGET_X86_64_WINDOWS_LIB_SOURCES}")
+        if(NOT GS_MINGW_CC_PROGRAM)
+            message(STATUS "x86_64-windows skipped: no ${GS_MINGW_CC}")
+            continue()
+        endif()
+        gs_build_libc_for_target("${gs_extra}" "${GS_MINGW_CC_PROGRAM}"
+            "${GS_TARGET_X86_64_WINDOWS_LIB_SOURCES}"
+            "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
+        gs_probe_windows_link("${GS_MINGW_CC_PROGRAM}"
             "${CMAKE_BINARY_DIR}/libgs_c/${gs_extra}")
     else()
         message(FATAL_ERROR

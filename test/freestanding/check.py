@@ -268,6 +268,67 @@ POSIX_SYMBOLS = {
         "ok format: %n snprintf truncation",
     ],
 }
+
+# The ok-lines the windows target never prints: POSIX_SYMBOLS minus
+# this set is the whole windows expected set (one formula, POSIX_SYMBOLS
+# below - the fixture guards and the owning tasks keep them in sync).
+# Pinned in S8 Task 2 from the plan review appendix and design S8 4.20:
+# all signals (7) and the signal-based pause; the fork/exec/wait group
+# and system/popen (no CreateProcessW in S8); getentropy (every entropy
+# source is outside kernel32+ws2_32); getppid, getrlimit, syscall;
+# openat/readlink/lstat (no symlink or dirfd semantics); all termios
+# (4, no tty ioctls); the named-semaphore cross-process line; net
+# select/socketpair/ppoll eintr/ppoll sigmask (WSAPoll covers the poll
+# line only), the hosts-file mechanism and the optional DNS line; the
+# thread lines that need the Linux TCB mechanics (attr_getattr_np,
+# attr_getstack, deferred - Task 6 may still implement attr_getstack
+# over the windows gs_tcb and un-exclude it, documented).
+POSIX_SYMBOLS_WINDOWS_EXCLUDED = set([
+    "ok signals: sigaction",
+    "ok signals: sigaltstack",
+    "ok signals: raise",
+    "ok signals: kill",
+    "ok signals: sigemptyset",
+    "ok signals: sigaddset",
+    "ok signals: sigprocmask",
+    "ok files: openat",
+    "ok files: readlink",
+    "ok files: lstat",
+    "ok process: getentropy",
+    "ok process: getppid",
+    "ok process: getrlimit",
+    "ok process: fork wait",
+    "ok process: fork exit code",
+    "ok process: exec self",
+    "ok process: execvp enoent",
+    "ok process: system",
+    "ok process: popen",
+    "ok syscalls: syscall",
+    "ok syscalls: pause",
+    "ok termios: isatty",
+    "ok termios: tcgetattr enotty",
+    "ok termios: cfmakeraw",
+    "ok termios: tcgets real",
+    "ok sync2: sem cross process",
+    "ok net: select",
+    "ok net: socketpair",
+    "ok net: ppoll eintr",
+    "ok net: ppoll sigmask",
+    "ok net: dns optional",
+    "ok net: getaddrinfo hosts",
+    "ok threads: attr_getattr_np",
+    "ok threads: attr_getstack",
+    "ok threads: deferred",
+])
+
+# The windows expected set, the one formula: the full set minus the
+# excluded lines. Materialized once at import like POSIX_SYMBOLS_CHROOT.
+POSIX_SYMBOLS_WINDOWS = {
+    group: [line for line in lines
+            if line not in POSIX_SYMBOLS_WINDOWS_EXCLUDED]
+    for group, lines in POSIX_SYMBOLS.items()
+}
+
 POSIX_SELFTEST_FINAL = "ok posix selftest"
 
 # The ok-lines only a non-chroot run can print: system/popen need
@@ -323,13 +384,24 @@ def dis_for(spec):
     <unknown> and branch targets lose their symbol names, so the gate's
     mnemonics and its <main> anchor cannot be read from that output.
     Everything else (aarch64, riscv32) is read by llvm-objdump, which the
-    host's GNU objdump cannot decode everywhere."""
+    host's GNU objdump cannot decode everywhere. An os=windows target is
+    PE/COFF: only the mingw objdump reads its images and archives."""
+    if spec.get("os") == "windows":
+        return "x86_64-w64-mingw32-objdump"
     arch = spec["arch"]
     if arch == "x86_64":
         return "objdump"
     if arch == "xtensa":
         return "xtensa-esp32-elf-objdump"
     return "llvm-objdump"
+
+
+def nm_for(spec):
+    """The nm that reads this target's images: the host nm reads ELF,
+    the mingw nm reads PE/COFF."""
+    if spec.get("os") == "windows":
+        return "x86_64-w64-mingw32-nm"
+    return "nm"
 
 
 def required_tools(spec):
@@ -340,9 +412,14 @@ def required_tools(spec):
     its default_cc otherwise) and the aarch64-linux cross compiler the
     ABI probe compiles with inside every gate run. The disassembler
     depends on the architecture: GNU objdump cannot read aarch64 on
-    some hosts, llvm-objdump can."""
+    some hosts, llvm-objdump can. An os=windows target needs no
+    readelf/ldd/strace (none of them read PE): its image checks run on
+    the mingw binutils and its runs on wine."""
     tools = [fixture_run.cc_for(spec["name"]),
              targets.TARGETS["aarch64-linux"]["default_cc"]]
+    if spec["os"] == "windows":
+        tools += ["file", "wine", "wineserver", dis_for(spec), nm_for(spec)]
+        return list(dict.fromkeys(tools))
     tools += ["file", "readelf", "nm", "ldd", "strace", "ar"]
     tools.append(dis_for(spec))
     if spec["qemu"]:
@@ -451,6 +528,93 @@ def check_elf(path, spec):
     proc = run([dis, "-d", path])
     require(proc.returncode == 0 and "__libc_start_main" not in proc.stdout,
             "disassembly references __libc_start_main")
+
+
+def check_pe(path, spec):
+    """The image acceptance of an os=windows program, replacing
+    check_elf: `file` says PE32+ console; the import table names only
+    the target's import_dlls (direct DLL linking, design S8 4.15 - the
+    mingw CRT and msvcrt must never appear); the subsystem is 3
+    (console); no undefined symbols remain (nm -u of a PE names the
+    imports it resolved from the DLLs, so only a leftover reference
+    fails here)."""
+    proc = run(["file", path])
+    require("PE32+" in proc.stdout and "console" in proc.stdout,
+            "not a PE32+ console executable: " + proc.stdout.strip())
+    dis = dis_for(spec)
+    proc = run([dis, "-x", path])
+    require(proc.returncode == 0, "%s -x failed: %s"
+            % (dis, proc.stderr.strip()))
+    allowed = {dll.lower() for dll in spec["import_dlls"]}
+    imported = re.findall(r"DLL Name: (\S+)", proc.stdout)
+    require(imported, "the import table is empty: nothing resolved")
+    for dll in imported:
+        require(dll.lower() in allowed,
+                "the import table names %s, outside %r"
+                % (dll, sorted(allowed)))
+    subsystem = re.search(r"Subsystem\s+([0-9a-fA-F]+)", proc.stdout)
+    require(subsystem is not None,
+            "objdump -x shows no Subsystem line")
+    require(int(subsystem.group(1), 16) == 3,
+            "the PE subsystem is %s, not 3 (console)" % subsystem.group(1))
+    proc = run([nm_for(spec), "-u", path])
+    # mingw ld always emits an undefined _pei386_runtime_relocator
+    # beside its ___RUNTIME_PSEUDO_RELOC_LIST__ machinery, even with
+    # --disable-runtime-pseudo-reloc and no CRT to define it; our code
+    # never calls it (the disassembly check right below proves that),
+    # so it is the one allowed undefined symbol.
+    leftover = [line for line in proc.stdout.splitlines()
+                if "_pei386_runtime_relocator" not in line]
+    require(proc.returncode == 0 and not "".join(leftover).strip(),
+            "undefined symbols remain:\n" + proc.stdout)
+    proc = run([dis, "-d", path])
+    require(proc.returncode == 0, "%s -d failed: %s"
+            % (dis, proc.stderr.strip()))
+    require("_pei386_runtime_relocator" not in proc.stdout,
+            "the disassembly calls _pei386_runtime_relocator: a "
+            "runtime pseudo-reloc the image cannot resolve")
+
+
+def check_windows_archive(lib_dir, spec):
+    """The archive defines __emutls_get_address itself: mingw gcc
+    compiles every __thread variable into emutls calls and -nostdlib
+    leaves no libgcc (spike Task 1, section 4), so a link with any
+    __thread variable fails unless our provider is in the archive."""
+    proc = run([nm_for(spec), "-g", "--defined-only",
+                os.path.join(lib_dir, "libgs_c.a")])
+    require(proc.returncode == 0, "nm --defined-only failed: "
+            + proc.stderr.strip())
+    require("__emutls_get_address" in proc.stdout,
+            "libgs_c.a does not provide __emutls_get_address: every "
+            "__thread variable would fail to link")
+    print("PASS %s: the archive provides __emutls_get_address"
+          % spec["name"])
+
+
+def windows_check(spec):
+    """The windows acceptance at the layer's current stage: the
+    artifacts are in place, the archive carries the emutls provider,
+    and t_hello builds as a PE32+ console image with only the allowed
+    imports and runs under wine. The owning tasks grow it fixture by
+    fixture; the final regression runs it whole (Task 8)."""
+    lib_dir = targets.libc_dir(spec["name"])
+    for name in ("libgs_c.a", "crt0.o", "libgs_c.sym"):
+        require(os.path.isfile(os.path.join(lib_dir, name)),
+                "missing " + os.path.join(lib_dir, name)
+                + "; configure with x86_64-windows in GS_EXTRA_TARGETS "
+                "and build the library first")
+    check_windows_archive(lib_dir, spec)
+    with tempfile.TemporaryDirectory(prefix="gs-win-") as tmp:
+        exe = os.path.join(tmp, "t_hello.exe")
+        proc = run([sys.executable, RUN, "--fixture", "t_hello",
+                    "--target", spec["name"], "--exe", exe, "--check-elf"],
+                   timeout=300)
+        require(proc.returncode == 0,
+                "t_hello failed:\n%s%s" % (proc.stdout, proc.stderr))
+        print(proc.stdout, end="")
+        check_pe(exe, spec)
+    print("PASS freestanding acceptance")
+    return 0
 
 
 def check_bare_archive(lib_dir, spec):
@@ -1210,8 +1374,10 @@ def main(argv):
     # name: that is the table's marker for "the library's own target,
     # not a target goose or the fixtures run programs on". It dispatches
     # to its own section before the gates that need build/goose, a
-    # manifest, qemu, chroot, math or the apps.
-    bare = spec["crt0"] != "crt0.o"
+    # manifest, qemu, chroot, math or the apps. The os is the predicate
+    # now that os=windows carries a link flag there too (run.py:
+    # is_bare).
+    bare = spec["os"] == "none"
     tools = bare_tools(spec) if bare else required_tools(spec)
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
@@ -1224,6 +1390,14 @@ def main(argv):
     if bare:
         try:
             return bare_check(spec)
+        except RuntimeError as e:
+            return fail(str(e))
+    if spec["os"] == "windows":
+        # The windows stage check: no goose program gate yet (the
+        # driver stage is S9), only the library, the image and the
+        # wine run of the fixtures implemented so far.
+        try:
+            return windows_check(spec)
         except RuntimeError as e:
             return fail(str(e))
     try:

@@ -38,6 +38,9 @@ struct TargetSpec {
     const char* lib_sources;
     const char* qemu;
     const char* machine;
+    // The numeric machine of the target's image: the ELF
+    // e_machine, or - for an os=windows target, whose JSON
+    // sentinel is "pe" - the PE/COFF machine of the PE image.
     uint16_t elf_machine;
     // lib_sources paths that are not in the tree yet; the port
     // tasks add them, and the generator refuses a stale list.
@@ -379,6 +382,61 @@ static const char* const gs_esp32_none_pending_sources[] = {
     NULL,
 };
 
+static const char* const gs_x86_64_windows_cflags[] = {
+    "-std=c11",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-fno-ident",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    "-DGS_TARGET_WINDOWS",
+    "-Wall",
+    "-Wextra",
+    NULL,
+};
+
+static const char* const gs_x86_64_windows_link_flags[] = {
+    "-nostdlib",
+    "-Wl,-e,_start",
+    "-Wl,--subsystem,console",
+    "-Wl,--stack,0x2000000",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_x86_64_windows_program_cflags[] = {
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fno-stack-protector",
+    "-U_FORTIFY_SOURCE",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-fno-ident",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-ffp-contract=off",
+    "-DGS_TARGET_WINDOWS",
+    NULL,
+};
+
+static const char* const gs_x86_64_windows_program_link_flags[] = {
+    "-nostdlib",
+    "-Wl,-e,_start",
+    "-Wl,--subsystem,console",
+    "-Wl,--stack,0x2000000",
+    "-Wl,--gc-sections",
+    NULL,
+};
+
+static const char* const gs_x86_64_windows_pending_sources[] = {
+    NULL,
+};
+
 const TargetSpec kTargets[] = {
     {
         "x86_64-linux", "x86_64", "linux", "cc",
@@ -424,6 +482,15 @@ const TargetSpec kTargets[] = {
         "core/strings.c;core/builtins.c;core/qsort.c;math/sqrt_soft.c;core/errno_bare.c",
         "", "Xtensa", 0x5e,
         gs_esp32_none_pending_sources,
+    },
+    {
+        "x86_64-windows", "x86_64", "windows", "x86_64-w64-mingw32-gcc",
+        gs_x86_64_windows_cflags, gs_x86_64_windows_link_flags,
+        gs_x86_64_windows_program_cflags, gs_x86_64_windows_program_link_flags,
+        "-Wl,-e,_start", "arch/x86_64_windows/crt0.S",
+        "arch/x86_64_windows/argv.c;os/windows/syscalls.c;os/windows/emutls.c",
+        "wine", "PE32+", 0x8664,
+        gs_x86_64_windows_pending_sources,
     },
 };
 

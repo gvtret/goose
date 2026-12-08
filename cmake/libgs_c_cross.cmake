@@ -121,9 +121,16 @@ function(gs_build_libc_for_target target cc sources out_dir)
             "triplet-prefixed cross gcc only (clang is not one: it "
             "compiles host objects without --target)")
     endif()
+    # The os token the toolchain triple carries: mingw spells windows
+    # as "mingw32" (x86_64-w64-mingw32), every other os matches by its
+    # own name.
+    set(gs_os_token "${GS_TARGET_${stem}_OS}")
+    if(gs_os_token STREQUAL "windows")
+        set(gs_os_token "mingw32")
+    endif()
     if(NOT gs_cross_triple_lower MATCHES "^${GS_TARGET_${stem}_ARCH}"
             OR (NOT GS_TARGET_${stem}_OS STREQUAL "none"
-                AND NOT gs_cross_triple_lower MATCHES "${GS_TARGET_${stem}_OS}"))
+                AND NOT gs_cross_triple_lower MATCHES "${gs_os_token}"))
         message(FATAL_ERROR
             "target ${target}: ${cc} targets ${gs_cross_triple}, not the "
             "${GS_TARGET_${stem}_ARCH} ${GS_TARGET_${stem}_OS} machine of "
@@ -151,6 +158,42 @@ function(gs_build_libc_for_target target cc sources out_dir)
         message(FATAL_ERROR
             "cannot locate the internal include directory of ${cc}")
     endif()
+    # mingw-w64's internal freestanding headers are shims: stddef.h,
+    # stdarg.h and stdint.h end in #include_next and are completed by
+    # the sysroot copy (the compiler's own search list names it after
+    # include-fixed). The Linux and aarch64 compilers carry
+    # self-contained headers and add nothing here. The sysroot sits
+    # after our public include dir, so our headers keep shadowing the
+    # mingw ones (stdio.h and the rest) while the include_next chain
+    # still reaches the sysroot stddef.h.
+    set(gs_cross_sysroot_include "")
+    if(EXISTS "${gs_cross_cc_include}/stddef.h")
+        file(READ "${gs_cross_cc_include}/stddef.h" gs_cross_stddef)
+        if(gs_cross_stddef MATCHES "#include_next")
+            execute_process(
+                COMMAND ${cc} -xc -E -v -
+                INPUT_FILE "/dev/null"
+                OUTPUT_VARIABLE gs_cross_search_out
+                ERROR_VARIABLE gs_cross_search_err)
+            string(REPLACE "\n" ";" gs_cross_search_lines
+                "${gs_cross_search_err}")
+            set(gs_cross_in_search 0)
+            foreach(gs_cross_line ${gs_cross_search_lines})
+                if(gs_cross_line MATCHES "#include <...> search starts here:")
+                    set(gs_cross_in_search 1)
+                elseif(gs_cross_line MATCHES "End of search list")
+                    set(gs_cross_in_search 0)
+                elseif(gs_cross_in_search)
+                    string(STRIP "${gs_cross_line}" gs_cross_dir)
+                    if(NOT gs_cross_dir STREQUAL gs_cross_cc_include
+                            AND NOT gs_cross_dir MATCHES "include-fixed/?$")
+                        set(gs_cross_sysroot_include "${gs_cross_dir}")
+                        break()
+                    endif()
+                endif()
+            endforeach()
+        endif()
+    endif()
     # The host build's include set (src/libgs_c/CMakeLists.txt):
     # -nostdinc, the compiler headers, the public headers, then the two
     # private directories - internal.h at the root and the musl shim
@@ -161,6 +204,10 @@ function(gs_build_libc_for_target target cc sources out_dir)
         -isystem ${CMAKE_CURRENT_SOURCE_DIR}/include
         -I${CMAKE_CURRENT_SOURCE_DIR}
         -I${CMAKE_CURRENT_SOURCE_DIR}/math/musl)
+    if(gs_cross_sysroot_include)
+        list(INSERT gs_cross_include_flags 3
+            -isystem ${gs_cross_sysroot_include})
+    endif()
 
     file(MAKE_DIRECTORY "${out_dir}")
     set(gs_cross_objs "")
@@ -248,4 +295,45 @@ function(gs_build_libc_for_target target cc sources out_dir)
 
     add_custom_target(libgs_c-${target} ALL
         DEPENDS ${gs_cross_target_deps})
+endfunction()
+
+# gs_probe_windows_link(<cc> <out-dir>): the Task 1 link recipe, proven
+# at build time (plan Task 2: the archive and crt0.o are verified by
+# ar/nm, and the link recipe - direct DLL linking against the Wine
+# DLLs - by an actual link). Links the probe program with the target's
+# program link flags, the freshly built crt0.o and archive, and the
+# import DLLs named by the target's profile. The DLL directory comes
+# from $GS_WIN_DLL_DIR (design S8 4.15), defaulting to this
+# environment's Wine path; without the DLLs the probe is skipped with
+# a STATUS line - the archive itself still builds.
+function(gs_probe_windows_link cc out_dir)
+    set(gs_win_dll_dir "$ENV{GS_WIN_DLL_DIR}")
+    if(NOT gs_win_dll_dir)
+        set(gs_win_dll_dir "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows")
+    endif()
+    set(gs_win_dlls "")
+    foreach(gs_dll ${GS_TARGET_X86_64_WINDOWS_IMPORT_DLLS})
+        if(NOT EXISTS "${gs_win_dll_dir}/${gs_dll}")
+            message(STATUS
+                "x86_64-windows link probe skipped: no "
+                "${gs_win_dll_dir}/${gs_dll}; point GS_WIN_DLL_DIR at "
+                "the Wine DLL directory")
+            return()
+        endif()
+        list(APPEND gs_win_dlls "${gs_win_dll_dir}/${gs_dll}")
+    endforeach()
+    set(gs_win_probe "${out_dir}/link_probe.exe")
+    add_custom_command(
+        OUTPUT "${gs_win_probe}"
+        COMMAND ${cc} ${GS_TARGET_X86_64_WINDOWS_PROGRAM_LINK}
+                "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64_windows/link_probe.c"
+                "${out_dir}/crt0.o" "${out_dir}/libgs_c.a"
+                ${gs_win_dlls}
+                -o "${gs_win_probe}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/arch/x86_64_windows/link_probe.c"
+                "${out_dir}/crt0.o" "${out_dir}/libgs_c.a"
+        VERBATIM
+        COMMENT "Linking the x86_64-windows link probe")
+    add_custom_target(libgs_c-x86_64-windows-probe ALL
+        DEPENDS "${gs_win_probe}")
 endfunction()
