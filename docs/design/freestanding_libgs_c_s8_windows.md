@@ -77,7 +77,25 @@ mingw-w64 gcc из Linux, без CRT, без mingw-рантайма, с импо
 | `openat` | Заглушка ENOSYS | dirfd-семантика не входит в S8 |
 | `setjmp/longjmp` | Реализуем | `arch/x86_64_windows/setjmp.S`: RBX/RBP/RDI/RSI/R12-R15/XMM6-15 + return address (win64 callee-saved полнее, чем SysV) |
 
-### 3.2 fstat
+### 3.3 exit/abort/gs_panic
+`exit` на Windows: atexit LIFO -> `fflush(NULL)` -> `ExitProcess`
+(собственный `os/windows/syscalls.c`, не Linux `syscalls.c`);
+`_exit` -> `ExitProcess`; `abort`/`gs_panic` -> `ExitProcess` с кодом.
+`atexit`-механика переиспользуется (переезд из `os/linux/syscalls.c` в
+общий `core/` или дублирование - решение Task 6, задокументировать).
+Тест `sync2: atexit` на Windows - без fork: регистрация трёх хендлеров
+в главном потоке и отдельный процесс-потомок не нужен, порядок
+проверяется файлом и вторым запуском фикстуры с флагом (argv[0]
+механика уже есть).
+
+### 3.4 pipe/dup2
+`pipe(int [2])` через `CreatePipe` + `SetHandleInformation`; оба хенда
+кладутся в fd-таблицу. `dup2(oldfd, newfd)` через `DuplicateHandle`
+(который в дизайне был пропущен); `dup2 same fd` - ретёрн newfd после
+валидации. Тест pipe - без fork (write/read в одном потоке).
+
+### 3.5 system/popen
+N/A на windows-цели: `CreateProcessW` вне S8; строки исключаются.
 `fstat(fd, st)` реализуется: fd -> HANDLE через дескрипторную таблицу
 (4.5) -> `GetFileInformationByHandle`; `st_size`, `st_mode`
 (S_IFREG/S_IFDIR/S_IFCHR по типу хендла), `st_nlink=1`. Точность
@@ -92,18 +110,24 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
 
 ## 4. Решения по API и сборке (мои, если не сказано иное)
 
-1a. **TLS-модель**: нативный PE-TLS. mingw gcc с `-mno-tls-direct-seg-refs`
-    (и без emutls: переменные `__thread` компилируются в обращения через
-    `GS:[0x58] __tls_array` + start-смещение из `.tls`-секции); PE
-    получает TLS directory, ядро Windows выделяет per-thread блок и
-    ставит его в `GS:[0x58]` до `_start`. Наш `crt0` не выделяет TCB
-    сам: `errno` и весь `__thread` работают через то, что ядро
-    предоставило. `pthread key_*` из S7 переезжает с TlsAlloc-слота на
-    чтение того же нативного TLS-блока (один слот `TlsAlloc` - только
-    для совместимости с libgcc-free emutls-вызовами, если они появятся;
-    в S8 - не появляются). Статический assert в `check.py`: у
-    windows-EXE есть TLS directory с одной `.tls`-секцией, и `errno`
-    в двух потоках даёт разные адреса.
+1a. **TLS-модель**: нативный PE-TLS. mingw-w64 gcc по умолчанию уже
+    native (emutls выключен; флаг `-mno-tls-direct-seg-refs` - x86/Linux-
+    опция, на PE не применяется - spike Task 1 подтверждает эмпирически
+    флаг/без). PE-загрузчик (не "ядро") при создании каждого потока
+    выделяет копию `.tls`-секции, прогоняет TLS-callbacks и ставит адрес
+    блока в `GS:[0x58]` до первой инструкции. Наш `crt0` не участвует.
+    `errno` и весь `__thread` работают через это. Критично: S7-код
+    `thread/tls.c` читает self-указатель через `%fs:0` (x86-64 variant 2)
+    - на PE сегмент GS и layout TEB другие (`gs:[0x28]` = TEB self,
+    `gs:[0x58]` = TlsSlots), поэтому `thread/tls.c` и потребители
+    (`stdio/file.c` file_lock, `t_tls`) получают windows-версию
+    `__gs_tcb_self` (Task 6). Windows-модель TCB: `__thread struct
+    gs_tcb` - нативный TLS-блок переживает её; `gs_tcb.key[]` для key_*.
+    `core/malloc.c` несёт `__thread struct gs_cache gs_tcache` - это
+    первый TLS-тест в Task 3 (падает раньше t_thread, если TLS сломан).
+    `check.py`: наличие `.tls`-секции и TLS directory - не маркер
+    корректности; маркеры - отсутствие `__emutls_get_address` в `nm`
+    и разные адреса errno в двух потоках.
 
 
 1. **Тулчейн**: `x86_64-w64-mingw32-gcc` (apt `gcc-mingw-w64-x86-64`) с
@@ -111,15 +135,16 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    линковка `-nostdlib -Wl,-e,_start -Wl,--subsystem,console` плюс
    прямые входы `kernel32.dll ws2_32.dll` (GNU ld PE-target умеет direct
    DLL linking: строит IAT и import table сам). Никаких `.a` из mingw.
-2. **Точка входа и argv**: `_start` в
-   `arch/x86_64_windows/crt0.S` вызывает
+2. **Точка входа и argv**: `_start` в `arch/x86_64_windows/crt0.S`
+   - asm: пролог `sub rsp, 0x28` (win64 ABI требует 32-байтный shadow
+   space + выравнивание 16 **от самого _start** - PE-загрузчик не
+   выделяет его и не задаёт аргументы), затем вызовы
    `gs_windows_argv_get(int *argc)` (`arch/x86_64_windows/argv.c`:
    `GetCommandLineW` - kernel32, свой парсер Windows-правил командной
-   строки ~60 строк C: кавычки, `\"`, двойные кавычки, `UTF-16 ->
-   UTF-8` через `WideCharToMultiByte`) и передаёт полноценные
-   `argc/argv` в `main`, затем `exit(ret)`. Никаких новых импортов
-   (shell32 не нужен). win64 ABI - RCX/RDX/R8/R9, shadow space выделяет
-   компилятор на каждом вызове, стек 16-выровнен.
+   строки ~60 строк C, `UTF-16 -> UTF-8` через `WideCharToMultiByte`;
+   `argv[0]` - полное имя из командной строки, не обрезается) и `main`,
+   затем `exit(ret)`. win64 ABI - RCX/RDX/R8/R9; компилятор выделяет
+   shadow space на каждом C-вызове, но `_start` - asm и делает это сам.
 3. **Импорт-поверхность**: только `kernel32.dll` и `ws2_32.dll`;
    `MultiByteToWideChar`/`WideCharToMultiByte` - kernel32 (разрешены);
    `CommandLineToArgvW` (shell32) не импортируется (см. 2).
@@ -137,12 +162,11 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    Unix-эпоху константой вычитания 11644473600e9). nanosleep = `Sleep`
    (ms-гранулярность, документируется).
 7. **Потоки и TLS**: CreateThread(NULL stack size default) возвращает
-   HANDLE; pthread_t = HANDLE; join = WaitForSingleObject + CloseHandle.
-   Единственная TLS-модель - нативный PE-TLS (4.1): `errno` и весь
-   `struct gs_tcb` объявлены `__thread`, ядро даёт каждому потоку
-   (включая CreateThread) копию `.tls`-секции в GS:[0x58]; `TlsAlloc`
-   не используется вовсе, `key_*` из S7 живут в `gs_tcb.key[]` внутри
-   этого блока. crt0 не делает никакой TLS-работы.
+   HANDLE; pthread_t = HANDLE из CreateThread (не псевдо-handle
+   GetCurrentThread - он одинаков у всех потоков), сохранённый в
+   gs_tcb; join = WaitForSingleObject + CloseHandle. Единственная
+   TLS-модель - нативный PE-TLS (4.1a); `TlsAlloc` не используется.
+   windows-`pthread_exit` = flush tcache malloc-кэша -> `ExitThread`.
 8. **Сокеты**: `WSAStartup` - ленивый (первый вызов любого сокетного
    API через `gs_net_init` once); блокирующий режим по умолчанию;
    `poll` поверх `WSAPoll`; `getaddrinfo` из ws2_32 (AI_* константы
@@ -168,8 +192,9 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
     `int fd -> {HANDLE handle; enum kind; DWORD flags;}` (0/1/2 -
     стандартные хендлы из GetStdHandle). Файлы и сокеты в одном
     fd-пространстве: `open` кладёт HANDLE, `socket` - SOCKET
-    (SOCKET - intptr, приводимый к HANDLE для WaitForSingleObject в
-    poll), `stdio/file.c` работает с fd через
+    SOCKET и HANDLE - разные пространства: `WaitForSingleObject` на
+    SOCKET недопустим; мультиплексирование - только `WSAPoll`),
+    `stdio/file.c` работает с fd через
     `gs_os_read/gs_os_write/gs_os_close`-хуки, которые на Linux - уже
     существующие syscall-обёртки, на Windows - таблица. `poll`
     мультиплексирует оба вида. fdopen переносится без изменений.
@@ -183,38 +208,48 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
     (документированное отклонение: у kernel-semaphore нет API запроса
     счётчика; unnamed - возвращает реальное значение). Cross-process
     тест из S7 в windows-набор не входит.
-15. **PE-DLL для линковки**: spike задачи 1 определяет источник:
-    предпочтительно копии DLL из установленного Wine
-    (`/usr/lib/wine/x86_64-windows/kernel32.dll` и `ws2_32.dll`) -
-    они есть в окружении сборки; путь задаётся переменной окружения
-    `GS_WIN_DLL_DIR` (по умолчанию - wine-путь), `targets.json` получает
+15. **PE-DLL для линковки**: spike задачи 1 фиксирует источник и путь:
+    в этом окружении Wine-DLL лежат в
+    `/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/` (kernel32.dll,
+    ws2_32.dll - проверено `find`), путь задаётся переменной окружения
+    `GS_WIN_DLL_DIR` (default - эта константа), `targets.json` получает
     поле `import_dlls: ["kernel32.dll", "ws2_32.dll"]`. DLL в репозиторий
-    не вендорятся. Wine-DLL - заглушки экспорта с правильными
-    import-таблицами, чего direct linking требует: линкуется по именам
-    символов, не по коду.
+    не вендорятся. Direct linking резолвит по именам экспорта; probe
+    обязан доказать, что обе импорт-таблицы реально разрешаются
+    (`objdump -x`-срез + Wine-run). Fallback при отказе ld: генерация
+    import-записей из `.def`-шаблона (не asm, не `-l` mingw-библиотеки) -
+    задаётся как реальная альтернатива, не как «минимальные записи».
 16. **Goose-драйвер вне S8**: S8 - C-фикстуры и check.py/run.py; цель
     `x86_64-windows` в goose-сборке (`--target x86_64-windows` в
     драйвере, PE-линковка, кэш runtime-объекта) - отдельный этап после
     обкатки слоя, в план не входит.
 17. **Стек-модель**: guard-страницы на Windows ставит сама ОС - и для
-    главного потока (PE `SizeOfStackReserve`, задаётся
-    `-Wl,--stack,<reserve>` с большим reserve), и для CreateThread
-    (dwStackSize = reserve из attr, рост по page-fault с
-    guard-страницами). Рантайму goose это соответствует; переполнение
-    стека без SEH уводит процесс (документируется).
+    главного потока (PE `SizeOfStackReserve`, дефолт ld - 1 МиБ,
+    поднимается `-Wl,--stack,<reserve>`; фактическое значение
+    проверяется в spike), и для CreateThread (dwStackSize = reserve из
+    attr, рост по page-fault с guard-страницами). `core/start.c` на
+    Linux читает `getrlimit(RLIMIT_STACK)` - windows-ветка берёт порог
+    из константы или `GetCurrentThreadStackLimits` (Win8+); ветка
+    `getrlimit` на windows не собирается. Переполнение стека без SEH
+    уводит процесс (документируется).
 18. **pipe**: `pipe(int [2])` через `CreatePipe` + `SetHandleInformation`
     (inherit flags), чтение/запись - ReadFile/WriteFile; тест pipe без
     fork (два handle'а, write/read в одном потоке).
 19. **system/popen** - N/A на windows-цели (`CreateProcessW` вне S8);
     строки full-only-механики исключаются через
     POSIX_SYMBOLS_WINDOWS_EXCLUDED.
-20. **Исключаемые ok-строки** (`POSIX_SYMBOLS_WINDOWS_EXCLUDED`, ~23
-    строки из 237): все сигнальные (sigemptyset, sigaddset, sigaction,
-    sigaltstack, raise, kill, sigprocmask), getentropy, getppid,
-    fork wait, fork exit code, exec self, execvp enoent, system, popen,
-    openat, readlink, все termios (4), sem cross process, ppoll eintr,
-    ppoll sigmask. Полный перечень фиксируется в плане Task 8; windows-
-    набор = 237 минус исключённые.
+20. **Исключаемые ok-строки** (`POSIX_SYMBOLS_WINDOWS_EXCLUDED`):
+    полный набор selftest - 157 строк (`POSIX_SYMBOLS`), 6 из них
+    FULL_ONLY; windows-исключения - все сигнальные (sigemptyset,
+    sigaddset, sigaction, sigaltstack, raise, kill, sigprocmask),
+    getentropy, getppid, fork wait, fork exit code, exec self, execvp
+    enoent, system, popen, openat, readlink, lstat, все termios (4),
+    sem cross process, ppoll eintr, ppoll sigmask, net: select, net:
+    socketpair, net: dns optional, getrlimit, syscall/syscalls: syscall,
+    t_tls-зависимые. Полная карта «строка / задача / реализовано или
+    исключено» - в плане (приложение ревью). Реализуемые на windows
+    строки из §3.1 (env/process/sysconf/rand/stat/fsync/fcntl/dirs/
+    pipe/dup2/setjmp) закреплены за задачами 3-7.
 
 ## 5. Приёмка
 
