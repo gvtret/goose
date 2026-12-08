@@ -68,8 +68,12 @@ static unsigned long gs_parse_cmdline(const WCHAR *cmd, WCHAR *out,
         if ((c == ' ' || c == '\t') && qcount == 0) {
             /* No quote open: the token ends here, the rest of the
              * separator run is skipped, the next token starts here.
-             * With a quote open the space is an ordinary character. */
+             * With a quote open the space is an ordinary character.
+             * The backslash run belongs to the token that just ended:
+             * carrying it into the next token would rewind past its
+             * NUL at the next quote. */
             *d++ = 0;
+            bcount = 0;
             while (p[1] == ' ' || p[1] == '\t') p++;
             if (p[1]) toks[ntok++] = d;
         } else if (c == '\\') {
@@ -106,6 +110,13 @@ static unsigned long gs_parse_cmdline(const WCHAR *cmd, WCHAR *out,
     }
     *d = 0;
     return ntok;
+}
+
+/* Test hook: differential probes (Task 2 review, Task 8 interop) link
+ * against this thin wrapper instead of reaching into the static parser. */
+unsigned long gs_parse_cmdline_export(const WCHAR *cmd, WCHAR *out,
+                                      const WCHAR **toks) {
+    return gs_parse_cmdline(cmd, out, toks);
 }
 
 char **gs_windows_argv_get(int *argc)
