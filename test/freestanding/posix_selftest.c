@@ -585,7 +585,10 @@ struct qs16 {
 struct qs24 {
     int key;
     char name[12];
-    unsigned long value;
+    /* unsigned long long, not unsigned long: on LLP64 (windows) a long
+     * is 32 bits and the record would shrink to 20 - the assert below
+     * must hold on both ABIs. */
+    unsigned long long value;
 };
 
 _Static_assert(sizeof(struct qs16) == 16, "qs16 must stay 16 bytes");

@@ -450,6 +450,27 @@ def run_fixture(name, check_elf, exe, target):
         return run_and_check(exe_path, tmp, name, target)
 
 
+def compile_only(name, target):
+    """Compile a fixture to an object and stop before the link: the
+    proof that a fixture body compiles for a target whose libc side
+    does not carry its symbols yet (the S8 windows posix_selftest until
+    the owning tasks land). The object lands in a tmp directory."""
+    src = os.path.join(HERE, name + ".c")
+    if not os.path.exists(src):
+        return fail("no such fixture: " + src)
+    cc = cc_for(target)
+    cflags, _ = flags_for(target)
+    with tempfile.TemporaryDirectory(prefix="gs-compile-") as tmp:
+        obj = os.path.join(tmp, name + ".o")
+        cmd = [cc, "-c"] + cflags + include_flags(cc) + [src, "-o", obj]
+        proc = run_cmd(cmd, timeout=600, capture_output=True, text=True,
+                       what=cc + " compile of " + name)
+        if proc.returncode != 0:
+            return fail(cc + " failed:\n" + proc.stdout + proc.stderr)
+    print("PASS %s: compiles for %s (link not attempted)" % (name, target))
+    return 0
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -939,6 +960,11 @@ def main(argv):
     parser.add_argument("--exe", metavar="OUT",
                         help="with --fixture: build the binary to this exact "
                              "path and keep it (for check.py's chroot run)")
+    parser.add_argument("--compile-only", action="store_true",
+                        help="with --fixture: compile the fixture to an "
+                             "object and stop before the link - for a "
+                             "target whose libc side does not carry the "
+                             "fixture's symbols yet")
     args = parser.parse_args(argv)
     if not (args.fixture or args.profile or args.compile_runtime or
             args.docs or args.math_accuracy or args.goose_apps):
@@ -950,6 +976,8 @@ def main(argv):
         parser.error("--out is only used with --math-accuracy")
     if args.exe and not args.fixture:
         parser.error("--exe is only used with --fixture")
+    if args.compile_only and not args.fixture:
+        parser.error("--compile-only is only used with --fixture")
     try:
         spec_for(args.target)
     except RuntimeError as e:
@@ -977,6 +1005,8 @@ def main(argv):
             return goose_apps_case(goose, args.fixture, args.target)
         except RuntimeError as e:
             return fail(str(e))
+    if args.compile_only:
+        return compile_only(args.fixture, args.target)
     try:
         return run_fixture(args.fixture, args.check_elf, args.exe,
                            args.target)

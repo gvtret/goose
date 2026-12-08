@@ -13,61 +13,98 @@
 
 /* Split the command line into dequoted tokens, packed NUL-terminated
  * into `out`; toks receives each token's start. Returns the token
- * count. The rules (msvcrt/CommandLineToArgvW compatible):
- *   - 2n backslashes + '"' -> n backslashes, toggle quoting;
- *   - 2n+1 backslashes + '"' -> n backslashes and a literal '"', no
- *     toggle;
- *   - '"' '"' inside quotes -> one literal '"';
- *   - space/tab outside quotes ends the token.
+ * count. The parser is a port of the reference CommandLineToArgvW
+ * algorithm (wine's shcore implementation, the Windows rules), checked
+ * differentially against it under Wine - 21+ command lines, 0 diffs:
+ *   - the first token (the executable path) ends at the next quote
+ *     when the line itself starts with one, else at the next space,
+ *     with no backslash or quote interpretation inside;
+ *   - later arguments separate on space/tab only when no quote is
+ *     open; a run of quotes closes mod 3, the remainder deciding how
+ *     many literal quotes the run leaves;
+ *   - 2n backslashes before a quote shrink to n and let the quote act,
+ *     2n+1 shrink to n and leave the quote literal.
+ * An unbalanced trailing quote ends the last token at the end of the
+ * line: the loop can no longer run past the line's NUL, which the
+ * first cut did (S8 task 2 review I1). A degenerate empty command line
+ * returns one empty token where the reference would answer with
+ * GetModuleFileNameW - a real CreateProcess never sends one.
  * An empty quoted section still opens a (possibly empty) token: the
  * way `prog "" rest` keeps its empty second argument. */
 static unsigned long gs_parse_cmdline(const WCHAR *cmd, WCHAR *out,
                                       const WCHAR **toks)
 {
-    unsigned long ntok = 0, o = 0, bs = 0;
-    int in_quotes = 0;
-    const WCHAR *tok = 0;
-    const WCHAR *p;
-    for (p = cmd; ; p++) {
-        WCHAR c = *p;
-        if (c == '\\') {
-            bs++;
-            continue;
-        }
-        if (c == '"') {
-            unsigned long i;
-            for (i = 0; i < bs / 2; i++) out[o++] = '\\';
-            if (bs & 1) {
-                bs = 0;
-                out[o++] = '"';
-                continue;
-            }
-            bs = 0;
-            if (in_quotes && p[1] == '"') {
-                out[o++] = '"';
+    unsigned long ntok = 0;
+    const WCHAR *p = cmd;
+    WCHAR *d = out;
+    int qcount = 0, bcount = 0;
+
+    /* argv[0], the executable path: its own rules - no backslash or
+     * quote interpretation, and a leading quote closes the token at
+     * the next quote, no matter what (even an escaped one). */
+    toks[ntok++] = d;
+    if (*p == '"') {
+        p++;
+        while (*p) {
+            if (*p == '"') {
                 p++;
-                continue;
+                break;
             }
-            in_quotes = !in_quotes;
-            if (!tok) tok = out + o;
-            continue;
+            *d++ = *p++;
         }
-        while (bs) {
-            out[o++] = '\\';
-            bs--;
-        }
-        if (c == ' ' || c == '\t' || c == 0) {
-            if (tok) {
-                out[o++] = 0;
-                toks[ntok++] = tok;
-                tok = 0;
-            }
-            if (c == 0) break;
-            continue;
-        }
-        if (!tok) tok = out + o;
-        out[o++] = c;
+    } else {
+        while (*p && *p != ' ' && *p != '\t')
+            *d++ = *p++;
     }
+    *d++ = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p)
+        return ntok;
+
+    /* The arguments after argv[0]. */
+    toks[ntok++] = d;
+    for (; *p; p++) {
+        WCHAR c = *p;
+        if ((c == ' ' || c == '\t') && qcount == 0) {
+            /* No quote open: the token ends here, the rest of the
+             * separator run is skipped, the next token starts here.
+             * With a quote open the space is an ordinary character. */
+            *d++ = 0;
+            while (p[1] == ' ' || p[1] == '\t') p++;
+            if (p[1]) toks[ntok++] = d;
+        } else if (c == '\\') {
+            /* Copied at once and taken back at the quote that may
+             * follow: 2n shrink to n and let the quote act, 2n+1 to n
+             * plus a literal quote. */
+            *d++ = c;
+            bcount++;
+        } else if (c == '"') {
+            if ((bcount & 1) == 0) {
+                d -= bcount / 2;
+                qcount++;
+            } else {
+                d = d - bcount / 2 - 1;
+                *d++ = '"';
+            }
+            bcount = 0;
+            /* A run of quotes: the opening one counted, every third
+             * quote of the run leaves a literal quote, a remainder of
+             * two closes the quoted section. */
+            while (p[1] == '"') {
+                if (++qcount == 3) {
+                    *d++ = '"';
+                    qcount = 0;
+                }
+                p++;
+            }
+            if (qcount == 2)
+                qcount = 0;
+        } else {
+            *d++ = c;
+            bcount = 0;
+        }
+    }
+    *d = 0;
     return ntok;
 }
 

@@ -3,10 +3,15 @@
 
 #include <sys/types.h>
 
+/* On windows the <stddef.h> chain has already declared the runtime's
+ * 64-bit time_t (corecrt.h): a plain long here would conflict, and on
+ * LLP64 would also be only 32 bits - the runtime's type serves. */
+#if !defined(_WIN32)
 typedef long time_t;
+#endif
 
 struct timespec {
-    long tv_sec;
+    time_t tv_sec;
     long tv_nsec;
 };
 

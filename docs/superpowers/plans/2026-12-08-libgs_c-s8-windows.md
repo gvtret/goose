@@ -87,7 +87,7 @@
 
 **Files:**
 - Create: `src/libgs_c/os/windows/file.c`, `src/libgs_c/os/windows/conv.c`, `src/libgs_c/os/windows/env.c`, `src/libgs_c/os/windows/dir.c`, `src/libgs_c/os/windows/stat.c`
-- Modify: fixtures `t_stdio`/`t_file`/`t_dirs` windows lines
+- Modify: fixtures `t_stdio`/`t_file`/`t_dirs` windows lines; `test/freestanding/posix_selftest.c` (the windows branches of the files/env/dir/stat groups - the LLP64 header guards landed in the Task 2 fix round)
 - Test: stdio/file/dirs/env windows runs + Cyrillic filename
 
 **Interfaces:**
@@ -117,7 +117,7 @@
 
 **Files:**
 - Create: `src/libgs_c/os/windows/pthread.c`, `src/libgs_c/os/windows/sync.c`, `src/libgs_c/os/windows/sem.c`
-- Modify: `src/libgs_c/thread/tls.c` windows `__gs_tcb_self` (GS/TEB based), `stdio/file.c` file_lock via it, fixtures `t_thread`/`t_sync`/`t_tls` windows lines
+- Modify: `src/libgs_c/thread/tls.c` windows `__gs_tcb_self` (GS/TEB based), `stdio/file.c` file_lock via it, fixtures `t_thread`/`t_sync`/`t_tls` windows lines, `test/freestanding/posix_selftest.c` (the windows branches of the sync/sem/thread groups)
 - Test: `t_thread`/`t_sync`/`t_tls` windows runs
 
 **Interfaces:**
@@ -153,7 +153,7 @@
 
 - [ ] **Step 1: Docs.** Windows target, Wine gate recipe (WINEPREFIX/WINEDEBUG), interop recipe (/mnt/c copy), excluded lines, deviations (named sem_getvalue, nanosleep ms, no signals, poll sockets-only).
 - [ ] **Step 2: CI recipe only.** No workflow change (design 5); record the exact wine-job recipe (apt packages, env, command) for future enablement.
-- [ ] **Step 3: Final gates, sequential.** build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7 (explicit); `check.py --target x86_64-windows` (count recorded); targets_test (6); gen --check; discover; harness; `git diff --check`.
+- [ ] **Step 3: Final gates, sequential.** build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7 (explicit); `check.py --target x86_64-windows` (count recorded); targets_test (6); gen --check; discover; harness; `git diff --check`. Prerequisite (Task 2 fix round): the selftest's windows compile, `run.py --fixture posix_selftest --target x86_64-windows --compile-only` - the ok-line printing itself only counts once Tasks 3-7 own the symbols.
 - [ ] **Step 4: Interop control.** ALL `t_*.exe` + `posix_selftest.exe` copied to /mnt/c and run via cmd.exe; outputs compared to Wine; divergences -> blocker unless in the documented tolerance list (Sleep granularity, QPC).
 - [ ] **Step 5: Commit.** `docs: record the s8 windows layer`.
 

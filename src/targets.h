@@ -38,9 +38,12 @@ struct TargetSpec {
     const char* lib_sources;
     const char* qemu;
     const char* machine;
-    // The numeric machine of the target's image: the ELF
-    // e_machine, or - for an os=windows target, whose JSON
-    // sentinel is "pe" - the PE/COFF machine of the PE image.
+    // The numeric machine of the target's image: the ELF e_machine,
+    // or - for an os=windows target, whose JSON sentinel is "pe" -
+    // the PE/COFF machine of the PE image (0x8664 for PE32+ x86-64).
+    // The C++ driver never reads it for PE targets; only run.py's PE
+    // branch checks it. For a PE target the value is a sentinel, not
+    // an ELF machine, and ElfIsMachine is never called.
     uint16_t elf_machine;
     // lib_sources paths that are not in the tree yet; the port
     // tasks add them, and the generator refuses a stale list.

@@ -329,6 +329,21 @@ POSIX_SYMBOLS_WINDOWS = {
     for group, lines in POSIX_SYMBOLS.items()
 }
 
+# The closure of the exclusion itself: every excluded line must exist
+# in POSIX_SYMBOLS. An excluded line nothing defines would silently
+# narrow the windows gate - the formula above would wait for one line
+# fewer than the fixture prints once the line lands (S8 task 2 review
+# M1). Checked at import (require is not up yet), so the narrowing
+# cannot survive a gate run.
+_posix_symbols_flat = set(
+    line for lines in POSIX_SYMBOLS.values() for line in lines)
+_posix_excluded_unknown = POSIX_SYMBOLS_WINDOWS_EXCLUDED - _posix_symbols_flat
+if _posix_excluded_unknown:
+    raise RuntimeError(
+        "POSIX_SYMBOLS_WINDOWS_EXCLUDED holds lines POSIX_SYMBOLS does "
+        "not define: %s - an exclusion without a definition silently "
+        "narrows the windows gate" % ", ".join(sorted(_posix_excluded_unknown)))
+
 POSIX_SELFTEST_FINAL = "ok posix selftest"
 
 # The ok-lines only a non-chroot run can print: system/popen need
