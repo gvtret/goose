@@ -110,24 +110,22 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
 
 ## 4. Решения по API и сборке (мои, если не сказано иное)
 
-1a. **TLS-модель**: нативный PE-TLS. mingw-w64 gcc по умолчанию уже
-    native (emutls выключен; флаг `-mno-tls-direct-seg-refs` - x86/Linux-
-    опция, на PE не применяется - spike Task 1 подтверждает эмпирически
-    флаг/без). PE-загрузчик (не "ядро") при создании каждого потока
-    выделяет копию `.tls`-секции, прогоняет TLS-callbacks и ставит адрес
-    блока в `GS:[0x58]` до первой инструкции. Наш `crt0` не участвует.
-    `errno` и весь `__thread` работают через это. Критично: S7-код
-    `thread/tls.c` читает self-указатель через `%fs:0` (x86-64 variant 2)
-    - на PE сегмент GS и layout TEB другие (`gs:[0x28]` = TEB self,
-    `gs:[0x58]` = TlsSlots), поэтому `thread/tls.c` и потребители
-    (`stdio/file.c` file_lock, `t_tls`) получают windows-версию
-    `__gs_tcb_self` (Task 6). Windows-модель TCB: `__thread struct
-    gs_tcb` - нативный TLS-блок переживает её; `gs_tcb.key[]` для key_*.
-    `core/malloc.c` несёт `__thread struct gs_cache gs_tcache` - это
-    первый TLS-тест в Task 3 (падает раньше t_thread, если TLS сломан).
-    `check.py`: наличие `.tls`-секции и TLS directory - не маркер
-    корректности; маркеры - отсутствие `__emutls_get_address` в `nm`
-    и разные адреса errno в двух потоках.
+1a. **TLS-модель** (скорректирована по spike Task 1): mingw gcc 13-win32
+    по умолчанию генерирует emutls - `__thread`-переменные компилируются
+    в вызовы `__emutls_get_address` над `__emutls_control`-объектами;
+    нативный PE-TLS флагом не включается (`-mno-tls-direct-seg-refs`
+    принимается, но не влияет). Значит libgcc-рантайм emutls заменяется
+    СВОЕЙ реализацией `__emutls_get_address` в `core/` (Task 6):
+    per-thread хранилище - malloc(control->size) с нулевой
+    инициализацией, кэш указателя - в TlsAlloc-слоте на объект (TlsAlloc
+    разрешён: это kernel32), утечка при завершении потока
+    документируется (потоки живут долго). `errno`, `struct gs_tcb`,
+    `gs_tcache` остаются `__thread` - переживают emutls. TEB-офсеты
+    эмпирически: self = `gs:[0x30]` (не 0x28), `gs:[0x58]` =
+    ThreadLocalStoragePointer - для S8-кода не нужны (self берётся из
+    emutls-хранилища), зафиксированы для низкоуровневых нужд.
+    `check.py`-маркеры: `__emutls_get_address` определяется В НАШЕМ
+    архиве (не libgcc), две потока - разные адреса errno.
 
 
 1. **Тулчейн**: `x86_64-w64-mingw32-gcc` (apt `gcc-mingw-w64-x86-64`) с
@@ -136,9 +134,10 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    прямые входы `kernel32.dll ws2_32.dll` (GNU ld PE-target умеет direct
    DLL linking: строит IAT и import table сам). Никаких `.a` из mingw.
 2. **Точка входа и argv**: `_start` в `arch/x86_64_windows/crt0.S`
-   - asm: пролог `sub rsp, 0x28` (win64 ABI требует 32-байтный shadow
-   space + выравнивание 16 **от самого _start** - PE-загрузчик не
-   выделяет его и не задаёт аргументы), затем вызовы
+   - asm с `.intel_syntax noprefix` (mingw as - AT&T по умолчанию;
+   spike Task 1): пролог `sub rsp, 0x28` (win64 ABI требует 32-байтный
+   shadow space + выравнивание 16 **от самого _start** - PE-загрузчик
+   не выделяет его и не задаёт аргументы), затем вызовы
    `gs_windows_argv_get(int *argc)` (`arch/x86_64_windows/argv.c`:
    `GetCommandLineW` - kernel32, свой парсер Windows-правил командной
    строки ~60 строк C, `UTF-16 -> UTF-8` через `WideCharToMultiByte`;
@@ -163,9 +162,9 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    (ms-гранулярность, документируется).
 7. **Потоки и TLS**: CreateThread(NULL stack size default) возвращает
    HANDLE; pthread_t = HANDLE из CreateThread (не псевдо-handle
-   GetCurrentThread - он одинаков у всех потоков), сохранённый в
-   gs_tcb; join = WaitForSingleObject + CloseHandle. Единственная
-   TLS-модель - нативный PE-TLS (4.1a); `TlsAlloc` не используется.
+   GetCurrentThread - он одинаков у всех потоков), сохранённый в gs_tcb
+   (доступ через emutls); join = WaitForSingleObject + CloseHandle.
+   TLS-модель - своя реализация `__emutls_get_address` в core (4.1a);
    windows-`pthread_exit` = flush tcache malloc-кэша -> `ExitThread`.
 8. **Сокеты**: `WSAStartup` - ленивый (первый вызов любого сокетного
    API через `gs_net_init` once); блокирующий режим по умолчанию;
@@ -224,14 +223,14 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
     драйвере, PE-линковка, кэш runtime-объекта) - отдельный этап после
     обкатки слоя, в план не входит.
 17. **Стек-модель**: guard-страницы на Windows ставит сама ОС - и для
-    главного потока (PE `SizeOfStackReserve`, дефолт ld - 1 МиБ,
-    поднимается `-Wl,--stack,<reserve>`; фактическое значение
-    проверяется в spike), и для CreateThread (dwStackSize = reserve из
-    attr, рост по page-fault с guard-страницами). `core/start.c` на
-    Linux читает `getrlimit(RLIMIT_STACK)` - windows-ветка берёт порог
-    из константы или `GetCurrentThreadStackLimits` (Win8+); ветка
-    `getrlimit` на windows не собирается. Переполнение стека без SEH
-    уводит процесс (документируется).
+    главного потока (PE `SizeOfStackReserve`, дефолт ld - **2 МиБ**
+    по spike Task 1, поднимается `-Wl,--stack,<reserve>`), и для
+    CreateThread (dwStackSize = reserve из attr, рост по page-fault с
+    guard-страницами). `core/start.c` на Linux читает
+    `getrlimit(RLIMIT_STACK)` - windows-ветка берёт порог из константы
+    или `GetCurrentThreadStackLimits` (Win8+); ветка `getrlimit` на
+    windows не собирается. Большие фреймы (>4 КиБ) требуют
+    `___chkstk_ms` - предоставляется в `core/` (spike Task 1).
 18. **pipe**: `pipe(int [2])` через `CreatePipe` + `SetHandleInformation`
     (inherit flags), чтение/запись - ReadFile/WriteFile; тест pipe без
     fork (два handle'а, write/read в одном потоке).
