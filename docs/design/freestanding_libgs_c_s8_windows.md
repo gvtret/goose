@@ -111,13 +111,15 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    линковка `-nostdlib -Wl,-e,_start -Wl,--subsystem,console` плюс
    прямые входы `kernel32.dll ws2_32.dll` (GNU ld PE-target умеет direct
    DLL linking: строит IAT и import table сам). Никаких `.a` из mingw.
-2. **Точка входа**: `_start` в `arch/x86_64_windows/crt0.S`: вызывает
-   `main` (программный контракт фикстур; argc/argv не предоставляются -
-   `GetCommandLineW`+`CommandLineToArgvW`? Нет: `CommandLineToArgvW` -
-   shell32.dll, третий импорт; вместо этого `_start` передаёт argc=1,
-   argv[0]="" - фикстуры argc не читают; full argv отложено), затем
-   `exit(ret)`. `call0`-аналог не нужен: win64 ABI - RCX/RDX/R8/R9,
-   shadow space выделяет компилятор на каждом вызове, стек 16-выровнен.
+2. **Точка входа и argv**: `_start` в
+   `arch/x86_64_windows/crt0.S` вызывает
+   `gs_windows_argv_get(int *argc)` (`arch/x86_64_windows/argv.c`:
+   `GetCommandLineW` - kernel32, свой парсер Windows-правил командной
+   строки ~60 строк C: кавычки, `\"`, двойные кавычки, `UTF-16 ->
+   UTF-8` через `WideCharToMultiByte`) и передаёт полноценные
+   `argc/argv` в `main`, затем `exit(ret)`. Никаких новых импортов
+   (shell32 не нужен). win64 ABI - RCX/RDX/R8/R9, shadow space выделяет
+   компилятор на каждом вызове, стек 16-выровнен.
 3. **Импорт-поверхность**: только `kernel32.dll` и `ws2_32.dll`;
    `MultiByteToWideChar`/`WideCharToMultiByte` - kernel32 (разрешены);
    `CommandLineToArgvW` (shell32) не импортируется (см. 2).
@@ -135,10 +137,12 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
    Unix-эпоху константой вычитания 11644473600e9). nanosleep = `Sleep`
    (ms-гранулярность, документируется).
 7. **Потоки и TLS**: CreateThread(NULL stack size default) возвращает
-   HANDLE; pthread_t = HANDLE; join = WaitForSingleObject + CloseHandle;
-   TLS слоты: один `TlsAlloc` на процесс при старте (в crt0), value -
-   указатель на наш TCB блок (переиспользуется `thread/tls.c` логика:
-   ключи поверх слотового массива в TCB).
+   HANDLE; pthread_t = HANDLE; join = WaitForSingleObject + CloseHandle.
+   Единственная TLS-модель - нативный PE-TLS (4.1): `errno` и весь
+   `struct gs_tcb` объявлены `__thread`, ядро даёт каждому потоку
+   (включая CreateThread) копию `.tls`-секции в GS:[0x58]; `TlsAlloc`
+   не используется вовсе, `key_*` из S7 живут в `gs_tcb.key[]` внутри
+   этого блока. crt0 не делает никакой TLS-работы.
 8. **Сокеты**: `WSAStartup` - ленивый (первый вызов любого сокетного
    API через `gs_net_init` once); блокирующий режим по умолчанию;
    `poll` поверх `WSAPoll`; `getaddrinfo` из ws2_32 (AI_* константы
@@ -192,6 +196,25 @@ TlsAlloc-прототипы), `win_sock.h` (WSADATA, sockaddr_in/ин, WSA-ко�
     `x86_64-windows` в goose-сборке (`--target x86_64-windows` в
     драйвере, PE-линковка, кэш runtime-объекта) - отдельный этап после
     обкатки слоя, в план не входит.
+17. **Стек-модель**: guard-страницы на Windows ставит сама ОС - и для
+    главного потока (PE `SizeOfStackReserve`, задаётся
+    `-Wl,--stack,<reserve>` с большим reserve), и для CreateThread
+    (dwStackSize = reserve из attr, рост по page-fault с
+    guard-страницами). Рантайму goose это соответствует; переполнение
+    стека без SEH уводит процесс (документируется).
+18. **pipe**: `pipe(int [2])` через `CreatePipe` + `SetHandleInformation`
+    (inherit flags), чтение/запись - ReadFile/WriteFile; тест pipe без
+    fork (два handle'а, write/read в одном потоке).
+19. **system/popen** - N/A на windows-цели (`CreateProcessW` вне S8);
+    строки full-only-механики исключаются через
+    POSIX_SYMBOLS_WINDOWS_EXCLUDED.
+20. **Исключаемые ok-строки** (`POSIX_SYMBOLS_WINDOWS_EXCLUDED`, ~23
+    строки из 237): все сигнальные (sigemptyset, sigaddset, sigaction,
+    sigaltstack, raise, kill, sigprocmask), getentropy, getppid,
+    fork wait, fork exit code, exec self, execvp enoent, system, popen,
+    openat, readlink, все termios (4), sem cross process, ppoll eintr,
+    ppoll sigmask. Полный перечень фиксируется в плане Task 8; windows-
+    набор = 237 минус исключённые.
 
 ## 5. Приёмка
 
