@@ -61,8 +61,8 @@
 
 - [ ] **Step 1: Target + views.** Add the target with new fields; extend FIELDS; targets_test six targets (RED first).
 - [ ] **Step 2: CMake os rule.** Fix the cross rule to match `mingw32` triple for os=windows; verify configure does not FATAL_ERROR.
-- [ ] **Step 3: crt0 + argv.** Per design 4.2 with shadow space; argv parser ~60 lines; `argv[0]` full name.
-- [ ] **Step 4: Runner + PE checks.** run.py windows branch; check.py PE branch + excluded list pinned; `t_hello` green under Wine.
+- [ ] **Step 3: crt0 + argv.** Per design 4.2 with shadow space and `.intel_syntax noprefix` (mingw as default is AT&T); argv parser ~60 lines; `argv[0]` full name; interop recipe uses `/mnt/c/Windows/System32/cmd.exe` full path (cmd not on the WSL PATH).
+- [ ] **Step 4: Runner + PE checks.** run.py windows branch; check.py PE branch + excluded list pinned; TLS marker: `nm` of the archive shows our `__emutls_get_address` (libgcc absent with -nostdlib); `t_hello` green under Wine.
 - [ ] **Step 5: Gates.** Linux gates unchanged; windows t_hello PASS; interop run of t_hello recorded.
 - [ ] **Step 6: Commit.** `libc: add the x86_64-windows pe target`.
 
@@ -76,7 +76,7 @@
 **Interfaces:**
 - Produces: `gs_os_alloc/gs_os_free` (VirtualAlloc), fd table API, windows exit path with atexit.
 
-- [ ] **Step 1: RED.** t_mem windows FAILs (no allocator).
+- [ ] **Step 1: RED.** t_mem windows FAILs (no allocator). Note: `core/malloc.c` carries `__thread struct gs_cache gs_tcache` - the first emutls consumer; if TLS glue is broken, this task fails first (before t_thread).
 - [ ] **Step 2: mman.** VirtualAlloc reserve+commit; chunk size documented (Linux 1 MiB - match it unless a reason differs); VirtualFree(MEM_RELEASE) by base address; malloc.c invariant (gs_os_alloc returns exact-size payloads) preserved.
 - [ ] **Step 3: fd table.** int fd -> {HANDLE, kind, flags} with lock; std fds only if GetStdHandle returns a valid handle (NULL/INVALID -> fd stays closed, per grill Q8); GetConsoleMode decides console vs pipe for buffering (no public isatty).
 - [ ] **Step 4: exit path.** atexit LIFO + fflush + ExitProcess; windows branch compiled instead of the Linux syscalls.c exit.
@@ -125,7 +125,7 @@
 
 - [ ] **Step 1: RED.** t_thread windows FAILs to link.
 - [ ] **Step 2: tls.c windows self.** `__gs_tcb_self` reads the __thread gs_tcb address (no %fs:0); file_lock works.
-- [ ] **Step 3: pthread + sync + sem.** Per plan review I4/M4: pthread_t = HANDLE stored in gs_tcb; attr_getstacksize honored in CreateThread; attr_getattr_np/attr_getstack excluded or reimplemented on gs_tcb (decision documented); deferred mechanics not needed (no TCB unmap) - the fixture line excluded.
+- [ ] **Step 3: pthread + sync + sem + emutls runtime.** Our `__emutls_get_address` (per-thread malloc, TlsAlloc-slot cache, documented per-thread leak) lands in core here; pthread_t = HANDLE stored in gs_tcb; attr_getstacksize honored in CreateThread; attr_getattr_np/attr_getstack excluded or reimplemented on gs_tcb (decision documented); deferred mechanics not needed (no TCB unmap) - the fixture line excluded.
 - [ ] **Step 4: Gates + commit.** `libc: add the windows threads and sync layer`.
 
 ### Task 7: Sockets (ws2_32)
