@@ -1,168 +1,166 @@
-# libgs_c S8 Windows Layer Implementation Plan
+# libgs_c S8 Windows Layer Implementation Plan (v2, post-review)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add the `x86_64-windows` PE target to `libgs_c` (core v1 + Winsock2 sockets), cross-compiled with mingw-w64 gcc, linked with direct kernel32/ws2_32 DLL imports, accepted under Wine with a real-Windows interop check.
+**Goal:** Add the `x86_64-windows` PE target to `libgs_c` (core v1 + Winsock2 sockets), cross-compiled with mingw-w64 gcc, linked with direct kernel32/ws2_32 DLL imports, accepted under Wine with a real-Windows interop control.
 
-**Architecture:** New `os/windows/` layer (fd table, net, process/thread glue) and `arch/x86_64_windows/` (crt0.S, argv parser, setjmp.S); `thread/` stays Linux-only, Windows gets its own `os/windows/pthread.c`/`sync.c` on SRWLock/ConditionVariable; `core/malloc.c` gains a VirtualAlloc-backed `gs_os_alloc/free`. Public POSIX headers keep Linux constant values; `os/windows/net.c` translates at the boundary.
+**Architecture:** New `os/windows/` layer (fd table, net, process glue, syscalls/exit) and `arch/x86_64_windows/` (crt0.S with shadow space, argv parser, setjmp.S); `thread/` stays Linux-only - Windows gets `os/windows/pthread.c`/`sync.c`/`sem.c` on SRWLock/ConditionVariable; `core/malloc.c` gains a VirtualAlloc `gs_os_alloc/free`; `errno`/`gs_tcb` are `__thread` under native PE-TLS; S7's `__gs_tcb_self` (%fs:0) gets a windows version (GS segment, TEB layout).
 
-**Tech Stack:** `x86_64-w64-mingw32-gcc` (apt `gcc-mingw-w64-x86-64`) with `-ffreestanding -nostdinc -nostdlib`; GNU ld PE direct DLL linking (`kernel32.dll`, `ws2_32.dll` from Wine via `GS_WIN_DLL_DIR`); gates under Wine 10.0, interop control on real Windows via WSL2.
+**Tech Stack:** `x86_64-w64-mingw32-gcc` (apt `gcc-mingw-w64-x86-64`, metapackage pulls -posix and -win32; which one is selected is recorded in Task 1); GNU ld PE direct DLL linking against Wine's DLLs at `/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/` via `GS_WIN_DLL_DIR`; gates under Wine 10.0 (`WINEPREFIX` in tmp, `WINEDEBUG=-all`), interop control on real Windows via WSL2 (`/mnt/c` copy - cmd.exe rejects UNC paths).
 
-**Spec:** `docs/design/freestanding_libgs_c_s8_windows.md` (approved; section 4 decisions are binding).
+**Spec:** `docs/design/freestanding_libgs_c_s8_windows.md` (post-review `1c8aa638`; section 4 decisions binding).
 
 ## Global Constraints
 
-- ASCII + Cyrillic only in all files; no special symbols.
-- One commit per task; subject <= 72 chars, body <= 2 sentences; format `libc: ...` / `docs: ...`.
-- No push, no merge, no PR (branch stays local until the user says otherwise).
-- Imports: ONLY `kernel32.dll` and `ws2_32.dll` (direct DLL linking; no mingw .a, no CRT, no msvcrt, no ucrtbase, no shell32/advapi32/bcrypt).
-- Public POSIX headers keep Linux constant values (AF_INET6=10, SOL_SOCKET=1, ...); `os/windows/net.c` translates at the boundary.
-- `thread/` (futex S7 core) stays Linux-only; Windows gets `os/windows/pthread.c` + `os/windows/sync.c`.
-- Bare-target lists and `arch/{riscv32,xtensa,aarch64_none}` are not touched.
-- `goose build --target x86_64-windows` (driver PE support) is NOT in S8.
-- Windows-excluded ok-lines (`POSIX_SYMBOLS_WINDOWS_EXCLUDED`, ~23 lines: all signals, getentropy, getppid, fork/exec group, system/popen, all termios, openat, readlink, sem cross process, ppoll eintr, ppoll sigmask) never print on the windows target; the exact list is pinned in Task 2.
-- Reports go to `.superpowers/sdd/<libgs_c-s8-windows-dir>/task-N-report.md` (ledger dir created in Task 2).
+- ASCII + Cyrillic only; one commit per task; `libc: ...`/`docs: ...` subject <=72, body <=2 sentences; no push/merge/PR.
+- Imports: ONLY `kernel32.dll` + `ws2_32.dll` (direct DLL linking; no mingw .a, no CRT/msvcrt/ucrtbase, no shell32/advapi32/bcrypt).
+- Public POSIX headers keep Linux constant values; `os/windows/net.c` translates at the boundary (AF_INET6=23, SOL_SOCKET=0xffff, WSA flags).
+- `thread/` futex core stays Linux-only; Windows gets its own pthread/sync/sem in `os/windows/`.
+- Bare targets and `arch/{riscv32,xtensa,aarch64-none}` untouched; Linux gates must stay green after every task.
+- The windows expected set = `POSIX_SYMBOLS` (157 lines, 6 FULL_ONLY) minus `POSIX_SYMBOLS_WINDOWS_EXCLUDED` (~40 lines, pinned in Task 2 from the review appendix - signals, getentropy, getppid, fork/exec group, system/popen, all termios, openat, readlink, lstat, sem cross, ppoll eintr/sigmask, net select/socketpair/dns, getrlimit, syscall, t_tls-dependent); implemented windows lines from design 3.1 are assigned: env/process/sysconf/rand (Task 4), dirs/stat/fsync/fcntl/fchmod (Task 4), pipe/dup2 (Task 4), atexit (Task 6), exit/abort (Task 6), setjmp (Task 6).
+- Compile-time marker `GS_TARGET_WINDOWS` defined by run.py for windows builds; fixture guards use it; check.py uses the same formula `POSIX_SYMBOLS_WINDOWS = POSIX_SYMBOLS - EXCLUDED` - one source of truth, no drift.
+- Ledger dir (already exists): `.superpowers/sdd/2026-12-08-libgs_c-s8-windows/`.
 
 ## Review Focus
 
-1. **fd-table lifetime**: an fd closed by `close(fd)` must not be reused by `socket()` mid-test; the fd table must be protected against concurrent `pthread` close/open (the S7 `flockfile`-style lock or a dedicated one). Test: Task 3's fd stress step.
-2. **PE-TLS without emutls**: `__thread int` must compile without `__emutls_get_address` (grep the object with `nm`), TLS directory present in the PE, two threads see distinct `errno` addresses. Test: Task 1 spike + Task 2 check.py assert.
-3. **WSAStartup laziness**: no WSAStartup call before the first socket API; `WSACleanup` never called in the fixture lifetime. Test: Task 7 strace/Wine-trace or code review anchor.
-4. **Wide-string conversion**: UTF-8 filenames with Cyrillic must round-trip through `MultiByteToWideChar(CP_UTF8)` without mojibake. Test: Task 4's non-ASCII filename test.
-5. **`sem_getvalue` named deviation**: returns -1/EINVAL for named semaphores; unnamed returns the real value. Test: Task 7's sync2 lines.
+1. **fd lifetime**: close/open churn with a concurrent thread doing lookups - no reuse collision (Task 3 stress).
+2. **TLS**: no `__emutls_get_address` in nm of any object; two threads distinct errno addresses; windows `__gs_tcb_self` reads TEB correctly (gs:[0x28]/[0x58] verified in Task 1 spike).
+3. **WSAStartup lazy**: once, before the first socket call; never cleaned up.
+4. **Unicode**: Cyrillic filename round-trip through CP_UTF8 conversion (Task 4).
+5. **Named sem_getvalue**: -1/EINVAL documented deviation (Task 6).
 
 ---
 
-### Task 1: Spike - mingw toolchain, PE probe, DLL linking, Wine, TLS
+### Task 1: Spike - toolchain, PE probe, DLL linking, Wine, TLS, chkstk
 
 **Files:**
 - Create: `.superpowers/sdd/2026-12-08-libgs_c-s8-windows/task-1-report.md` (no repo change)
 
 **Interfaces:**
-- Produces: verified mingw toolchain install, direct-DLL link command line, PE-TLS model confirmation, Wine/interop run recipes, and the `GS_WIN_DLL_DIR` source path that Tasks 2-7 cite.
+- Produces: verified toolchain (which metapackage variant), the exact link command line with the real Wine DLL path, TLS model facts (flag needed or not, emutls absent, two-thread errno distinctness), `___chkstk_ms` presence findings, Wine run recipe (WINEPREFIX in tmp, WINEDEBUG=-all), interop recipe (copy to /mnt/c, not UNC), `SizeOfStackReserve` behavior of `-Wl,--stack`.
 
-- [ ] **Step 1: Install.** `sudo apt install -y gcc-mingw-w64-x86-64`; record `x86_64-w64-mingw32-gcc --version` and binutils version in the report.
-- [ ] **Step 2: PE probe.** In `/tmp/opencode/s8spike`: freestanding PE with `_start` (win64: reserve shadow space via `sub rsp,32` before any call, `and rsp,-16` alignment discipline), calling `ExitProcess` from kernel32 - linked with `-nostdlib -Wl,-e,_start -Wl,--subsystem,console /usr/lib/wine/x86_64-windows/kernel32.dll` (or the actual Wine DLL path; record it as `GS_WIN_DLL_DIR`). Verify: `file` reports PE32+ console; runs under `wine`; import table via `objdump -x` lists only kernel32.
-- [ ] **Step 3: Interop.** Copy the exe through `wslpath -w` and run via `cmd.exe /c` from the repo - record the exact command line that works and its output.
-- [ ] **Step 4: PE-TLS probe.** `__thread int` in a freestanding mingw compile: confirm no `__emutls_get_address` in `nm` output (add `-mno-tls-direct-seg-refs` if needed - record which), TLS directory visible via `objdump -x`, two threads (Windows `CreateThread`) see distinct addresses.
-- [ ] **Step 5: Report.** `task-1-report.md`: toolchain versions, working link command line, DLL source path (`GS_WIN_DLL_DIR` default), TLS model confirmation, interop recipe, any deviations. No commit.
+- [ ] **Step 1: Install.** `sudo apt install -y gcc-mingw-w64-x86-64`; record gcc/binutils versions, which variant (-posix/-win32) the wrapper defaults to and why it matters (S7 pthread symbols not needed - `-nostdlib`; but document it).
+- [ ] **Step 2: PE probe.** Freestanding PE in `/tmp/opencode/s8spike`: `_start` with `sub rsp,0x28` prologue, calling `gs_windows_argv_get` stub + `ExitProcess`; link `-nostdlib -Wl,-e,_start -Wl,--subsystem,console $GS_WIN_DLL_DIR/kernel32.dll $GS_WIN_DLL_DIR/ws2_32.dll` where `GS_WIN_DLL_DIR=/usr/lib/x86_64-linux-gnu/wine/x86_64-windows` (verify both DLLs with `file`); prove both import tables resolve: `objdump -x` slices + Wine run (WINEPREFIX=/tmp/opencode/wineprefix WINEARCH=win64 WINEDEBUG=-all).
+- [ ] **Step 3: Interop recipe.** Copy exe to `/mnt/c/...` (NOT UNC `\\wsl$` - cmd.exe rejects it), run via `cmd.exe /c` from the copy's directory; record the working command sequence.
+- [ ] **Step 4: TLS probe.** `__thread int` + two CreateThread threads reading distinct addresses: with and without `-mno-tls-direct-seg-refs` (expected: mingw native TLS, flag unnecessary or a no-op - record); `nm` shows no `__emutls_get_address`; `objdump -x` shows the TLS directory.
+- [ ] **Step 5: chkstk probe.** TU with a >4 KiB local array at -O0: does `___chkstk_ms` appear in `nm`? If yes - the symbol must be provided (crt0 or core, decision recorded; mingw gcc accepts `-mno-stack-arg-probe`? record).
+- [ ] **Step 6: Stack probe.** `-Wl,--stack,0x8000000` effect on `SizeOfStackReserve` in `objdump -x`; default value recorded; decision for `core/start.c` (windows branch reads a constant or `GetCurrentThreadStackLimits`, no getrlimit).
+- [ ] **Step 7: Report.** `task-1-report.md` with all findings. No commit.
 
-### Task 2: Target table, crt0, argv, hello under Wine
+### Task 2: Target table, crt0, argv, runner, hello
 
 **Files:**
-- Modify: `src/targets.json` (new target `x86_64-windows`, new field `import_dlls: ["kernel32.dll", "ws2_32.dll"]`, `import_dlls_dir_env: "GS_WIN_DLL_DIR"`), regenerated views (`src/targets.h`, `cmake/targets.cmake`, `test/freestanding/targets.py`)
-- Create: `src/libgs_c/arch/x86_64_windows/crt0.S`, `src/libgs_c/arch/x86_64_windows/argv.c`
-- Create: `src/libgs_c/include/win/win_base.h` (types, prototypes for kernel32 functions used so far)
-- Modify: `scripts/gen_targets.py` (new fields pass-through), `test/freestanding/targets_test.py` (six targets), `test/freestanding/check.py` + `test/freestanding/run.py` (windows runner: wine command, PE checks instead of ELF checks, `POSIX_SYMBOLS_WINDOWS_EXCLUDED` empty placeholder), CMake wiring for the new arch dir
-- Test: `test/freestanding/t_hello.goose` is Linux-only; windows fixture list starts with a C fixture `t_hello` compiled by run.py directly (no driver) - Task 2 prints `ok windows: hello`
+- Modify: `src/targets.json` (target `x86_64-windows`: `arch x86_64`, `os windows`, `default_cc x86_64-w64-mingw32-gcc`, NEW fields `import_dlls: ["kernel32.dll","ws2_32.dll"]`, `import_dlls_dir_env: "GS_WIN_DLL_DIR"`, `qemu: "wine"` - the runner field doubles as the launch prefix so `qemu_prefix()` returns `["wine"]` and `elf_machine_ok` gets a PE branch instead), regenerate views
+- Modify: `scripts/gen_targets.py` (new fields in FIELDS; TargetSpec exposure decision: harness-only, not into src/targets.h), `test/freestanding/targets_test.py` (six targets; import_dlls equality), `test/freestanding/run.py` (windows branch: compile mingw, run under wine with WINEPREFIX/WINEDEBUG discipline from Task 1, PE-aware check_elf branch), `test/freestanding/check.py` (`dis_for`/`required_tools` windows branch: `x86_64-w64-mingw32-objdump`; PE checks replacing ELF checks; `POSIX_SYMBOLS_WINDOWS_EXCLUDED` pinned to the full review list; fixture `posix_selftest` compiled with `-DGS_TARGET_WINDOWS`)
+- Create: `src/libgs_c/arch/x86_64_windows/crt0.S` (shadow space prologue), `src/libgs_c/arch/x86_64_windows/argv.c`, `src/libgs_c/include/win/win_base.h`
+- Modify: `cmake/libgs_c_cross.cmake` (os=windows rule: triple match `mingw32`, not the os string), `src/libgs_c/CMakeLists.txt` (windows archive assembly; archive `libgs_c.a` + `crt0.o` ARE produced for the driver stage)
+- Test: `t_hello` C fixture (exists as C already - print `ok windows: hello` under `#ifdef GS_TARGET_WINDOWS`)
 
 **Interfaces:**
-- Consumes: Task 1 recipes.
-- Produces: target `x86_64-windows` with `default_cc x86_64-w64-mingw32-gcc`, `import_dlls`, runner `wine`; `check.py --target x86_64-windows` gate shape (PE checks + ok-line set comparison); `t_hello` green under Wine and via interop (manual note).
+- Produces: target with runner `wine`; PE gate shape; archive `build/libgs_c/x86_64-windows/{libgs_c.a,crt0.o}` (ready for the driver stage, S9); `GS_TARGET_WINDOWS` compile marker.
 
-- [ ] **Step 1: Target table.** Add `x86_64-windows` (`arch: x86_64`, `os: windows`, `default_cc: x86_64-w64-mingw32-gcc`, `import_dlls`, `crt0_src: arch/x86_64_windows/crt0.S`, `lib_sources` starting with the windows glue); regenerate views; `targets_test.py` extended to six targets (RED first).
-- [ ] **Step 2: crt0.S + argv.c.** `_start`: align stack, call `gs_windows_argv_get` (parser per design 4.2, UTF-16 -> UTF-8), call `main(argc, argv)`, `exit(ret)`. Shadowspace discipline per Task 1.
-- [ ] **Step 3: Runner.** `run.py --target x86_64-windows` compiles with mingw (link line from Task 1 with `GS_WIN_DLL_DIR`) and executes under `wine`; `check.py --target x86_64-windows` performs PE checks (file type, import table only kernel32/ws2_32, no export, subsystem console, TLS directory present) and the ok-line set comparison against `POSIX_SYMBOLS_WINDOWS` (= full minus `POSIX_SYMBOLS_WINDOWS_EXCLUDED`, pinned empty in this task).
-- [ ] **Step 4: t_hello.** C fixture printing `ok windows: hello` - green under Wine; interop run recorded manually in the report.
-- [ ] **Step 5: Gates.** All Linux gates unchanged (x86 135, aarch64 135, bare 6, targets_test six targets, gen --check, discover, harness); `git diff --check`.
+- [ ] **Step 1: Target + views.** Add the target with new fields; extend FIELDS; targets_test six targets (RED first).
+- [ ] **Step 2: CMake os rule.** Fix the cross rule to match `mingw32` triple for os=windows; verify configure does not FATAL_ERROR.
+- [ ] **Step 3: crt0 + argv.** Per design 4.2 with shadow space; argv parser ~60 lines; `argv[0]` full name.
+- [ ] **Step 4: Runner + PE checks.** run.py windows branch; check.py PE branch + excluded list pinned; `t_hello` green under Wine.
+- [ ] **Step 5: Gates.** Linux gates unchanged; windows t_hello PASS; interop run of t_hello recorded.
 - [ ] **Step 6: Commit.** `libc: add the x86_64-windows pe target`.
 
-### Task 3: fd table + memory (VirtualAlloc)
+### Task 3: fd table + memory
 
 **Files:**
-- Create: `src/libgs_c/os/windows/fd.c`, `src/libgs_c/os/windows/mman.c`
-- Modify: `src/libgs_c/core/malloc.c` (gs_os_alloc/gs_os_free windows branch or separate `os/windows/alloc.c` - implementer's choice, documented), `src/libgs_c/core/errno.c`-style errno glue if needed, fixture `t_mem` windows path
-- Test: `t_mem` windows variant: malloc/calloc/realloc/free + aligned_alloc + fd-stress (open/close churn)
+- Create: `src/libgs_c/os/windows/fd.c`, `src/libgs_c/os/windows/mman.c`, `src/libgs_c/os/windows/syscalls.c` (exit/_exit/abort/gs_panic -> ExitProcess; atexit mechanics moved/shared per design 3.3)
+- Modify: `src/libgs_c/core/malloc.c` (windows gs_os_alloc/free branch: VirtualAlloc, chunk size documented - Linux uses 1 MiB; record the windows choice), `core/start.c` (windows stack-limit branch, no getrlimit), fixture `t_mem` windows lines
+- Test: `t_mem` windows + fd stress
 
 **Interfaces:**
-- Consumes: Task 2 target/runner; Task 1 DLL linking recipe.
-- Produces: `gs_os_alloc/gs_os_free` (VirtualAlloc-backed), fd table API `gs_win_fd_alloc_handle/gs_win_fd_get/gs_win_fd_close` (int fd -> HANDLE, kind), used by every later task.
+- Produces: `gs_os_alloc/gs_os_free` (VirtualAlloc), fd table API, windows exit path with atexit.
 
-- [ ] **Step 1: RED.** `t_mem` windows run FAILs (missing malloc backend).
-- [ ] **Step 2: mman.** VirtualAlloc reserve+commit 64 MiB chunks like the Linux `gs_os_alloc`; VirtualFree on free; document granularity.
-- [ ] **Step 3: fd table.** `os/windows/fd.c`: int fd -> {HANDLE, kind (file/socket/std), flags} with a lock; std fds 0/1/2 from GetStdHandle.
-- [ ] **Step 4: fd stress.** `t_mem` grows a `ok windows: fd churn` line: 200 open/close cycles with concurrent thread doing get-lookup (no reuse collision).
-- [ ] **Step 5: Gates.** x86/aarch64 unchanged; windows `t_mem` PASS under Wine; commit `libc: add the windows fd table and allocator`.
+- [ ] **Step 1: RED.** t_mem windows FAILs (no allocator).
+- [ ] **Step 2: mman.** VirtualAlloc reserve+commit; chunk size documented (Linux 1 MiB - match it unless a reason differs); VirtualFree(MEM_RELEASE) by base address; malloc.c invariant (gs_os_alloc returns exact-size payloads) preserved.
+- [ ] **Step 3: fd table.** int fd -> {HANDLE, kind, flags} with lock; std fds only if GetStdHandle returns a valid handle (NULL/INVALID -> fd stays closed, per grill Q8); GetConsoleMode decides console vs pipe for buffering (no public isatty).
+- [ ] **Step 4: exit path.** atexit LIFO + fflush + ExitProcess; windows branch compiled instead of the Linux syscalls.c exit.
+- [ ] **Step 5: fd stress.** `ok windows: fd churn` - 200 cycles + concurrent lookup thread.
+- [ ] **Step 6: Gates + commit.** Linux unchanged; windows t_mem PASS; `libc: add the windows fd table and allocator`.
 
-### Task 4: stdio and files (W-API, UTF conversion)
+### Task 4: stdio, files, env, dirs, stat, pipe/dup2
 
 **Files:**
-- Create: `src/libgs_c/os/windows/file.c`, `src/libgs_c/os/windows/conv.c`, `src/libgs_c/include/win/win_conv.h` (declared Task 2)
-- Modify: `src/libgs_c/include/stdio.h` windows branch hooks, fixture `t_stdio`/`t_file` windows expected lines
-- Test: `t_stdio`/`t_file` windows runs, non-ASCII filename round-trip
+- Create: `src/libgs_c/os/windows/file.c`, `src/libgs_c/os/windows/conv.c`, `src/libgs_c/os/windows/env.c`, `src/libgs_c/os/windows/dir.c`, `src/libgs_c/os/windows/stat.c`
+- Modify: fixtures `t_stdio`/`t_file`/`t_dirs` windows lines
+- Test: stdio/file/dirs/env windows runs + Cyrillic filename
 
 **Interfaces:**
-- Consumes: Task 3 fd table; Task 2 runner.
-- Produces: stdio/file functions operating through the fd table; `gs_win_utf8_to_utf16/gs_win_utf16_to_utf8` converters.
+- Produces: stdio via fd table; open/close/lseek/unlink/rename/mkdir/rmdir; opendir/readdir/closedir (Find*FileW); getenv/setenv/unsetenv/environ (GetEnvironmentStringsW); stat/fstat (GetFileInformationByHandle); fsync (FlushFileBuffers); fchmod (no-op 0); fcntl (F_GETFD/F_SETFD/F_GETFL on the fd table); fstat; pipe (CreatePipe); dup2 (DuplicateHandle); setjmp/longjmp (`arch/x86_64_windows/setjmp.S` - win64 callee-saved set).
 
-- [ ] **Step 1: RED.** `t_stdio` windows run FAILs (undefined printf sink glue).
-- [ ] **Step 2: conv.c.** UTF-8 <-> UTF-16 via MultiByteToWideChar/WideCharToMultiByte (CP_UTF8); unit cases in the fixture (Cyrillic string round-trip - Review Focus 4).
-- [ ] **Step 3: file glue.** GetStdHandle for std fds; CreateFileW mapping from O_* flags; ReadFile/WriteFile/SetFilePointer/CloseHandle through the fd table; `fopen/fdopen/fclose/fread/fwrite/fflush/ferror` reuse `stdio/file.c` logic via the gs_os_* hooks.
-- [ ] **Step 4: Non-ASCII test.** `ok windows: unicode path` - a file with a Cyrillic name, write/read/remove round-trip.
-- [ ] **Step 5: Gates + commit.** Both windows runs green; Linux gates unchanged; `libc: add the windows stdio and file layer`.
+- [ ] **Step 1: RED.** t_stdio/t_file/t_dirs windows FAILs.
+- [ ] **Step 2: conv.** UTF-8<->UTF-16 (CP_UTF8) + Cyrillic round-trip test (`ok windows: unicode path`).
+- [ ] **Step 3: file glue + env + dirs + stat.** Per design 3.1 table; openat/readlink/lstat are excluded lines (ENOSYS stubs where the symbol exists).
+- [ ] **Step 4: pipe/dup2.** CreatePipe + DuplicateHandle; tests without fork.
+- [ ] **Step 5: setjmp.** `arch/x86_64_windows/setjmp.S` (RBX/RBP/RDI/RSI/R12-R15/XMM6-15 + RIP) + t_setjmp check in the fixture.
+- [ ] **Step 6: Gates + commit.** Linux unchanged; windows t_stdio/t_file/t_dirs PASS; `libc: add the windows stdio files and env layer`.
 
 ### Task 5: Time
 
 **Files:**
 - Create: `src/libgs_c/os/windows/time.c`
-- Modify: fixture `t_time` windows expected lines
 - Test: `t_time` windows runs
 
 **Interfaces:**
 - Produces: `clock_gettime(CLOCK_MONOTONIC/CLOCK_REALTIME)`, `nanosleep`, `time`.
 
-- [ ] **Step 1: RED.** `t_time` windows run FAILs.
-- [ ] **Step 2: Implement.** QPC/Frequency for MONOTONIC (integer 100ns math, no float); GetSystemTimePreciseAsFileTime for REALTIME (FILETIME epoch shift 11644473600e9); nanosleep via Sleep(ms) - documented ms granularity; `time` via realtime.
-- [ ] **Step 3: Gates + commit.** `t_time` windows PASS (monotonic monotonicity check: two reads ordered; realtime within tolerance of `date`); `libc: add the windows time layer`.
+- [ ] **Step 1: RED.** t_time windows FAILs.
+- [ ] **Step 2: Implement.** QPC/Frequency with overflow-safe integer math (`__int128` or split division - review M6); GetSystemTimePreciseAsFileTime epoch shift; nanosleep via Sleep with documented granularity; tolerance formula in tests (>= requested, <= requested + 2x granularity + 10ms).
+- [ ] **Step 3: Gates + commit.** `libc: add the windows time layer`.
 
-### Task 6: Threads, TLS in practice, sync primitives
+### Task 6: Threads, sync, sem, exit integration
 
 **Files:**
 - Create: `src/libgs_c/os/windows/pthread.c`, `src/libgs_c/os/windows/sync.c`, `src/libgs_c/os/windows/sem.c`
-- Modify: `src/libgs_c/include/pthread.h`/`semaphore.h` windows guards if needed, fixtures `t_thread`/`t_sync` windows expected lines
-- Test: `t_thread`/`t_sync` windows runs
+- Modify: `src/libgs_c/thread/tls.c` windows `__gs_tcb_self` (GS/TEB based), `stdio/file.c` file_lock via it, fixtures `t_thread`/`t_sync`/`t_tls` windows lines
+- Test: `t_thread`/`t_sync`/`t_tls` windows runs
 
 **Interfaces:**
-- Consumes: Task 3 fd table (not needed here), Task 2 TLS model (gs_tcb as __thread), Task 1 CreateThread recipe.
-- Produces: `pthread_create/join/detach/self/equal/exit`, `mutex_*` (SRWLock), `cond_*` (SleepConditionVariableSRW, condattr_setclock CLOCK_MONOTONIC only), `once`, `key_*` (gs_tcb.key[]), `sem_*` unnamed (SRW+CV counting) and named (CreateSemaphoreW/OpenSemaphoreW; sem_getvalue named -> -1/EINVAL per design 4.14), `pthread_rwlock_*` (SRWLock), `pthread_barrier_*` (own counter + SleepConditionVariableSRW).
+- Produces: pthread_create/join/detach/self/equal/exit (tcache flush before ExitThread), mutex SRW, cond CV (ms granularity documented, condattr_setclock CLOCK_MONOTONIC only), once, key_* (gs_tcb.key[]), rwlock (SRW), barrier (counter+CV), sem unnamed (SRW+CV) / named (CreateSemaphoreW; sem_getvalue named = -1/EINVAL), windows `__gs_tcb_self`.
 
-- [ ] **Step 1: RED.** `t_thread` windows run FAILs to link.
-- [ ] **Step 2: pthread.c.** CreateThread(dwStackSize from attr), join via WaitForSingleObject+CloseHandle, pthread_self = pseudo-handleGetCurrentThread? No - store the thread id; detach = CloseHandle; pthread_exit = ExitThread; mutex = SRWLOCK; cond = SleepConditionVariableSRW (ms granularity documented); once/key_* per S7 semantics on gs_tcb.
-- [ ] **Step 3: sync.c + sem.c.** rwlock = SRWLock (writer preference inherent), barrier = counter + SleepConditionVariableSRW, sem unnamed = counting SRW+CV; sem named = CreateSemaphoreW/OpenSemaphoreW, sem_getvalue named -> -1/EINVAL (documented deviation).
-- [ ] **Step 4: Gates + commit.** `t_thread`/`t_sync` windows PASS; `libc: add the windows threads and sync layer`.
+- [ ] **Step 1: RED.** t_thread windows FAILs to link.
+- [ ] **Step 2: tls.c windows self.** `__gs_tcb_self` reads the __thread gs_tcb address (no %fs:0); file_lock works.
+- [ ] **Step 3: pthread + sync + sem.** Per plan review I4/M4: pthread_t = HANDLE stored in gs_tcb; attr_getstacksize honored in CreateThread; attr_getattr_np/attr_getstack excluded or reimplemented on gs_tcb (decision documented); deferred mechanics not needed (no TCB unmap) - the fixture line excluded.
+- [ ] **Step 4: Gates + commit.** `libc: add the windows threads and sync layer`.
 
 ### Task 7: Sockets (ws2_32)
 
 **Files:**
-- Create: `src/libgs_c/os/windows/net.c`, `src/libgs_c/include/win/win_sock.h` (constants, WSA structures)
-- Modify: fixture `t_net` windows expected lines, check.py net lines window-set membership
+- Create: `src/libgs_c/os/windows/net.c`, `src/libgs_c/include/win/win_sock.h`
+- Modify: fixture `t_net` windows lines
 - Test: `t_net` windows runs (loopback TCP/UDP)
 
 **Interfaces:**
-- Consumes: Task 3 fd table (SOCKET entries), Task 2 runner.
-- Produces: `socket/bind/listen/accept/connect/shutdown/getsockname/getpeername/setsockopt/getsockopt/send/recv/sendto/recvfrom/poll` + `getaddrinfo/freeaddrinfo` (ws2_32), constants translated per design 4.11, WSAStartup lazy once.
+- Produces: socket family through ws2_32 with boundary translation; WSAStartup lazy once; poll via WSAPoll (files via WaitForSingleObject? no - WSAPoll covers sockets; file HANDLEs in poll are NOT supported on windows - poll restricted to sockets, documented); getaddrinfo/getnameinfo via ws2_32 (numeric + DNS; hosts-file mechanism is Linux-only - the hosts line excluded); no SIGPIPE.
 
-- [ ] **Step 1: RED.** `t_net` windows run FAILs to link.
-- [ ] **Step 2: Implement.** Boundary translation tables (design 4.11); WSAStartup lazy once (design 4.8); closesocket not close; WSAGetLastError -> E* mapping; poll via WSAPoll.
-- [ ] **Step 3: GREEN tests.** `socketpair` via loopback TCP pair, `udp sendto recvfrom`, `tcp loopback`, `poll`, `inet_pton_ntop` - the windows subset of the S7 net lines (the full-only Linux lines excluded per the Task 2 list).
-- [ ] **Step 4: Gates + commit.** `t_net` windows PASS; `libc: add the windows socket layer`.
+- [ ] **Step 1: RED.** t_net windows FAILs to link.
+- [ ] **Step 2: Implement.** Boundary tables; WSAStartup once; closesocket via fd kind; WSAGetLastError -> E* mapping.
+- [ ] **Step 3: GREEN tests.** The windows subset of S7 net lines.
+- [ ] **Step 4: Gates + commit.** `libc: add the windows socket layer`.
 
 ### Task 8: Docs and final regression
 
 **Files:**
-- Modify: `docs/command_line.md`, `docs/implementation.md`, `docs/testing.md`, `docs/design/freestanding_libgs_c.md` (S8 stage row), `docs/design/freestanding_libgs_c_s8_windows.md` (status -> done)
+- Modify: `docs/command_line.md`, `docs/implementation.md`, `docs/testing.md`, `docs/design/freestanding_libgs_c.md` (S8 row), `docs/design/freestanding_libgs_c_s8_windows.md` (status -> done)
 
 **Interfaces:**
-- Consumes: all previous tasks; final gate results recorded in the task reports.
+- Consumes: all tasks; the review appendix 157-line map; the driver-stage boundary notes (archive ready, runtime object S9).
 
-- [ ] **Step 1: Docs.** Windows target, Wine gate, interop control, excluded lines, deviations (sem_getvalue named, nanosleep ms granularity, no signals).
-- [ ] **Step 2: Final gates.** Sequential: build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7; `check.py --target x86_64-windows` (windows count recorded); targets_test (six targets); gen --check; discover; harness; `git diff --check`.
-- [ ] **Step 3: Interop control.** The hello exe and the selftest exe run through `cmd.exe /c` on the real Windows; outputs match Wine; recorded in the report.
-- [ ] **Step 4: Commit.** `docs: record the s8 windows layer`.
+- [ ] **Step 1: Docs.** Windows target, Wine gate recipe (WINEPREFIX/WINEDEBUG), interop recipe (/mnt/c copy), excluded lines, deviations (named sem_getvalue, nanosleep ms, no signals, poll sockets-only).
+- [ ] **Step 2: CI recipe only.** No workflow change (design 5); record the exact wine-job recipe (apt packages, env, command) for future enablement.
+- [ ] **Step 3: Final gates, sequential.** build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7 (explicit); `check.py --target x86_64-windows` (count recorded); targets_test (6); gen --check; discover; harness; `git diff --check`.
+- [ ] **Step 4: Interop control.** ALL `t_*.exe` + `posix_selftest.exe` copied to /mnt/c and run via cmd.exe; outputs compared to Wine; divergences -> blocker unless in the documented tolerance list (Sleep granularity, QPC).
+- [ ] **Step 5: Commit.** `docs: record the s8 windows layer`.
 
 ## Self-review notes
 
-- Spec coverage: every design section-3 group maps to Task 3 (fd/mman), 4 (stdio/files/conv), 5 (time), 6 (threads/sync/sem), 7 (sockets); target/table/runner is Task 2; docs and the interop control are Task 8.
-- The windows ok-line exclusion list is pinned in Task 2 (empty placeholder mechanism) and finalized in Task 8 docs; every owning task adds only its own lines.
-- `fork`/`exec`/`waitpid`/`system`/`popen` are absent on the windows target by design (no N/A lines - the lines do not exist in the windows expected set at all; only implemented symbols print).
-- Names used across tasks (`gs_windows_argv_get`, `gs_win_fd_*`, `GS_WIN_DLL_DIR`, `GS_LIBC_S7_DNS`-style opt-in not needed - no DNS opt-in on windows: getaddrinfo via ws2_32 works out of the box) are each defined once.
+- Spec coverage: all section-3 groups and 3.1/3.3-3.5 decisions map to tasks; 4.1a-4.20 decisions verified against the plan review (C1-C3, I1-I11 addressed); the excluded-line mechanism is one formula + one compile-time marker (grill Q2/Q1).
+- The 157-line windows expected set is pinned from the review appendix in Task 2; every owning task adds only its own lines.
+- Driver boundary (grill Q7): the archive + crt0.o are built and verified by ar/nm in Task 2; the runtime object and its cache are S9, documented as not-done.
+- Wine hygiene (grill Q4): WINEPREFIX in tmp, WINEDEBUG=-all, wine presence check with a clear error, wineserver -k in finally - all in run.py Task 2.
+- Interop honesty (grill Q5): all t_*.exe + selftest through /mnt/c; divergence policy = blocker unless documented tolerance.
