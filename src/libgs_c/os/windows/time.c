@@ -2,15 +2,15 @@
  * CLOCK_MONOTONIC = QueryPerformanceCounter / Frequency, converted to
  * nanoseconds with overflow-safe integer math (no floating point, no
  * multiplication of the counter by a large factor); CLOCK_REALTIME =
- * GetSystemTimePreciseAsFileTime (FILETIME 100ns since 1601) shifted
- * to the Unix epoch by 11644473600e9 100ns intervals; nanosleep =
- * Sleep(ms) with documented granularity; time() goes through REALTIME.
- * Imports: kernel32 only. */
+ * GetSystemTimePreciseAsFileTime (FILETIME 100ns since 1601, Windows 8
+ * or newer) shifted to the Unix epoch by 11644473600e9 100ns intervals;
+ * nanosleep = Sleep(ms) with the documented ms granularity (not a
+ * realtime primitive); time() goes through REALTIME and returns the
+ * time in seconds. Imports: kernel32 only. */
 #include <win/win_base.h>
 
 #include <errno.h>
 #include <time.h>
-#include "internal.h"
 
 /* FILETIME epoch shift: 100ns intervals between 1601-01-01 and
  * 1970-01-01. */
@@ -19,6 +19,9 @@ static const unsigned long long GS_FILETIME_EPOCH_100NS = 11644473600ULL * 10000
 static int clock_realtime(struct timespec *tp) {
     FILETIME ft;
     unsigned long long t;
+    /* GetSystemTimePreciseAsFileTime is available since Windows 8; the
+     * design minimum for this target is Win8+, and no
+     * GetSystemTimeAsFileTime fallback is provided. */
     GetSystemTimePreciseAsFileTime(&ft);
     t = ((unsigned long long)ft.high << 32) | ft.low;
     if (t < GS_FILETIME_EPOCH_100NS) {
@@ -48,13 +51,22 @@ int clock_gettime(int clockid, struct timespec *tp) {
             errno = EIO;
             return -1;
         }
+        /* rem * 1e9 must fit in unsigned long long; that holds while
+         * f <= 18446744073 Hz (~1.8446744073e10). Documented QPC
+         * frequencies are orders of magnitude lower (10 MHz on Wine
+         * and current Windows), and a higher reading means the
+         * conversion below would overflow. */
+        if ((unsigned long long)freq.quad > 18446744073ULL) {
+            errno = EIO;
+            return -1;
+        }
         /* Overflow-safe conversion of counter ticks to (seconds,
          * nanoseconds): split the division so the counter is never
          * multiplied by a large factor. counter = whole seconds in
          * ticks + remainder ticks; convert each separately. rem < f,
-         * so rem * 1e9 fits in unsigned long long for any realistic QPC
-         * frequency (f < ~1.8e10 Hz); that bound is documented and
-         * holds on all current hardware. */
+         * so rem * 1e9 fits in unsigned long long for any frequency
+         * within the guarded bound above, and the quotient ns is
+         * therefore always < 1e9 - no further normalization needed. */
         unsigned long long c = (unsigned long long)counter.quad;
         unsigned long long f = (unsigned long long)freq.quad;
         unsigned long long whole = c / f;            /* seconds in ticks */
@@ -62,10 +74,6 @@ int clock_gettime(int clockid, struct timespec *tp) {
         unsigned long long ns = rem * 1000000000ULL / f;
         tp->tv_sec = (time_t)whole;
         tp->tv_nsec = (long)ns;
-        if (tp->tv_nsec >= 1000000000L) {
-            tp->tv_sec += tp->tv_nsec / 1000000000L;
-            tp->tv_nsec %= 1000000000L;
-        }
         return 0;
     }
     if (clockid == CLOCK_REALTIME) {
@@ -83,13 +91,13 @@ int nanosleep(const struct timespec *request, struct timespec *remaining) {
     }
     /* Sleep(ms) granularity: requested total rounded up to the next
      * millisecond (documented ms granularity; nanosleep is not a
-     * realtime primitive on this target). */
+     * realtime primitive on this target). Limits: Sleep takes a DWORD,
+     * so requests at or above ~49.7 days are truncated (tv_sec beyond
+     * that range is out of contract for this layer and not supported);
+     * a zero request becomes Sleep(0), which yields the timeslice. */
     unsigned long long total_ms =
         (unsigned long long)request->tv_sec * 1000ULL +
         (unsigned long long)(request->tv_nsec + 999999ULL) / 1000000ULL;
-    if (total_ms == 0 && (request->tv_sec != 0 || request->tv_nsec != 0)) {
-        total_ms = 1;
-    }
     Sleep((DWORD)total_ms);
     if (remaining) {
         remaining->tv_sec = 0;

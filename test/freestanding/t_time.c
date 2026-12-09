@@ -45,9 +45,11 @@ int main(void) {
 #if defined(GS_TARGET_WINDOWS)
     /* Time layer checks (design S8 4.6, Task 5):
      * - CLOCK_MONOTONIC: two reads are ordered (never go backwards).
-     * - CLOCK_REALTIME: two reads are consistent (second >= first).
+     * - CLOCK_REALTIME: two reads are consistent (second >= first), and
+     *   absolute (after the epoch shift an epoch error would still be
+     *   self-consistent, so a 2001+ lower bound guards the shift).
      * - nanosleep via Sleep: elapsed >= requested, and <= requested +
-     *   2 x granularity + 10 ms (Sleep granularity documented). */
+     *   2 x GS_SLEEP_GRANULARITY_MS + 50 ms. */
     struct timespec ma, mb;
     struct timespec ra, rb;
     struct timespec rs, re;
@@ -63,6 +65,11 @@ int main(void) {
     }
     if (clock_gettime(CLOCK_REALTIME, &ra)) {
         return 13;
+    }
+    if (ra.tv_sec <= 1000000000L) {
+        /* Before 2001-09: an epoch-shift error (double subtraction of
+         * 11644473600e9) stays self-consistent but wrong. */
+        return 19;
     }
     if (clock_gettime(CLOCK_REALTIME, &rb)) {
         return 14;
@@ -82,9 +89,13 @@ int main(void) {
     if (elapsed_ms < req_ms) {
         return 17;
     }
-    /* Sleep granularity: 1 ms nominal, plus one scheduler tick of
-     * tolerance and a 10 ms headroom (brief tolerance formula). */
-    if (elapsed_ms > req_ms + 2 * 1 + 10) {
+    /* Sleep granularity: the default Windows system clock tick is
+     * ~15.625 ms and timeBeginPeriod is not called anywhere, so Sleep
+     * quantizes to that tick on real Windows (Wine is finer, ~1 ms).
+     * Rounded up to 16 ms; the same constant feeds the t_sync/t_thread
+     * tolerances in Task 6. */
+    static const long GS_SLEEP_GRANULARITY_MS = 16;
+    if (elapsed_ms > req_ms + 2 * GS_SLEEP_GRANULARITY_MS + 50) {
         return 18;
     }
     write(1, "ok windows: time\n", 17);

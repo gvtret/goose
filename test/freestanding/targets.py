@@ -642,6 +642,7 @@ TARGETS = {
       "os/windows/env.c",
       "os/windows/dir.c",
       "os/windows/stat.c",
+      "os/windows/time.c",
       "os/windows/process.c",
       "arch/x86_64_windows/argv.c",
       "arch/x86_64_windows/setjmp.S",

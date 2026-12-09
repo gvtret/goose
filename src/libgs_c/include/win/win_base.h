@@ -72,7 +72,7 @@ typedef struct {
     DWORD high;
 } FILETIME;
 
-/* Sleep: used by the stress test only. */
+/* Sleep: the nanosleep backend (Task 5), also the stress test. */
 void WINAPI Sleep(DWORD milliseconds);
 
 /* High-resolution monotonic clock and wall clock (Task 5). */
@@ -159,8 +159,6 @@ BOOL WINAPI TlsFree(DWORD index);
 
 /* ---- Task 4: files, dirs, stat, process, env ----
  * Everything below stays inside kernel32.dll (design S8 4.3). */
-/* WORD, DWORD_PTR, LARGE_INTEGER and FILETIME are defined earlier
- * (Task 5 moved them up; kept here as a no-op for compatibility). */
 
 /* File access, share and attribute bits (CreateFileW). */
 #define GENERIC_READ 0x80000000UL
