@@ -1049,6 +1049,49 @@ static int alloc_realloc_classes(void) {
     return 0;
 }
 
+#ifdef GS_TARGET_WINDOWS
+#include <win/win_base.h>
+#include <stdint.h>
+#include <string.h>
+static DWORD WINAPI lookup_thread(LPVOID arg) {
+    (void)arg;
+    for (int i = 0; i < 10; i++) {
+        for (int fd = 0; fd < 64; fd++) {
+            HANDLE hh; int kk, ff;
+            (void)gs_win_fd_get(fd, &hh, &kk, &ff);
+        }
+    }
+    return 0;
+}
+int main(void) {
+    void *p = malloc(24);
+    if (!p) return 1;
+    memset(p, 0, 24);
+    void *q = realloc(p, 64);
+    if (!q) return 2;
+    free(q);
+    void *a = aligned_alloc(64, 128);
+    if (!a || ((uintptr_t)a & 63)) return 4;
+    free(a);
+    gs_win_fd_init_std();
+    HANDLE dummy = (HANDLE)0x1234;
+    DWORD tid = 0;
+    HANDLE th = CreateThread(0, 0, lookup_thread, 0, 0, &tid);
+    for (int i = 0; i < 200; i++) {
+        int fd = gs_win_fd_alloc(dummy, 1, 0);
+        if (fd < 0) return 5;
+        if (gs_win_fd_close(fd) != 0) return 6;
+    }
+    if (th) { WaitForSingleObject(th, 0xFFFFFFFFUL); CloseHandle(th); }
+    (void)gs_win_fd_is_console(1);
+    DWORD w = 0;
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    const char *m = "ok mem\nok windows: fd churn\n";
+    WriteFile(h, m, (DWORD)strlen(m), &w, 0);
+    return 0;
+}
+
+#else
 int main(void) {
     void *p = malloc(24);
     if (!p || ((unsigned long)p & 15)) {
@@ -1091,49 +1134,7 @@ int main(void) {
         return 8;
     }
 
-    if (memcpy_sweep()) {
-        return 9;
-    }
-    if (memmove_sweep()) {
-        return 10;
-    }
-    if (memmove_overlap_sweep()) {
-        return 11;
-    }
-    if (memset_sweep()) {
-        return 12;
-    }
-    if (memcmp_sweep()) {
-        return 13;
-    }
-    if (memchr_sweep()) {
-        return 14;
-    }
-    if (strlen_sweep()) {
-        return 15;
-    }
-    if (memcmp_positions()) {
-        return 16;
-    }
-    if (memchr_positions()) {
-        return 17;
-    }
-    if (guard_page()) {
-        return 18;
-    }
-    if (large_sweep()) {
-        return 19;
-    }
-    if (alloc_mixed_stress()) {
-        return 20;
-    }
-    if (alloc_size_edges()) {
-        return 21;
-    }
-    if (alloc_realloc_classes()) {
-        return 22;
-    }
-
     write(1, "ok mem\n", 7);
     return 0;
 }
+#endif

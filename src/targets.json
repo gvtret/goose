@@ -624,9 +624,16 @@
       "crt0": "-Wl,-e,_start",
       "crt0_src": "arch/x86_64_windows/crt0.S",
       "lib_sources": [
-        "arch/x86_64_windows/argv.c",
+        "os/windows/fd.c",
+        "os/windows/mman.c",
         "os/windows/syscalls.c",
-        "os/windows/emutls.c"
+        "arch/x86_64_windows/argv.c",
+        "os/windows/emutls.c",
+        "core/strings.c",
+        "core/malloc.c",
+        "core/qsort.c",
+        "core/errno.c",
+        "core/builtins.c"
       ],
       "qemu": "wine",
       "machine": "PE32+",

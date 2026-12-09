@@ -491,7 +491,7 @@ const TargetSpec kTargets[] = {
         gs_x86_64_windows_cflags, gs_x86_64_windows_link_flags,
         gs_x86_64_windows_program_cflags, gs_x86_64_windows_program_link_flags,
         "-Wl,-e,_start", "arch/x86_64_windows/crt0.S",
-        "arch/x86_64_windows/argv.c;os/windows/syscalls.c;os/windows/emutls.c",
+        "os/windows/fd.c;os/windows/mman.c;os/windows/syscalls.c;arch/x86_64_windows/argv.c;os/windows/emutls.c;core/strings.c;core/malloc.c;core/qsort.c;core/errno.c;core/builtins.c",
         "wine", "PE32+", 0x8664,
         gs_x86_64_windows_pending_sources,
     },

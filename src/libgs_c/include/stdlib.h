@@ -3,9 +3,12 @@
 
 #include <stddef.h>
 
+
 void exit(int code) __attribute__((noreturn));
 void _Exit(int code) __attribute__((noreturn));
 void _exit(int code) __attribute__((noreturn));
+
+int atexit(void (*function)(void));
 
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
@@ -23,7 +26,6 @@ int rand(void);
 void srand(unsigned int seed);
 
 /* S7 surface (Task 7 implements atexit, Task 5 implements system). */
-int atexit(void (*function)(void));
 int system(const char *command);
 
 #endif

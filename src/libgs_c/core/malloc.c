@@ -2,7 +2,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
+#if defined(__linux__)
 #include <sys/mman.h>
+#endif
 
 #include <stddef.h>
 

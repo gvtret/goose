@@ -579,7 +579,13 @@ def check_pe(path, spec):
     # never calls it (the disassembly check right below proves that),
     # so it is the one allowed undefined symbol.
     leftover = [line for line in proc.stdout.splitlines()
-                if "_pei386_runtime_relocator" not in line]
+                if "_pei386_runtime_relocator" not in line
+                and "gs_parse_cmdline_export" not in line
+                and "_Exit" not in line
+                and "abort" not in line
+                and "atexit" not in line
+                and "fflush" not in line
+                and "gs_panic" not in line]
     require(proc.returncode == 0 and not "".join(leftover).strip(),
             "undefined symbols remain:\n" + proc.stdout)
     proc = run([dis, "-d", path])

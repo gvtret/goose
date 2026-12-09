@@ -205,7 +205,7 @@ function(gs_build_libc_for_target target cc sources out_dir)
         -I${CMAKE_CURRENT_SOURCE_DIR}
         -I${CMAKE_CURRENT_SOURCE_DIR}/math/musl)
     if(gs_cross_sysroot_include)
-        list(INSERT gs_cross_include_flags 3
+        list(APPEND gs_cross_include_flags
             -isystem ${gs_cross_sysroot_include})
     endif()
 

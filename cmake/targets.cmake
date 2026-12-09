@@ -97,7 +97,7 @@ set(GS_TARGET_X86_64_WINDOWS_PROGRAM_CFLAGS "-ffreestanding;-fno-builtin;-fno-st
 set(GS_TARGET_X86_64_WINDOWS_PROGRAM_LINK "-nostdlib;-Wl,-e,_start;-Wl,--subsystem,console;-Wl,--stack,0x2000000;-Wl,--gc-sections")
 set(GS_TARGET_X86_64_WINDOWS_CRT0 "-Wl,-e,_start")
 set(GS_TARGET_X86_64_WINDOWS_CRT0_SRC "arch/x86_64_windows/crt0.S")
-set(GS_TARGET_X86_64_WINDOWS_LIB_SOURCES "arch/x86_64_windows/argv.c;os/windows/syscalls.c;os/windows/emutls.c")
+set(GS_TARGET_X86_64_WINDOWS_LIB_SOURCES "os/windows/fd.c;os/windows/mman.c;os/windows/syscalls.c;arch/x86_64_windows/argv.c;os/windows/emutls.c;core/strings.c;core/malloc.c;core/qsort.c;core/errno.c;core/builtins.c")
 set(GS_TARGET_X86_64_WINDOWS_QEMU "wine")
 set(GS_TARGET_X86_64_WINDOWS_MACHINE "PE32+")
 set(GS_TARGET_X86_64_WINDOWS_ELF_MACHINE "pe")

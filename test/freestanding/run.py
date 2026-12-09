@@ -155,6 +155,7 @@ EXPECTED = {
 # lands): the per-target override of EXPECTED.
 WINDOWS_EXPECTED = {
     "t_hello": "ok windows: hello\n",
+    "t_mem": "ok mem\nok windows: fd churn\n",
 }
 
 GOOSE_EXPECTED = {
