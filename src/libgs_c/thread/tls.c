@@ -4,6 +4,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#if !defined(_WIN32)
+
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -312,3 +315,34 @@ void __gs_tls_tcb_free(struct gs_tcb *tcb) {
     }
     munmap(tcb->tls_block, tls_block_bytes() + sizeof(struct gs_tcb));
 }
+
+#else /* _WIN32: the windows TLS model */
+
+#include <win/win_base.h>
+
+/*
+ * The windows gs_tcb (design S8 4.7): the thread record the creator
+ * allocates is installed here at thread start, and the pointer lives
+ * in one __thread variable served by the emutls provider. The ELF/TEB
+ * mechanics above do not exist on this target: mingw compiles every
+ * __thread variable into __emutls_get_address calls (spike Task 1,
+ * section 4 - native PE-TLS is unreachable in this toolchain), so no
+ * %fs-based read can work. The main thread has no creator: the first
+ * __gs_tcb_self call allocates its record, zero-filled, so the keys
+ * start empty and the joinable-exit fields start neutral.
+ */
+static __thread struct gs_tcb *gs_tcb_cur;
+
+void *__gs_tcb_self(void) {
+    if (!gs_tcb_cur) {
+        gs_tcb_cur = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                               sizeof(struct gs_tcb));
+    }
+    return gs_tcb_cur;
+}
+
+void __gs_tcb_install(struct gs_tcb *tcb) {
+    gs_tcb_cur = tcb;
+}
+
+#endif

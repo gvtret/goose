@@ -663,7 +663,8 @@ def windows_check(spec):
                 "and build the library first")
     check_windows_archive(lib_dir, spec)
     with tempfile.TemporaryDirectory(prefix="gs-win-") as tmp:
-        for name in ("t_hello", "t_stdio", "t_file", "t_dir", "t_setjmp", "t_time"):
+        for name in ("t_hello", "t_stdio", "t_file", "t_dir", "t_setjmp",
+                     "t_time", "t_thread", "t_sync", "t_tls"):
             exe = os.path.join(tmp, name + ".exe")
             proc = run([sys.executable, RUN, "--fixture", name,
                         "--target", spec["name"], "--exe", exe,

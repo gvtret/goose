@@ -29,7 +29,7 @@
 struct gs_tcb {
     struct gs_tcb *self;
     void *tls_block; /* mapping base: the thread pointer on aarch64 */
-    unsigned long stack_lo, stack_hi;
+    size_t stack_lo, stack_hi;
     int ctid;
     void *result;
     int detached;
@@ -47,6 +47,24 @@ struct gs_tcb {
      * sync.c decides at exit which of them run.
      */
     void *keys[PTHREAD_KEYS_MAX];
+#if defined(_WIN32)
+    /*
+     * The CreateThread HANDLE of a joinable windows worker: the joiner
+     * waits on it and closes it; a detached worker's handle is closed
+     * by its creator or detacher and this field is left 0, so exactly
+     * one thread ever closes a handle. Linux keeps no handle at all:
+     * its join waits on the kernel-cleared ctid.
+     */
+    void *win_handle;
+    /* The start routine and its argument, parked here because the
+     * trampoline's only CreateThread argument is the record. */
+    void *(*win_start)(void *);
+    void *win_arg;
+    /* pthread_join's in-progress mark: a pthread_detach racing a wait
+     * fails with EINVAL instead of closing the handle out from under
+     * the waiter (the exit lock orders both). */
+    int joining;
+#endif
 };
 
 _Static_assert(offsetof(struct gs_tcb, self) == 0, "TCB self offset");
@@ -104,6 +122,18 @@ long __gs_thread_start(void *(*fn)(void *), void *arg, void *tcb, int flags);
 
 /* Append the worker's TCB to the deferred-free list (detached exit). */
 void __gs_deferred_push(struct gs_tcb *tcb);
+
+/*
+ * Windows only (os/windows/pthread.c): install the thread record the
+ * creator handed to the trampoline as the calling thread's gs_tcb. The
+ * pointer lives in a __thread variable served by the emutls provider
+ * (os/windows/emutls.c), so __gs_tcb_self reads it back without any
+ * %fs/TEB access (spike Task 1: mingw compiles __thread into emutls
+ * calls; native PE-TLS is unreachable).
+ */
+#if defined(_WIN32)
+void __gs_tcb_install(struct gs_tcb *tcb);
+#endif
 
 /*
  * Run the destructors of the values the leaving thread stored under

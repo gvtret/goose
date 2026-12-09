@@ -89,9 +89,17 @@ void *__emutls_get_address(void *control)
     if (!t) return 0;
     p = t->items[c->index];
     if (!p) {
-        p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                      (size_t)c->size);
-        if (!p) return 0;
+        /* The instance must honor the control's alignment: a __thread
+         * variable with __attribute__((aligned(N))) lifts c->align
+         * above 8, and linked code (and fixtures) rely on the address
+         * being N-aligned. HeapAlloc only gives 8, so over-allocate
+         * and align the returned pointer up; instances are never
+         * freed (design 4.1a), so the base pointer needs no tracking. */
+        unsigned long long a = c->align ? c->align : 1;
+        unsigned char *base = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                        (size_t)(c->size + a));
+        if (!base) return 0;
+        p = (void *)(((size_t)base + a - 1) & ~(size_t)(a - 1));
         if (c->templ) {
             src = c->templ;
             dst = p;
@@ -102,10 +110,6 @@ void *__emutls_get_address(void *control)
     return p;
 }
 
-/* The lock-owner identity of stdio/file.c until Task 6 wires the real
- * gs_tcb (os/windows/pthread.c): the thread id is unique among live
- * threads, and every file lock is held and released inside one call
- * chain, so a recycled id cannot alias a held lock. */
-void *__gs_tcb_self(void) {
-    return (void *)(size_t)GetCurrentThreadId();
-}
+/* The real __gs_tcb_self lives in thread/tls.c since Task 6: the
+ * windows thread record pointer is one __thread variable this provider
+ * serves; stdio/file.c locks through it. */

@@ -188,6 +188,15 @@ int main(void) {
        pthread_exit, so wait for the cumulative number of pushes rather
        than for count: the last worker may not have pushed yet, which
        would make the test flaky. */
+#ifdef GS_TARGET_WINDOWS
+    /* No deferred list on this target: the OS owns a worker's stack,
+     * and the record is freed by the detached exit itself. Waiting for
+     * the last body proves every worker finished its churn. */
+    for (int spins = 0; done < 32 && spins < 200000; spins++)
+        sched_yield();
+    if (done < 32)
+        return 4;
+#else
     for (int spins = 0; __gs_deferred_total() < 32 && spins < 200000;
          spins++)
         sched_yield();
@@ -196,6 +205,7 @@ int main(void) {
     __gs_deferred_drain();
     if (__gs_deferred_count() != 0)
         return 5;
+#endif
     pthread_attr_destroy(&da);
     if (alloc_failures != 0)
         return 9;

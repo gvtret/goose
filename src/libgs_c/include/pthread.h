@@ -35,6 +35,28 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
 int pthread_attr_getstack(const pthread_attr_t *attr, void **stackaddr,
                           size_t *stacksize);
 
+/*
+ * The layouts differ by target: Linux keeps a futex word per object
+ * (thread/sync.c), windows stores one SRWLOCK pointer per mutex /
+ * rwlock and a lock + condition-variable pointer pair per cond
+ * (os/windows/{pthread,sync}.c). A zeroed object is the statically
+ * initialized state on both targets.
+ */
+#if defined(_WIN32)
+typedef struct {
+    void *srw;
+} pthread_mutex_t;
+
+#define PTHREAD_MUTEX_INITIALIZER { 0 }
+
+typedef struct {
+    void *srw;
+    void *cv;
+    int clockid;
+} pthread_cond_t;
+
+#define PTHREAD_COND_INITIALIZER { 0, 0, 0 }
+#else
 typedef struct {
     int word;
 } pthread_mutex_t;
@@ -48,15 +70,28 @@ typedef struct {
 } pthread_cond_t;
 
 #define PTHREAD_COND_INITIALIZER { 0, 0, 0 }
+#endif
 
 typedef struct {
     int clockid;
 } pthread_condattr_t;
 
 typedef unsigned int pthread_key_t;
+
+#if defined(_WIN32)
+/* The windows once control is a lock plus the state word: the futex
+ * word scheme of the Linux target does not exist there. */
+typedef struct {
+    void *srw;
+    int state;
+} pthread_once_t;
+
+#define PTHREAD_ONCE_INIT { 0, 0 }
+#else
 typedef int pthread_once_t;
 
 #define PTHREAD_ONCE_INIT 0
+#endif
 
 #define PTHREAD_KEYS_MAX 128
 
@@ -88,12 +123,23 @@ size_t __gs_deferred_count(void);
 size_t __gs_deferred_total(void);
 void __gs_deferred_drain(void);
 
-/* Reader-writer lock (writer-preference). */
+/* Reader-writer lock: Linux keeps the two futex words of
+ * thread/sync.c, windows one SRWLOCK pointer plus the mode the unlock
+ * releases (an SRW object remembers neither; the counters are touched
+ * only by the current holders, so no extra lock is needed). */
+#if defined(_WIN32)
+typedef struct {
+    void *srw;
+    unsigned int readers;
+    int writer;
+} pthread_rwlock_t;
+#else
 typedef struct {
     int word[2];
 } pthread_rwlock_t;
+#endif
 
-#define PTHREAD_RWLOCK_INITIALIZER { 0, 0 }
+#define PTHREAD_RWLOCK_INITIALIZER { 0 }
 
 typedef struct {
     int pshared;
@@ -101,13 +147,24 @@ typedef struct {
 
 #define PTHREAD_RWLOCKATTR_INITIALIZER { 0 }
 
-/* Barrier */
+/* Barrier: Linux keeps the countdown words of thread/sync.c; windows
+ * keeps them plus one lock and one condition-variable pointer. */
+#if defined(_WIN32)
+typedef struct {
+    unsigned int magic;
+    unsigned int count;
+    unsigned int generation;
+    void *srw;
+    void *cv;
+} pthread_barrier_t;
+#else
 typedef struct {
     unsigned int magic;
     unsigned int count;
     unsigned int generation;
     unsigned int spare;
 } pthread_barrier_t;
+#endif
 
 typedef struct {
     int pshared;

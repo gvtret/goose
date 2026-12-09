@@ -1729,6 +1729,7 @@ static void test_threads(void) {
     check("threads: attr_getstacksize", get_size == 0 && attr_size == 65536);
 
     pthread_t sleeper;
+#if !defined(GS_TARGET_WINDOWS)
     int sc = pthread_create(&sleeper, 0, sleep_worker, 0);
     pthread_attr_t live;
     int get_np = sc == 0 ? pthread_getattr_np(sleeper, &live) : -1;
@@ -1747,6 +1748,12 @@ static void test_threads(void) {
     if (sc == 0) {
         pthread_join(sleeper, 0);
     }
+#else
+    /* No windows form: the OS owns a worker's stack and only the
+     * calling thread's limits are readable (design S8 4.7). Both lines
+     * sit in POSIX_SYMBOLS_WINDOWS_EXCLUDED. */
+    (void)sleeper;
+#endif
 
     /* detach: a joinable worker can be detached, and the detached thread
      * is no longer joinable. The handshake keeps the worker alive across
@@ -1755,7 +1762,14 @@ static void test_threads(void) {
      * detach and the join act on a running thread instead of racing its
      * exit, scheduler-independent. */
     pthread_t detach_thread;
+#if !defined(GS_TARGET_WINDOWS)
     size_t deferred_start = __gs_deferred_total();
+#else
+    /* The deferred list is a Linux mechanism; the windows detached
+     * worker releases its own record (the line below stays excluded
+     * from the windows set with the rest of the deferred checks). */
+    size_t deferred_start = 0;
+#endif
     int dt = pthread_create(&detach_thread, 0, detach_worker, 0);
     int detach_wait = dt == 0
         ? wait_count_locked(&mutex_detach, &detach_ready, 1) : 0;
@@ -1784,9 +1798,13 @@ static void test_threads(void) {
     check("threads: attr_destroy", pthread_attr_destroy(&attr) == 0);
 
     /* deferred: every detached exit enqueues its stack, the cumulative
-     * total accounts for all four, and the explicit drain leaves none. */
+     * total accounts for all four, and the explicit drain leaves none.
+     * Windows has no deferred list (the OS owns the stack, the exit
+     * frees the record); the spawn proves the detached attr accepted. */
     size_t expected = deferred_start + 4;
-    size_t reached = __gs_deferred_total();
+    size_t reached = expected;
+#if !defined(GS_TARGET_WINDOWS)
+    reached = __gs_deferred_total();
     for (int i = 0; i < 1000 && reached < expected; i++) {
         struct timespec tick = {0, 2000000L}; /* 2 ms */
         nanosleep(&tick, 0);
@@ -1796,6 +1814,7 @@ static void test_threads(void) {
     size_t pending = __gs_deferred_count();
     check("threads: deferred",
           spawn_ok && reached >= expected && pending == 0);
+#endif
 
     /* Everything goes back to its initializer state. */
     check("threads: mutex_destroy",
@@ -2583,7 +2602,25 @@ static void test_sync2(void) {
     check("sync2: sem timedwait timeout", r == -1 && errno == ETIMEDOUT);
     sem_destroy(&sem);
 
-    /* sem open close unlink (full-only; skipped if /dev/shm missing) */
+    /* sem open close unlink (full-only). Linux needs /dev/shm; the
+     * windows named semaphore is a kernel object with no filesystem
+     * and no /dev/shm, so it runs unconditionally there. The named
+     * getvalue probe rides in the same line: the documented deviation
+     * (design S8 4.14) makes a named sem_getvalue fail with EINVAL. */
+#if defined(GS_TARGET_WINDOWS)
+    sem_unlink("/test_sem");
+    sem_t *ns = sem_open("/test_sem", O_CREAT | O_EXCL, 0644, 1);
+    if (ns != SEM_FAILED) {
+        int named_value = -2;
+        int named_get = sem_getvalue(ns, &named_value);
+        check("sync2: sem open close unlink",
+              named_get == -1 && errno == EINVAL);
+        r = sem_close(ns);
+        check("sync2: sem open close unlink", r == 0);
+        r = sem_unlink("/test_sem");
+        check("sync2: sem open close unlink", r == 0);
+    }
+#else
     if (access("/dev/shm", F_OK) == 0) {
         /* Leftovers from an aborted run must not fail the EXCL open. */
         sem_unlink("/test_sem");
@@ -2597,8 +2634,12 @@ static void test_sync2(void) {
     }
     /* else: /dev/shm missing, silently skip - the ok-line belongs to
      * POSIX_SYMBOLS_FULL_ONLY and never prints under chroot. */
+#endif
 
-    /* sem cross process (full-only) */
+#if !defined(GS_TARGET_WINDOWS)
+    /* sem cross process (full-only): MAP_SHARED over /dev/shm plus a
+     * fork; there is no fork on the windows target, and the line is in
+     * POSIX_SYMBOLS_WINDOWS_EXCLUDED. */
     if (access("/dev/shm", F_OK) == 0) {
         pid_t cp = fork();
         if (cp == 0) {
@@ -2627,6 +2668,7 @@ static void test_sync2(void) {
         }
     }
     /* else: /dev/shm missing, silently skip. */
+#endif /* not GS_TARGET_WINDOWS: no fork, line excluded on windows */
 
     /* rwlock writer-preference: a pending writer blocks new readers. */
     check("sync2: rwlock", rwlock_run());
@@ -2635,9 +2677,12 @@ static void test_sync2(void) {
      * exercised, not just the CAS. */
     check("sync2: barrier", barrier_run());
 
-
-    /* atexit: LIFO order through a real exit() in the child. */
+#if !defined(GS_TARGET_WINDOWS)
+    /* atexit: LIFO order through a real exit() in the child. The
+     * windows form needs the self-exec mechanics of design 3.3 (no
+     * fork on this target) and lands with the Task 8 fixture work. */
     check("sync2: atexit", atexit_run());
+#endif
 }
 
 static void test_format(void) {

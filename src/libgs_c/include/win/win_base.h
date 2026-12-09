@@ -46,8 +46,7 @@ BOOL WINAPI VirtualFree(LPVOID address, size_t size, DWORD type);
  * the buffering decision (design 4.12: no public isatty). */
 BOOL WINAPI GetConsoleMode(HANDLE handle, LPDWORD mode);
 
-/* Threads for the fd-churn stress test (kernel32 only; the full pthread
- * layer lands in Task 6). */
+/* Threads for the fd-churn stress test and the pthread layer (Task 6). */
 typedef void *LPSECURITY_ATTRIBUTES;
 typedef DWORD WINAPI (*LPTHREAD_START_ROUTINE)(LPVOID);
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES attrs, size_t stack_size,
@@ -55,6 +54,53 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES attrs, size_t stack_size,
                            DWORD creation_flags, LPDWORD thread_id);
 DWORD WINAPI WaitForSingleObject(HANDLE handle, DWORD milliseconds);
 BOOL WINAPI CloseHandle(HANDLE handle);
+/* With this flag CreateThread's stack_size is the initial RESERVE, not
+ * the commit (the default would commit attr->stacksize outright). */
+#define STACK_SIZE_PARAM_IS_A_RESERVATION 0x00010000UL
+void _Noreturn WINAPI ExitThread(DWORD code);
+
+/* Wait results of WaitForSingleObject; WAIT_FAILED is all-ones. */
+#define WAIT_OBJECT_0 0UL
+#define WAIT_TIMEOUT 0x00000102UL
+#define WAIT_FAILED ((DWORD)~0UL)
+#define INFINITE 0xFFFFFFFFUL
+
+/* Sync primitives (design S8 4.7). Both an SRW lock and a condition
+ * variable are a single pointer and their initialized state is all
+ * zeroes: SRWLOCK_INIT is documented as {0}, and a zeroed condition
+ * variable equals the state InitializeConditionVariable leaves (the
+ * de-facto contract winpthreads and Wine rely on); static initializers
+ * depend on it, dynamic initializers call InitializeConditionVariable
+ * anyway. The SRW functions are the exclusive ones plus the shared pair
+ * the rwlock needs. */
+typedef struct {
+    void *ptr;
+} SRWLOCK;
+typedef struct {
+    void *ptr;
+} CONDITION_VARIABLE;
+typedef unsigned long ULONG;
+
+void WINAPI InitializeConditionVariable(CONDITION_VARIABLE *cv);
+void WINAPI WakeConditionVariable(CONDITION_VARIABLE *cv);
+void WINAPI WakeAllConditionVariable(CONDITION_VARIABLE *cv);
+BOOL WINAPI SleepConditionVariableSRW(CONDITION_VARIABLE *cv,
+                                      SRWLOCK *lock, DWORD milliseconds,
+                                      ULONG flags);
+void WINAPI AcquireSRWLockExclusive(SRWLOCK *lock);
+BOOL WINAPI TryAcquireSRWLockExclusive(SRWLOCK *lock);
+void WINAPI ReleaseSRWLockExclusive(SRWLOCK *lock);
+void WINAPI AcquireSRWLockShared(SRWLOCK *lock);
+BOOL WINAPI TryAcquireSRWLockShared(SRWLOCK *lock);
+void WINAPI ReleaseSRWLockShared(SRWLOCK *lock);
+
+/* Named semaphores (design S8 4.14). */
+#define SEMAPHORE_MODIFY_STATE 0x0002UL
+#define SYNCHRONIZE 0x00100000UL
+HANDLE WINAPI CreateSemaphoreW(LPSECURITY_ATTRIBUTES attrs, LONG initial,
+                               LONG maximum, LPCWSTR name);
+HANDLE WINAPI OpenSemaphoreW(DWORD access, BOOL inherit, LPCWSTR name);
+BOOL WINAPI ReleaseSemaphore(HANDLE semaphore, LONG count, LONG *previous);
 
 /* LARGE_INTEGER and FILETIME (moved up from the Task 4 block when the
  * time prototypes needed them; same layout). */
@@ -138,6 +184,7 @@ DWORD WINAPI GetLastError(void);
  * malloc exists (argv), or that must outlive any arena. */
 HANDLE WINAPI GetProcessHeap(void);
 LPVOID WINAPI HeapAlloc(HANDLE heap, DWORD flags, size_t bytes);
+BOOL WINAPI HeapFree(HANDLE heap, DWORD flags, LPVOID memory);
 
 LPCWSTR WINAPI GetCommandLineW(void);
 

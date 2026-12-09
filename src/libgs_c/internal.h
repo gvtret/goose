@@ -3,6 +3,11 @@
 
 #include <stddef.h>
 
+#if defined(GS_TARGET_WINDOWS)
+/* struct timespec of the deadline helper below. */
+#include <time.h>
+#endif
+
 /*
  * A private header for symbols shared between translation units or
  * defined in assembly. Public headers stay under include/.
@@ -36,6 +41,14 @@ void gs_os_free(void *ptr, size_t size);
  * __gs_main_stack_size feeds pthread_create's default in Task 6. */
 void gs_win_env_init(void);
 unsigned long long __gs_main_stack_size(void);
+
+/* Relative millisecond count from the clock's now to the absolute
+ * deadline (os/windows/pthread.c): 0 when it has passed, INFINITE when
+ * the wait cannot time out. The cond timedwait passes CLOCK_MONOTONIC,
+ * the unnamed sem timedwait CLOCK_REALTIME - the same clocks the S7
+ * futex deadlines were built against. */
+unsigned long gs_win_deadline_ms(int clockid,
+                                 const struct timespec *deadline);
 #endif
 
 /* The libc abort path with an optional message; defined beside abort in
