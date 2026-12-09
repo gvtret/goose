@@ -5,18 +5,13 @@
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#elif defined(GS_TARGET_WINDOWS)
+#include <stdlib.h>
+#include <win/win_base.h>
 #endif
 
 /*
  * The generated program keeps its own main; crt0 calls this C part.
- *
- * The windows target has no __gs_start_c yet: its crt0 calls main
- * directly and the windows archive does not carry this file (S8 Task 3
- * review I1 removed the uncompiled branch as dead code). The stack-size
- * logic moves to Task 4, when stdio needs environ: either the PE
- * SizeOfStackReserve (32 MiB via -Wl,--stack,0x2000000; 2 MiB is the PE
- * default) or GetCurrentThreadStackLimits, whose two-out-pointer
- * signature is already declared in win/win_base.h.
  */
 extern int main(int argc, char **argv);
 
@@ -59,6 +54,38 @@ void __gs_start_c(int argc, char **argv, char **envp,
     }
     environ = envp;
     __gs_auxv = auxv;
+    exit(main(argc, argv));
+}
+#endif
+
+#if defined(GS_TARGET_WINDOWS)
+/*
+ * The windows start-up (arch/x86_64_windows/crt0.S calls this after the
+ * argv builder): std fds into the fd table and the environment into the
+ * public UTF-8 vector before main touches either, then the stack bounds
+ * for Task 6's pthread_create default. TLS needs no init here: errno
+ * and the other __thread variables are served by the emutls provider
+ * (os/windows/emutls.c).
+ *
+ * The PE loader starts the main thread with a full reserve (32 MiB via
+ * -Wl,--stack,0x2000000; 2 MiB is the PE default), which
+ * GetCurrentThreadStackLimits reports exactly (Win8+).
+ */
+static ULONG_PTR gs_win_stack_lo;
+static ULONG_PTR gs_win_stack_hi;
+
+unsigned long __gs_main_stack_size(void) {
+    return (unsigned long)(gs_win_stack_hi - gs_win_stack_lo);
+}
+
+void __gs_start_c(int argc, char **argv, char **envp,
+                  unsigned long stack_top, unsigned long *auxv) {
+    (void)envp;    /* windows builds its own vector (os/windows/env.c) */
+    (void)stack_top;
+    (void)auxv;
+    gs_win_fd_init_std();
+    gs_win_env_init();
+    GetCurrentThreadStackLimits(&gs_win_stack_lo, &gs_win_stack_hi);
     exit(main(argc, argv));
 }
 #endif

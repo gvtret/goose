@@ -1,6 +1,12 @@
 #ifndef GS_ERRNO_H
 #define GS_ERRNO_H
 
+/* The mingw sysroot's stddef.h declares the CRT errno (*_errno()) when
+ * _CRT_ERRNO_DEFINED is unset, silently redefining ours to a dllimport
+ * the freestanding link cannot resolve. Defining the guard first makes
+ * that block a no-op: our macro below stays the only errno. */
+#define _CRT_ERRNO_DEFINED
+
 /*
  * POSIX errno: a macro, so that errno = 3 and *__errno_location() = 3
  * read and write the same per-thread slot. The variable itself carries a

@@ -59,7 +59,7 @@ BARE_FIXTURES = {
 FIXTURES = [
     "t_hello", "t_tls", "t_mem", "t_file", "t_stdio", "t_printf",
     "t_dir", "t_time", "t_signal", "t_thread", "t_sync", "t_stackattr",
-    "t_math",
+    "t_math", "t_setjmp",
 ]
 # The application list and their expected stdout live in run.py's
 # GOOSE_EXPECTED; deriving them here keeps the two harnesses from
@@ -578,21 +578,34 @@ def check_pe(path, spec):
     # --disable-runtime-pseudo-reloc and no CRT to define it; our code
     # never calls it (the disassembly check right below proves that),
     # so it is the one allowed undefined symbol.
-    # TODO(Task 8): this substring filter masks real unresolved names.
-    # check_pe for t_mem needs a symbol-aware filter (e.g. only names not
-    # defined in any archive member, or --no-gc-sections): -ffunction-sections
-    # + --gc-sections leave U entries of static fixture functions in the
-    # COFF table (task-3-review.md M4).
-    leftover = [line for line in proc.stdout.splitlines()
-                if "_pei386_runtime_relocator" not in line
-                and "gs_parse_cmdline_export" not in line
-                and "_Exit" not in line
-                and "abort" not in line
-                and "atexit" not in line
-                and "fflush" not in line
-                and "gs_panic" not in line]
-    require(proc.returncode == 0 and not "".join(leftover).strip(),
-            "undefined symbols remain:\n" + proc.stdout)
+    # The symbol-aware filter (task-3-review.md M4, TODO closed here):
+    # a name is a real unresolved reference only when no archive member
+    # defines it. -ffunction-sections + --gc-sections leave stale U
+    # entries for symbols the final image does define (weak resolves,
+    # linker markers), and a substring list cannot tell them apart
+    # without silently allowing anything that contains "abort". The
+    # weak-underscore names (___crt_x*_start/end, __bss_*, __end__) and
+    # the image's section symbols (U .text) are linker markers with no
+    # definition anywhere: they resolve inside the link.
+    archive_defined = set()
+    proc_def = run([nm_for(spec), "-g", "--defined-only",
+                    targets.libc_dir(spec["name"]) + "/libgs_c.a"])
+    for line in proc_def.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            archive_defined.add(fields[2])
+    markers = {"_pei386_runtime_relocator"}
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        name = fields[2]
+        if name in markers or name in archive_defined:
+            continue
+        if name.startswith("___") or name.startswith("__bss_") \
+                or name in ("__end__", ".text"):
+            continue
+        require(False, "undefined symbols remain:\n" + proc.stdout)
     proc = run([dis, "-d", path])
     require(proc.returncode == 0, "%s -d failed: %s"
             % (dis, proc.stderr.strip()))

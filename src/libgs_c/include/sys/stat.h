@@ -101,9 +101,15 @@ _Static_assert(offsetof(struct stat, st_mode) == 16,
 #define S_IFREG 0100000
 #define S_IFDIR 0040000
 #define S_IFLNK 0120000
+/* The char-device type names the non-disk handles of the windows
+ * layer (design S8 3.5: console and pipe are S_IFCHR there); the value
+ * is the shared asm-generic one, so both targets keep the same file
+ * type bits. */
+#define S_IFCHR 0020000
 #define S_ISREG(mode) (((mode) & S_IFMT) == S_IFREG)
 #define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
 #define S_ISLNK(mode) (((mode) & S_IFMT) == S_IFLNK)
+#define S_ISCHR(mode) (((mode) & S_IFMT) == S_IFCHR)
 
 int stat(const char *path, struct stat *buf);
 int lstat(const char *path, struct stat *buf);

@@ -101,3 +101,11 @@ void *__emutls_get_address(void *control)
     }
     return p;
 }
+
+/* The lock-owner identity of stdio/file.c until Task 6 wires the real
+ * gs_tcb (os/windows/pthread.c): the thread id is unique among live
+ * threads, and every file lock is held and released inside one call
+ * chain, so a recycled id cannot alias a held lock. */
+void *__gs_tcb_self(void) {
+    return (void *)(size_t)GetCurrentThreadId();
+}

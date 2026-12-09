@@ -141,6 +141,7 @@ EXPECTED = {
     "t_stdio": "ok stdio\n",
     "t_printf": "ok printf\n",
     "t_dir": "ok dir\n",
+    "t_setjmp": "ok setjmp\n",
     "t_time": "ok time\n",
     "t_signal": "ok signal\n",
     "t_thread": "ok thread\n",
@@ -156,6 +157,8 @@ EXPECTED = {
 WINDOWS_EXPECTED = {
     "t_hello": "ok windows: hello\n",
     "t_mem": "ok mem\nok windows: fd churn\n",
+    "t_dir": "ok windows: unicode path\nok dir\n",
+    "t_setjmp": "ok setjmp\nok windows: setjmp\n",
 }
 
 GOOSE_EXPECTED = {

@@ -350,11 +350,20 @@ static void test_files(void) {
     check("files: stat",
           ss == 0 && st.st_size == 6 && S_ISREG(st.st_mode));
 
+    /* fchmod: windows is a no-op that validates the fd (design S8
+     * 3.1) - the mode bits are not observable, so the check is the
+     * return value and the type readback. */
+#if defined(GS_TARGET_WINDOWS)
+    int fc = fd >= 0 ? fchmod(fd, 0640) : -1;
+    int fs2 = fd >= 0 ? fstat(fd, &st) : -1;
+    check("files: fchmod", fc == 0 && fs2 == 0 && S_ISREG(st.st_mode));
+#else
     /* fchmod: the mode lands and fstat observes it (umask-proof). */
     int fc = fd >= 0 ? fchmod(fd, 0640) : -1;
     int fs2 = fd >= 0 ? fstat(fd, &st) : -1;
     check("files: fchmod",
           fc == 0 && fs2 == 0 && (st.st_mode & 0777) == 0640);
+#endif
 
     /* fcntl: set close-on-exec (numeric FD_CLOEXEC = 1) and read it
      * back; F_GETFD/F_SETFD need no vararg and no third argument. */
@@ -402,7 +411,10 @@ static void test_files(void) {
     int gone2 = stat("pst-empty.d", &st);
     check("files: rmdir", empty_ok && rm == 0 && gone2 == -1);
 
-    /* openat: opens relative to a real directory descriptor. */
+    /* openat: opens relative to a real directory descriptor. No dirfd
+     * semantics on windows (design S8 3.1): the line is in the windows
+     * excluded set and the whole probe stays out there. */
+#if !defined(GS_TARGET_WINDOWS)
     int dfd = open("pst.d", O_RDONLY | O_DIRECTORY);
     int fd2 = dfd >= 0 ? openat(dfd, "inner.tmp",
                                 O_CREAT | O_WRONLY | O_TRUNC, 0644) : -1;
@@ -411,24 +423,30 @@ static void test_files(void) {
     int c2 = fd2 >= 0 ? close(fd2) : -1;
     check("files: openat",
           dfd >= 0 && fd2 >= 0 && w2 == 2 && c1 == 0 && c2 == 0);
+#endif /* not GS_TARGET_WINDOWS: openat has no dirfd semantics in S8 */
 
     /* symlink through the raw syscall (SYS_symlink = 88, always six
      * arguments), then readlink resolves the link to the target name.
      * aarch64 has no SYS_symlink: symlinkat with AT_FDCWD creates the
      * same link because every path used here is relative. */
+    /* lstat describes the link itself (S_IFLNK); stat resolves it to
+     * the regular target, a different inode. No symlinks exist on
+     * windows in S8 (design S8 3.1): the symlink/readlink/lstat probe
+     * is the excluded set's. */
+#if !defined(GS_TARGET_WINDOWS)
     int tf = open("pst-sym.target", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     int tc = tf >= 0 ? close(tf) : -1;
-#if defined(__aarch64__)
+    #if defined(__aarch64__)
     int sl = tc == 0
         ? (int)syscall(SYS_symlinkat, (long)"pst-sym.target", (long)AT_FDCWD,
                        (long)"pst-sym.lnk", 0, 0, 0)
         : -1;
-#else
+    #else
     int sl = tc == 0
         ? (int)syscall(SYS_symlink, (long)"pst-sym.target",
                        (long)"pst-sym.lnk", 0, 0, 0, 0)
         : -1;
-#endif
+    #endif
     char link_target[64];
     ssize_t rl = sl == 0
         ? readlink("pst-sym.lnk", link_target, sizeof link_target) : -1;
@@ -436,8 +454,6 @@ static void test_files(void) {
           sl == 0 && rl == (ssize_t)strlen("pst-sym.target") &&
           memcmp(link_target, "pst-sym.target", (size_t)rl) == 0);
 
-    /* lstat describes the link itself (S_IFLNK); stat resolves it to
-     * the regular target, a different inode. */
     struct stat lst;
     int ls = lstat("pst-sym.lnk", &lst);
     int ts = ls == 0 ? stat("pst-sym.lnk", &st) : -1;
@@ -445,6 +461,7 @@ static void test_files(void) {
           ls == 0 && S_ISLNK(lst.st_mode) &&
           ts == 0 && S_ISREG(st.st_mode) &&
           st.st_ino != lst.st_ino);
+#endif
 }
 
 static void test_dirs(void) {
@@ -884,12 +901,15 @@ static void test_process(void) {
     pid_t pid = getpid();
     check("process: getpid", pid > 0 && getpid() == pid);
 
+#if !defined(GS_TARGET_WINDOWS)
     /* getppid: the parent pid is real (the kernel reports 0 only for a
      * parent outside the PID namespace, which the chroot run creates),
-     * never this process, and stable across calls. */
+     * never this process, and stable across calls. Windows has no
+     * parent concept (design S8 3.1): the line is excluded there. */
     pid_t ppid = getppid();
     check("process: getppid",
           (ppid > 0 || pid == 1) && ppid != pid && getppid() == ppid);
+#endif
 
     /* getenv: the harness plants GS_POSIX_MARKER in the run
      * environment, including the sudo fallback that resets it. */
@@ -921,7 +941,9 @@ static void test_process(void) {
     check("process: sched_yield", sched_yield() == 0);
 
     /* getentropy: fills the requested 16 bytes and they are not all
-     * zero. */
+     * zero. No kernel32-only entropy source exists (design S8 4.3):
+     * the line is in the windows excluded set. */
+#if !defined(GS_TARGET_WINDOWS)
     unsigned char entropy[16] = {0};
     int ge = getentropy(entropy, sizeof entropy);
     int any = 0;
@@ -929,12 +951,16 @@ static void test_process(void) {
         any |= entropy[i] != 0;
     }
     check("process: getentropy", ge == 0 && any);
+#endif
 
     /* getrlimit: the stack limit reads back positive; the unlimited
-     * value (all ones) is positive too in unsigned arithmetic. */
+     * value (all ones) is positive too in unsigned arithmetic. Not in
+     * S8 on windows: the line is excluded there. */
+#if !defined(GS_TARGET_WINDOWS)
     struct rlimit limit;
     int gr = getrlimit(RLIMIT_STACK, &limit);
     check("process: getrlimit", gr == 0 && limit.rlim_cur > 0);
+#endif
 
     /* srand: the same seed replays the same sequence. */
     srand(1234);
@@ -959,6 +985,10 @@ static void test_process(void) {
           second_seed >= 0 && first_seed <= RAND_MAX &&
           second_seed <= RAND_MAX);
 
+    /* fork/exec/wait and system/popen have no windows surface in S8
+     * (design S8 3.5, the excluded set): the whole group from here to
+     * popen stays Linux-only, and pipe gets a no-fork windows probe. */
+#if !defined(GS_TARGET_WINDOWS)
     /* fork: child exits 0, parent waits and reads the status. */
     pid_t fp = fork();
     if (fp == 0) {
@@ -1009,8 +1039,27 @@ static void test_process(void) {
     int eno_ok = (eno_rc == -1 &&
                   (errno == ENOENT || errno == EACCES));
     check("process: execvp enoent", eno_ok);
+#endif /* not GS_TARGET_WINDOWS: end of the fork/exec group */
 
-    /* pipe: write and read across a fork. */
+    /* pipe: write and read across a fork. Windows has no fork in S8
+     * (design S8 3.4): one process writes and reads, the writer still
+     * open, which is the same pipe the fork variant exercises. */
+#if defined(GS_TARGET_WINDOWS)
+    int pfd[2];
+    int pipe_ok = pipe(pfd) == 0;
+    if (pipe_ok) {
+        const char msg[] = "gs-pipe";
+        ssize_t wn = write(pfd[1], msg, sizeof msg - 1);
+        close(pfd[1]);
+        char pbuf[16];
+        ssize_t rn = read(pfd[0], pbuf, sizeof pbuf);
+        close(pfd[0]);
+        pipe_ok = wn == (ssize_t)(sizeof msg - 1) &&
+                  rn == (ssize_t)(sizeof msg - 1) &&
+                  memcmp(pbuf, "gs-pipe", sizeof msg - 1) == 0;
+    }
+    check("process: pipe", pipe_ok);
+#else
     int pfd[2];
     int pipe_ok = pipe(pfd) == 0;
     if (pipe_ok) {
@@ -1047,12 +1096,20 @@ static void test_process(void) {
         }
     }
     check("process: pipe", pipe_ok);
+#endif
 
-    /* dup2: redirect fd 1 to a file, write, then restore. */
+    /* dup2: redirect fd 1 to a file, write, then restore. The staging
+     * fd is 300 on Linux; the windows fd table holds 64 entries
+     * (design S8 4.12), so its slot is a mid-range one. */
+#if defined(GS_TARGET_WINDOWS)
+#define PST_DUP2_FD 40
+#else
+#define PST_DUP2_FD 300
+#endif
     fflush(stdout);
     int dup_file = open("pst-dup2.tmp", O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    int saved_fd = dup2(1, 300);
-    int redir_ok = dup_file >= 0 && saved_fd == 300;
+    int saved_fd = dup2(1, PST_DUP2_FD);
+    int redir_ok = dup_file >= 0 && saved_fd == PST_DUP2_FD;
     int r1 = redir_ok ? dup2(dup_file, 1) : -1;
     close(dup_file);
     redir_ok = redir_ok && r1 == 1;
@@ -1105,7 +1162,10 @@ static void test_process(void) {
     unlink("pst-dup2same.tmp");
     check("process: dup2 same fd", dup2same_ok);
 
-    /* system and popen: full run only (need /bin/sh). */
+    /* system and popen: full run only (need /bin/sh). Windows has no
+     * CreateProcessW in S8 (design S8 3.5) and no access() either:
+     * the block stays Linux-only, its lines are in the excluded set. */
+#if !defined(GS_TARGET_WINDOWS)
     if (access("/bin/sh", X_OK) == 0) {
         int sys_st = system("exit 3");
         check("process: system",
@@ -1143,6 +1203,7 @@ static void test_process(void) {
         unlink("pst-popen-unknown.tmp");
         check("process: popen", popen_ok);
     }
+#endif
 }
 
 static volatile int pause_done;

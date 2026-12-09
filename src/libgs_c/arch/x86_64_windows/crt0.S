@@ -12,18 +12,22 @@
 
     .globl _start
 _start:
-    /* 32 bytes of shadow space for the two calls plus 8 bytes that
+    /* 32 bytes of shadow space for the three calls plus 8 bytes that
      * carry argc across them. No arguments arrive at a PE entry: the
      * command line comes from GetCommandLineW (argv.c). */
     sub     rsp, 0x28
     lea     rcx, [rsp+0x20]
     call    gs_windows_argv_get      /* rax = argv, argc stored */
-    mov     rdx, rax                 /* main(argc, argv): rdx = argv */
-    mov     rcx, [rsp+0x20]          /* rcx = argc */
-    call    main
-    mov     ecx, eax                 /* exit(ret) */
-    call    exit
-    ud2                              /* exit never returns */
+    mov     rcx, [rsp+0x20]          /* __gs_start_c: rcx = argc */
+    mov     rdx, rax                 /* rdx = argv */
+    xor     r8d, r8d                 /* r8 = envp: windows builds its own
+                                        vector (os/windows/env.c) */
+    xor     r9d, r9d                 /* r9 = stack_top: the stack limits
+                                        come from GetCurrentThreadStackLimits */
+    mov     qword ptr [rsp+0x20], 0  /* auxv, the fifth argument: on the
+                                        stack in win64 */
+    call    __gs_start_c             /* __gs_start_c never returns (exit) */
+    ud2
 
 /* ___chkstk_ms: gcc emits `mov eax, <size>; call ___chkstk_ms;
  * sub rsp, rax` before a frame larger than one page (and for alloca).

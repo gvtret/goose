@@ -31,6 +31,13 @@ void *__gs_tcb_self(void);
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);
 
+#if defined(GS_TARGET_WINDOWS)
+/* The windows start-up and environment (os/windows/env.c, core/start.c).
+ * __gs_main_stack_size feeds pthread_create's default in Task 6. */
+void gs_win_env_init(void);
+unsigned long __gs_main_stack_size(void);
+#endif
+
 /* The libc abort path with an optional message; defined beside abort in
  * os/<target>/syscalls.c. Not public API (the generated runtime declares
  * its own gs_panic, so it must not live in a shared public header). */
