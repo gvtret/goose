@@ -7,11 +7,17 @@
 #include <unistd.h>
 #endif
 
-#if defined(GS_TARGET_WINDOWS)
-#include <win/win_base.h>
-#endif
-
-/* The generated program keeps its own main; crt0 calls this C part. */
+/*
+ * The generated program keeps its own main; crt0 calls this C part.
+ *
+ * The windows target has no __gs_start_c yet: its crt0 calls main
+ * directly and the windows archive does not carry this file (S8 Task 3
+ * review I1 removed the uncompiled branch as dead code). The stack-size
+ * logic moves to Task 4, when stdio needs environ: either the PE
+ * SizeOfStackReserve (32 MiB via -Wl,--stack,0x2000000; 2 MiB is the PE
+ * default) or GetCurrentThreadStackLimits, whose two-out-pointer
+ * signature is already declared in win/win_base.h.
+ */
 extern int main(int argc, char **argv);
 
 char **environ;
@@ -35,26 +41,7 @@ static unsigned long main_stack_size(void) {
     }
     return GS_MAIN_STACK_CAP;
 }
-#endif
 
-#if defined(GS_TARGET_WINDOWS)
-/* The main stack reserve comes from the PE SizeOfStackReserve recorded in
- * Task 1 (2 MiB default, raised via -Wl,--stack); there is no getrlimit
- * on Windows (design 4.17). */
-#define GS_MAIN_STACK_CAP (2ul * 1024ul * 1024ul)
-
-static unsigned long main_stack_size(void) {
-    /* GetCurrentThreadStackLimits is Win8+; fall back to the constant. */
-    GS_STACK_LIMITS limits;
-    GetCurrentThreadStackLimits(&limits);
-    if (limits.limit != 0 && limits.limit < GS_MAIN_STACK_CAP) {
-        return (unsigned long)limits.limit;
-    }
-    return GS_MAIN_STACK_CAP;
-}
-#endif
-
-#if defined(__linux__)
 void __gs_start_c(int argc, char **argv, char **envp,
                   unsigned long stack_top, unsigned long *auxv) {
     struct gs_tcb *tcb;
@@ -70,16 +57,6 @@ void __gs_start_c(int argc, char **argv, char **envp,
 
         tcb->stack_lo = size < stack_top ? stack_top - size : 0;
     }
-    environ = envp;
-    __gs_auxv = auxv;
-    exit(main(argc, argv));
-}
-#endif
-
-#if defined(GS_TARGET_WINDOWS)
-void __gs_start_c(int argc, char **argv, char **envp,
-                  unsigned long stack_top, unsigned long *auxv) {
-    (void)stack_top;
     environ = envp;
     __gs_auxv = auxv;
     exit(main(argc, argv));

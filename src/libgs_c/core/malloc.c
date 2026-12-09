@@ -149,8 +149,12 @@ static size_t round_up(size_t size) {
  */
 static unsigned floor_log2(size_t value) {
 #if defined(__GNUC__) || defined(__clang__)
-    return (unsigned)(sizeof(size_t) * 8u) - 1u
-           - (unsigned)__builtin_clzl((unsigned long)value);
+    /* clzll, not clzl: `unsigned long` is 32-bit on LLP64 Windows, so a
+     * clzl over a size_t (64-bit there) counts only the low half and
+     * returns an exponent far past the class table. unsigned long long
+     * is size_t-wide on both LP64 and LLP64. */
+    return (unsigned)(sizeof(unsigned long long) * 8u) - 1u
+           - (unsigned)__builtin_clzll((unsigned long long)value);
 #else
     unsigned exponent = 0;
     while ((value >>= 1) != 0) {

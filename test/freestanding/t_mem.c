@@ -472,6 +472,7 @@ static int large_sweep(void) {
     return 0;
 }
 
+#if defined(__linux__)
 /*
  * Page safety. Three pages are mapped and the middle one is made
  * PROT_NONE, so a read that crosses the end of the first page, or starts
@@ -709,6 +710,7 @@ static int guard_page(void) {
     }
     return rc;
 }
+#endif /* __linux__ */
 
 /*
  * Allocator stress. A thousand blocks of 1..1024 bytes are allocated, every
@@ -1049,52 +1051,17 @@ static int alloc_realloc_classes(void) {
     return 0;
 }
 
-#ifdef GS_TARGET_WINDOWS
-#include <win/win_base.h>
-#include <stdint.h>
-#include <string.h>
-static DWORD WINAPI lookup_thread(LPVOID arg) {
-    (void)arg;
-    for (int i = 0; i < 10; i++) {
-        for (int fd = 0; fd < 64; fd++) {
-            HANDLE hh; int kk, ff;
-            (void)gs_win_fd_get(fd, &hh, &kk, &ff);
-        }
-    }
-    return 0;
-}
-int main(void) {
+/*
+ * The checks every target runs. They were part of the single main before
+ * the windows split; reintroducing them here keeps the Linux and windows
+ * fixtures on the same coverage (review C1: 14 sweep calls had been
+ * dropped from the non-windows path). guard_page is the only mmap-based
+ * check and is called on Linux only; the map/unmap probe itself stays in
+ * the Linux main.
+ */
+static int common_main(void) {
     void *p = malloc(24);
-    if (!p) return 1;
-    memset(p, 0, 24);
-    void *q = realloc(p, 64);
-    if (!q) return 2;
-    free(q);
-    void *a = aligned_alloc(64, 128);
-    if (!a || ((uintptr_t)a & 63)) return 4;
-    free(a);
-    gs_win_fd_init_std();
-    HANDLE dummy = (HANDLE)0x1234;
-    DWORD tid = 0;
-    HANDLE th = CreateThread(0, 0, lookup_thread, 0, 0, &tid);
-    for (int i = 0; i < 200; i++) {
-        int fd = gs_win_fd_alloc(dummy, 1, 0);
-        if (fd < 0) return 5;
-        if (gs_win_fd_close(fd) != 0) return 6;
-    }
-    if (th) { WaitForSingleObject(th, 0xFFFFFFFFUL); CloseHandle(th); }
-    (void)gs_win_fd_is_console(1);
-    DWORD w = 0;
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    const char *m = "ok mem\nok windows: fd churn\n";
-    WriteFile(h, m, (DWORD)strlen(m), &w, 0);
-    return 0;
-}
-
-#else
-int main(void) {
-    void *p = malloc(24);
-    if (!p || ((unsigned long)p & 15)) {
+    if (!p || ((uintptr_t)p & 15u)) {
         return 1;
     }
     for (int i = 0; i < 24; i++) {
@@ -1104,9 +1071,15 @@ int main(void) {
     if (!q) {
         return 2;
     }
-    char *z = calloc(8, 8);
-    if (!z || z[63] != 0) {
+    /* calloc zeroes the whole request, not just its last byte. */
+    unsigned char *z = calloc(8, 8);
+    if (!z || ((uintptr_t)z & 15u)) {
         return 3;
+    }
+    for (size_t i = 0; i < 64u; i++) {
+        if (z[i] != 0u) {
+            return 3;
+        }
     }
     free(q);
     free(z);
@@ -1121,17 +1094,122 @@ int main(void) {
         return 5;
     }
 
+    /* Above GS_CHUNK/2 (malloc.c:61) a block gets its own OS mapping
+     * instead of being carved from a chunk, so gs_os_free receives a
+     * non-chunk base. 512 KiB + 1 crosses that threshold; the big sizes
+     * of alloc_size_edges cover the same path per-class. */
+    void *big = malloc(512u * 1024u + 1u);
+    if (!big || ((uintptr_t)big & 15)) {
+        return 6;
+    }
+    for (size_t i = 0; i < 512u * 1024u + 1u; i += 4096u) {
+        ((char *)big)[i] = 0x5E;
+    }
+    free(big);
+
+    if (memcpy_sweep()) return 7;
+    if (memmove_sweep()) return 8;
+    if (memmove_overlap_sweep()) return 9;
+    if (memset_sweep()) return 10;
+    if (memcmp_sweep()) return 11;
+    if (memchr_sweep()) return 12;
+    if (strlen_sweep()) return 13;
+    if (memcmp_positions()) return 14;
+    if (memchr_positions()) return 15;
+#if defined(__linux__)
+    if (guard_page()) return 16;
+#endif
+    if (large_sweep()) return 17;
+    if (alloc_mixed_stress()) return 18;
+    if (alloc_size_edges()) return 19;
+    if (alloc_realloc_classes()) return 20;
+    return 0;
+}
+
+#ifdef GS_TARGET_WINDOWS
+#include <win/win_base.h>
+
+/* The fd-churn stress watches the table from a second thread. A lookup
+ * that succeeds must see a consistent entry: std fds stay GS_WIN_FD_STD,
+ * churn slots carry GS_WIN_FD_FILE with the dummy handle and flags 0.
+ * Any mismatch (a torn write, a reused slot) is counted and fails the
+ * test (review I2: the old thread threw the result away). */
+static volatile int gs_win_fd_bad;
+static volatile int gs_win_fd_go;
+
+static DWORD WINAPI lookup_thread(LPVOID arg) {
+    (void)arg;
+    /* Start only when the churn loop does, so the two really overlap
+     * (review M7: without a barrier the thread could finish first). */
+    while (!gs_win_fd_go) {
+        /* spin */
+    }
+    for (int i = 0; i < 20000; i++) {
+        for (int fd = 0; fd < 64; fd++) {
+            HANDLE hh; int kk, ff;
+            if (gs_win_fd_get(fd, &hh, &kk, &ff) != 0) {
+                continue;
+            }
+            if (kk != GS_WIN_FD_FILE && kk != GS_WIN_FD_STD) {
+                gs_win_fd_bad = 1;
+            } else if (hh == 0 || hh == INVALID_HANDLE_VALUE || ff != 0) {
+                gs_win_fd_bad = 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    int rc = common_main();
+    if (rc) {
+        return rc;
+    }
+
+    gs_win_fd_init_std();
+    HANDLE dummy = (HANDLE)0x1234;
+    DWORD tid = 0;
+    HANDLE th = CreateThread(0, 0, lookup_thread, 0, 0, &tid);
+    if (!th) {
+        /* A single-threaded run proves nothing (review M7). */
+        return 21;
+    }
+    gs_win_fd_go = 1;
+    for (int i = 0; i < 200; i++) {
+        int fd = gs_win_fd_alloc(dummy, GS_WIN_FD_FILE, 0);
+        if (fd < 0) return 22;
+        if (gs_win_fd_close(fd) != 0) return 23;
+    }
+    WaitForSingleObject(th, 0xFFFFFFFFUL);
+    CloseHandle(th);
+    if (gs_win_fd_bad) return 24;
+    (void)gs_win_fd_is_console(1);
+    DWORD w = 0;
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    const char *m = "ok mem\nok windows: fd churn\n";
+    WriteFile(h, m, (DWORD)strlen(m), &w, 0);
+    return 0;
+}
+
+#else /* not GS_TARGET_WINDOWS */
+
+int main(void) {
     void *r = mmap(0, 4096, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (r == MAP_FAILED) {
-        return 6;
+        return 1;
     }
     *(int *)r = 7;
     if (mprotect(r, 4096, PROT_READ)) {
-        return 7;
+        return 2;
     }
     if (munmap(r, 4096)) {
-        return 8;
+        return 3;
+    }
+
+    int rc = common_main();
+    if (rc) {
+        return rc;
     }
 
     write(1, "ok mem\n", 7);

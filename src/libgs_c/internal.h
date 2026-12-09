@@ -31,6 +31,11 @@ void *__gs_tcb_self(void);
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);
 
+/* The libc abort path with an optional message; defined beside abort in
+ * os/<target>/syscalls.c. Not public API (the generated runtime declares
+ * its own gs_panic, so it must not live in a shared public header). */
+void gs_panic(const char *msg) __attribute__((noreturn));
+
 /*
  * Flush the calling thread's allocator cache into the global class lists
  * and disable it. pthread_exit calls it after the key destructors and

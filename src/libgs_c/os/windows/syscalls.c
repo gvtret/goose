@@ -8,6 +8,7 @@
  * windows target (Linux keeps its own). */
 #include <win/win_base.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "internal.h"
 
 /* fflush lives in stdio/file.c (Task 4). Keep it optional so exit still

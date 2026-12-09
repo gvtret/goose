@@ -14,17 +14,13 @@
 
 #define GS_WIN_FD_MAX 64
 
-typedef enum { GS_WIN_FD_CLOSED = 0, GS_WIN_FD_FILE, GS_WIN_FD_SOCKET,
-               GS_WIN_FD_STD } gs_win_fd_kind;
-
 struct gs_win_fd_entry {
     HANDLE handle;
-    gs_win_fd_kind kind;
+    int kind;
     int flags;
 };
 
 static struct gs_win_fd_entry gs_win_fd_table[GS_WIN_FD_MAX];
-static int gs_win_fd_next = 3;
 static volatile unsigned gs_win_fd_lock;
 
 static void gs_win_fd_acquire(void)
@@ -48,8 +44,8 @@ int gs_win_fd_alloc(HANDLE handle, int kind, int flags)
 {
     int fd;
     gs_win_fd_acquire();
-    fd = gs_win_fd_next;
-    /* Find a free slot. */
+    /* Find a free slot. The scan starts at 3: 0/1/2 belong to the std
+     * handles. */
     for (fd = 3; fd < GS_WIN_FD_MAX; fd++) {
         if (gs_win_fd_table[fd].kind == GS_WIN_FD_CLOSED) {
             break;
@@ -62,9 +58,6 @@ int gs_win_fd_alloc(HANDLE handle, int kind, int flags)
     gs_win_fd_table[fd].handle = handle;
     gs_win_fd_table[fd].kind = kind;
     gs_win_fd_table[fd].flags = flags;
-    if (fd >= gs_win_fd_next) {
-        gs_win_fd_next = fd + 1;
-    }
     gs_win_fd_release();
     return fd;
 }
@@ -78,7 +71,7 @@ int gs_win_fd_get(int fd, HANDLE *out_handle, int *out_kind,
     gs_win_fd_acquire();
     if (gs_win_fd_table[fd].kind != GS_WIN_FD_CLOSED) {
         if (out_handle) *out_handle = gs_win_fd_table[fd].handle;
-        if (out_kind) *out_kind = (int)gs_win_fd_table[fd].kind;
+        if (out_kind) *out_kind = gs_win_fd_table[fd].kind;
         if (out_flags) *out_flags = gs_win_fd_table[fd].flags;
         rc = 0;
     }
@@ -99,20 +92,19 @@ int gs_win_fd_close(int fd)
     gs_win_fd_table[fd].handle = 0;
     gs_win_fd_table[fd].kind = GS_WIN_FD_CLOSED;
     gs_win_fd_table[fd].flags = 0;
-    if (fd < gs_win_fd_next) {
-        gs_win_fd_next = fd;
-    }
     gs_win_fd_release();
     return 0;
 }
 
 /* Initialise the standard fds from GetStdHandle. A NULL or
- * INVALID_HANDLE_VALUE handle leaves that fd closed. */
+ * INVALID_HANDLE_VALUE handle leaves that fd closed. The lock keeps the
+ * write from racing a churn if a later task initialises this lazily. */
 void gs_win_fd_init_std(void)
 {
     static const DWORD stds[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
                                    STD_ERROR_HANDLE };
     int i;
+    gs_win_fd_acquire();
     for (i = 0; i < 3; i++) {
         HANDLE h = GetStdHandle(stds[i]);
         if (h == NULL || h == INVALID_HANDLE_VALUE) {
@@ -123,6 +115,7 @@ void gs_win_fd_init_std(void)
         gs_win_fd_table[i].kind = GS_WIN_FD_STD;
         gs_win_fd_table[i].flags = 0;
     }
+    gs_win_fd_release();
 }
 
 /* Console vs pipe/file decision for buffering: GetConsoleMode. */

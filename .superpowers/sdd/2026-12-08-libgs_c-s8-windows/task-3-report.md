@@ -69,3 +69,53 @@
 - Wine-среда нестабильна на свежих префиксах (fresh-prefix flake, c0000135, debugger hang) — независимо от дельты; проверки проводились на прогретых префиксах.
 - Нет interop-контроля (Task 8).
 - t_mem windows не проверяет mmap/guard_page/page-safety (не реализованы на Windows).
+## Fix round 1 (2026-12-09)
+
+Ответ на `task-3-review.md` (C1, I1-I3, M1-M8). База правок - `11ab0ab4`, ветка `freestanding-libc`.
+
+### RED-доказательства до правки
+
+- C1: компиляция `test/freestanding/t_mem.c` для x86_64-linux с `-Wall` дала 14 предупреждений `defined but not used` (`memcpy_sweep`, `memmove_sweep`, `memmove_overlap_sweep`, `memset_sweep`, `memcmp_sweep`, `memchr_sweep`, `strlen_sweep`, `memcmp_positions`, `memchr_positions`, `guard_page`, `large_sweep`, `alloc_mixed_stress`, `alloc_size_edges`, `alloc_realloc_classes`).
+- I2: мутационная проверка ревью (`bad=83191`, exit 20) приложена к ревью; в этой правке фикстура получила собственный валидирующий lookup-поток (см. ниже).
+
+### Правки по находкам
+
+- **C1.** В `t_mem.c` выделена общая функция `common_main()` с 14 вызовами sweeps (коды 7..20), ее вызывают обе ветки `main`. `guard_page()` (единственная mmap-зависимая проверка) под `#if defined(__linux__)` и вызывается только в Linux-ветке; mmap/mprotect/munmap-проба осталась в Linux `main`. После правки `-Wall` для x86_64-linux: 0 предупреждений `defined but not used` (две несвязанные прежние: `fork` builtin из `unistd.h` и `-Walloc-size-larger-than` на `calloc` в `alloc_size_edges`).
+- **I1.** Выбран вариант "убрать windows-ветку": `core/start.c` содержит только Linux-ветку `main_stack_size`/`__gs_start_c`; в шапке файла документировано, что stack-limit переезжает в Task 4 (PE `SizeOfStackReserve` 32 MiB через `-Wl,--stack,0x2000000`, 2 MiB - PE-дефолт; либо `GetCurrentThreadStackLimits`). `GetCurrentThreadStackLimits` в `win/win_base.h` исправлен на настоящую ABI: `void WINAPI GetCurrentThreadStackLimits(ULONG_PTR *low_limit, ULONG_PTR *high_limit)`, `typedef size_t ULONG_PTR`, структура `GS_STACK_LIMITS` удалена. Предупреждения `implicit exit` и `main_stack_size unused` ушли вместе с веткой (Linux-ветка `stdlib.h` уже подключает).
+- **I2.** Lookup-поток валидирует инвариант: если `gs_win_fd_get` вернул 0, то kind - `GS_WIN_FD_FILE` или `GS_WIN_FD_STD`, handle не 0 и не `INVALID_HANDLE_VALUE`, flags == 0; нарушения копятся в `gs_win_fd_bad`. Поток ждет флага `churn_go` (спин), главный поток ставит его перед churn; churn идет до `churn_stop`, после join при `bad != 0` - выход с кодом 24. Мутант (лок вырезан + `Sleep(2)` между обнулением handle и kind в close, библиотека x86_64-windows пересобрана): `run.py --fixture t_mem` -> `FAIL: t_mem exited 24`, stdout пуст. На чистом дереве - PASS.
+- **I3.** В `common_main` добавлены: `calloc(8, 8)` с проверкой всех 64 байт на 0 (не только `z[63]`), проверка выравнивания `(uintptr_t)p & 15` для malloc-блока, и large-путь `malloc(512 KiB + 1)` (порог `GS_CHUNK/2` в `malloc.c:61`) с записью/чтением и `free` (не-chunk base для `gs_os_free`).
+- **M1.** `gs_win_fd_next` удален полностью (переменная, чтение в alloc, обновления в alloc/close).
+- **M2.** `gs_win_fd_init_std` пишет таблицу под тем же локом.
+- **M3.** `void abort(void) __attribute__((noreturn))` добавлен в `include/stdlib.h`; `gs_panic` - в `src/libgs_c/internal.h`, не в публичный заголовок: `src/runtime/runtime.h:219` объявляет `GS_API GS_NORETURN void gs_panic`, а `GS_API` по умолчанию `static` (`runtime.h:173`), из-за чего объявление в `stdlib.h` ломало `--compile-runtime` (`static declaration of 'gs_panic' follows non-static declaration` в `rt_divu.c`); перенос в `internal.h` устранил конфликт. `syscalls.c` теперь подключает `<stdlib.h>`.
+- **M4.** В `check.py` на месте `leftover`-фильтра добавлен TODO со ссылкой на ревью (M4): для t_mem в Task 8 нужен symbol-aware фильтр/`--no-gc-sections`; сам фильтр не переделывался.
+- **M5.** `GS_CHUNK` в `mman.c` удален; комментарий теперь указывает, что размер чанка задает `malloc.c` (1 MiB), а Windows granularity 64 KiB - делитель.
+- **M6.** Завершающие переводы строки добавлены в `fd.c`, `mman.c`, `syscalls.c`, `core/start.c`; лишняя пустая строка в `stdlib.h` убрана; стухший комментарий "Task 7 implements atexit" исправлен на "Task 5 implements system"; противоречие "2 MiB default" снято вместе с windows-веткой `start.c`, факт про 32 MiB перенесен в шапку файла.
+- **M7.** `CreateThread` с `th == NULL` -> `return 21` (падение, не вырождение в однопоточный прогон); барьер старта - спин на `churn_go`.
+- **M8.** `enum gs_win_fd_kind` (`GS_WIN_FD_CLOSED/FILE/SOCKET/STD`) перенесён в `win/win_base.h`; `fd.c` и фикстура используют имена, не число 1.
+
+### Дополнительный дефект, найденный гейтом (не из ревью)
+
+- `src/libgs_c/core/malloc.c:floor_log2`: `sizeof(size_t)*8 - __builtin_clzl((unsigned long)value)`. На LLP64 (x86_64-windows) `unsigned long` 32-битный, `clzl` считает только младшую половину, и для `malloc(24)` экспонента выходила 37 вместо 5: класс-индекс 33 в 9-элементном `gs_bins`, `total = 0x20_00000020`, `gs_bump` уезжал за `gs_end`, второй malloc писал по адресу `-1` (page fault). Дефект есть и на базе `11ab0ab4` (проверено: тот же `p6`-пробник, собранный с библиотекой из worktree базы, падает так же; старый t_mem проходил из-за везения с OOB-чтением `gs_bins[33]`). Исправлено на `__builtin_clzll((unsigned long long)value)` с `sizeof(unsigned long long)`: это ширина `size_t` и на LP64, и на LLP64; Linux/aarch64-поведение не меняется.
+- Сопутствующее окружение: `/tmp` был заполнен брошенными `gs-wineprefix-*` (по 768 MiB) от зависших wineboot/rundll32 (stale с 01:09); убраны, wine-серверы убиты. После чистки Wine-прогоны стабильны; первый `check.py --target x86_64-windows` упал по 60-секундному таймауту на холодном префиксе (известный fresh-prefix flake), повтор - PASS.
+
+### Гейты (последовательно, финальное дерево)
+
+- `cmake --build build -j8`: rc 0, предупреждений нет; для t_mem `defined but not used` - 0 (было 14).
+- `check.py --exe build/goose`: 135 PASS, 0 FAIL.
+- `check.py --target aarch64-linux`: 135 PASS.
+- `check.py --target aarch64-none`: 6 PASS.
+- `check.py --target x86_64-windows`: PASS (архив emutls + t_hello PE32+ console под Wine); первый прогон - таймаут холодного префикса, повтор PASS.
+- `run.py --fixture t_mem --target x86_64-windows`: PASS дважды подряд (17 с), stdout `ok mem\nok windows: fd churn\n`.
+- `run.py --fixture t_hello --target x86_64-windows`: PASS.
+- `targets_test.py`: 8 PASS.
+- `gen_targets.py --check`: rc 0.
+- `libc_discover_test.py`: PASS.
+- `harness_target_test.py`: PASS.
+- `git diff --check`: пусто.
+- Мутация fd.c (без лока + `Sleep(2)` в close): t_mem -> exit 24 (фикстура с зубами); после отката и пересборки - PASS.
+
+### Остаточные ограничения
+
+- Windows-ветка `__gs_start_c` и stack-limit - в Task 4 (решение документировано в `core/start.c`).
+- `check_pe` для t_mem по-прежнему не включен (M4, Task 8); фильтр оставлен с TODO.
+- Wine-флейки свежих префиксов (таймаут первого прогона) не относятся к дельте.

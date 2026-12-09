@@ -59,20 +59,28 @@ BOOL WINAPI CloseHandle(HANDLE handle);
 /* Sleep: used by the stress test only. */
 void WINAPI Sleep(DWORD milliseconds);
 
-/* fd table API (os/windows/fd.c). */
+/* fd table API (os/windows/fd.c). The kinds are the public contract of
+ * the table: a successful gs_win_fd_get names one of these. */
+enum gs_win_fd_kind {
+    GS_WIN_FD_CLOSED = 0,
+    GS_WIN_FD_FILE,
+    GS_WIN_FD_SOCKET,
+    GS_WIN_FD_STD
+};
+
 int gs_win_fd_alloc(HANDLE handle, int kind, int flags);
 int gs_win_fd_get(int fd, HANDLE *out_handle, int *out_kind, int *out_flags);
 int gs_win_fd_close(int fd);
 void gs_win_fd_init_std(void);
 int gs_win_fd_is_console(int fd);
 
-/* The stack limit of the calling thread (Win8+); the windows branch of
- * core/start.c reads it instead of getrlimit (design 4.17). */
-typedef struct {
-    size_t limit;
-    size_t guaranteed;
-} GS_STACK_LIMITS;
-void WINAPI GetCurrentThreadStackLimits(GS_STACK_LIMITS *limits);
+/* The stack limits of the calling thread (Win8+). The Win32 signature is
+ * two out-pointers, LowLimit and HighLimit; a stack size is their
+ * difference. The windows start-up that reads them lands in Task 4
+ * (core/start.c has no windows branch until then). */
+typedef size_t ULONG_PTR;
+void WINAPI GetCurrentThreadStackLimits(ULONG_PTR *low_limit,
+                                        ULONG_PTR *high_limit);
 
 #define TLS_OUT_OF_INDEXES ((DWORD)0xFFFFFFFF)
 #define HEAP_ZERO_MEMORY 0x00000008UL

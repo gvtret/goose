@@ -578,6 +578,11 @@ def check_pe(path, spec):
     # --disable-runtime-pseudo-reloc and no CRT to define it; our code
     # never calls it (the disassembly check right below proves that),
     # so it is the one allowed undefined symbol.
+    # TODO(Task 8): this substring filter masks real unresolved names.
+    # check_pe for t_mem needs a symbol-aware filter (e.g. only names not
+    # defined in any archive member, or --no-gc-sections): -ffunction-sections
+    # + --gc-sections leave U entries of static fixture functions in the
+    # COFF table (task-3-review.md M4).
     leftover = [line for line in proc.stdout.splitlines()
                 if "_pei386_runtime_relocator" not in line
                 and "gs_parse_cmdline_export" not in line
