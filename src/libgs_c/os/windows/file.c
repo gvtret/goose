@@ -79,7 +79,10 @@ int open(const char *path, int flags, ...) {
     }
 
     /* Full sharing: the stdio layer reads a file it still has open for
-     * writing (the setvbuf probes open the same path twice). */
+     * writing (the setvbuf probes open the same path twice). A
+     * directory fails here with EACCES: opening one needs
+     * FILE_FLAG_BACKUP_SEMANTICS, which open does not pass - S8 reads
+     * directory contents only through opendir (review m5). */
     HANDLE h = CreateFileW(wbuf, access,
                            FILE_SHARE_READ | FILE_SHARE_WRITE |
                                FILE_SHARE_DELETE,

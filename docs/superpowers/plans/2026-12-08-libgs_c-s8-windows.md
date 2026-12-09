@@ -89,6 +89,7 @@
 - Create: `src/libgs_c/os/windows/file.c`, `src/libgs_c/os/windows/conv.c`, `src/libgs_c/os/windows/env.c`, `src/libgs_c/os/windows/dir.c`, `src/libgs_c/os/windows/stat.c`
 - Modify: fixtures `t_stdio`/`t_file`/`t_dirs` windows lines; `test/freestanding/posix_selftest.c` (the windows branches of the files/env/dir/stat groups - the LLP64 header guards landed in the Task 2 fix round)
 - Test: stdio/file/dirs/env windows runs + Cyrillic filename
+- Fix round 1 (review): `test/freestanding/check.py` (check_pe parses the two-field `nm -u` PE records - the undefined-symbol gate works again), `test/freestanding/t_dir.c` (the >255-byte UTF-8 name publishes truncated, never empty; readdir sees a renamed file)
 
 **Interfaces:**
 - Produces: stdio via fd table; open/close/lseek/unlink/rename/mkdir/rmdir; opendir/readdir/closedir (Find*FileW); getenv/setenv/unsetenv/environ (GetEnvironmentStringsW); stat/fstat (GetFileInformationByHandle); fsync (FlushFileBuffers); fchmod (no-op 0); fcntl (F_GETFD/F_SETFD/F_GETFL on the fd table); fstat; pipe (CreatePipe); dup2 (DuplicateHandle); setjmp/longjmp (`arch/x86_64_windows/setjmp.S` - win64 callee-saved set).
@@ -99,6 +100,7 @@
 - [ ] **Step 4: pipe/dup2.** CreatePipe + DuplicateHandle; tests without fork.
 - [ ] **Step 5: setjmp.** `arch/x86_64_windows/setjmp.S` (RBX/RBP/RDI/RSI/R12-R15/XMM6-15 + RIP) + t_setjmp check in the fixture.
 - [ ] **Step 6: Gates + commit.** Linux unchanged; windows t_stdio/t_file/t_dirs PASS; `libc: add the windows stdio files and env layer`.
+- [ ] **Step 7 (fix round 1):** case-insensitive env names, '='-record filtering, readdir truncation at the UTF-8 boundary, the check_pe PE parse, F_SETFL/fsync/sysconf errno fixes, the windows stage runs t_stdio/t_file/t_dir/t_setjmp; `libc: fix the windows env lookup and readdir truncation`.
 
 ### Task 5: Time
 
@@ -153,7 +155,7 @@
 
 - [ ] **Step 1: Docs.** Windows target, Wine gate recipe (WINEPREFIX/WINEDEBUG), interop recipe (/mnt/c copy), excluded lines, deviations (named sem_getvalue, nanosleep ms, no signals, poll sockets-only).
 - [ ] **Step 2: CI recipe only.** No workflow change (design 5); record the exact wine-job recipe (apt packages, env, command) for future enablement.
-- [ ] **Step 3: Final gates, sequential.** build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7 (explicit); `check.py --target x86_64-windows` (count recorded); targets_test (6); gen --check; discover; harness; `git diff --check`. Prerequisite (Task 2 fix round): the selftest's windows compile, `run.py --fixture posix_selftest --target x86_64-windows --compile-only` - the ok-line printing itself only counts once Tasks 3-7 own the symbols.
+- [ ] **Step 3: Final gates, sequential.** build; x86 135; aarch64 135; aarch64-none 6; esp32 6; riscv32 7 (explicit); `check.py --target x86_64-windows` (count recorded; since the Task 4 fix round the windows stage also builds and runs t_stdio/t_file/t_dir/t_setjmp, not only t_hello); targets_test (6); gen --check; discover; harness; `git diff --check`. Prerequisite (Task 2 fix round): the selftest's windows compile, `run.py --fixture posix_selftest --target x86_64-windows --compile-only` - the ok-line printing itself only counts once Tasks 3-7 own the symbols.
 - [ ] **Step 4: Interop control.** ALL `t_*.exe` + `posix_selftest.exe` copied to /mnt/c and run via cmd.exe; outputs compared to Wine; divergences -> blocker unless in the documented tolerance list (Sleep granularity, QPC).
 - [ ] **Step 5: Commit.** `docs: record the s8 windows layer`.
 

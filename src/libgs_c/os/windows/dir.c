@@ -28,6 +28,9 @@
 #define GS_DT_DIR 4u
 #define GS_DT_REG 8u
 
+/* The stack buffer one path conversion uses: 1024 UTF-16 units; a
+ * longer path fails EINVAL - the errno set has no ENAMETOOLONG
+ * (design 4.4 maps unknown names to the codes we have). */
 #define GS_WIN_PATH_CHARS 1024
 
 struct gs_dir {
@@ -37,14 +40,58 @@ struct gs_dir {
     struct dirent entry;
 };
 
+/* The find-data name into d_name. The buffer holds 255 usable bytes
+ * and a legal Windows name can need more UTF-8 than that (128 Cyrillic
+ * characters are 256 bytes); the converter answers 0 on the overflow
+ * and leaves the buffer unusable, so the fitting prefix is found by
+ * bisecting over the source length. The record is never lost: it
+ * publishes truncated at a code-point boundary instead of the empty
+ * name the overflow used to produce (review I2, fix round 1). */
+static int fill_name(DIR *dir) {
+    char *dst = dir->entry.d_name;
+    int cap = (int)sizeof dir->entry.d_name - 1;
+    int n = gs_win_utf16_to_utf8(dir->data.name, -1, dst, cap);
+    if (n > 0) {
+        return n;
+    }
+    int chars = 0;
+    while (dir->data.name[chars]) {
+        chars++;
+    }
+    int lo = 1, hi = chars, best = 0;
+    /* A single UTF-16 unit is at most 4 UTF-8 bytes, so one unit always
+     * fits: the record cannot come out empty. */
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        int got = gs_win_utf16_to_utf8(dir->data.name, mid, dst, cap);
+        if (got > 0) {
+            best = mid;
+            n = got;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    /* Never split a surrogate pair: a trailing high surrogate whose low
+     * half fell outside the prefix converts to U+FFFD, so back off one
+     * unit and reconvert. */
+    if (best > 1) {
+        WCHAR last = dir->data.name[best - 1];
+        if (last >= 0xD800 && last <= 0xDBFF) {
+            n = gs_win_utf16_to_utf8(dir->data.name, best - 1, dst, cap);
+            best--;
+        }
+    }
+    return best > 0 ? n : 0;
+}
+
 static void fill_entry(DIR *dir) {
     dir->entry.d_ino = 0;
     dir->entry.d_off = 0;
     dir->entry.d_reclen = (unsigned short)sizeof(struct dirent);
     dir->entry.d_type = (dir->data.attributes & FILE_ATTRIBUTE_DIRECTORY)
         ? GS_DT_DIR : GS_DT_REG;
-    int n = gs_win_utf16_to_utf8(dir->data.name, -1, dir->entry.d_name,
-                                 (int)sizeof dir->entry.d_name - 1);
+    int n = fill_name(dir);
     if (n < 0) {
         n = 0;
     }
@@ -76,6 +123,9 @@ DIR *opendir(const char *path) {
     }
     dir->find = FindFirstFileW(pattern, &dir->data);
     if (dir->find == INVALID_HANDLE_VALUE) {
+        /* A regular file (or missing directory) fails here; the error
+         * maps to EACCES - the S8 errno set has no ENOTDIR, and S8
+         * reads directory contents only through opendir (review m5). */
         errno = gs_win_error_to_errno(GetLastError());
         free(dir);
         return 0;

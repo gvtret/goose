@@ -149,19 +149,9 @@ int gs_win_fd_set_fdflags(int fd, int flags)
     return rc;
 }
 
-/* The F_SETFL status word (F_GETFL rides gs_win_fd_get). */
-int gs_win_fd_set_flags(int fd, int flags)
-{
-    int rc = -1;
-    if (fd < 0 || fd >= GS_WIN_FD_MAX) return -1;
-    gs_win_fd_acquire();
-    if (gs_win_fd_table[fd].kind != GS_WIN_FD_CLOSED) {
-        gs_win_fd_table[fd].flags = flags;
-        rc = 0;
-    }
-    gs_win_fd_release();
-    return rc;
-}
+/* The F_SETFL status word was dropped with the F_SETFL refusal of
+ * stat.c (fix round 1, review m3): the open-time flags live in the
+ * table and are read back by F_GETFL, but never rewritten. */
 
 /* Initialise the standard fds from GetStdHandle. A NULL or
  * INVALID_HANDLE_VALUE handle leaves that fd closed. The lock keeps the

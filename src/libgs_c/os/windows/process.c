@@ -44,8 +44,11 @@ long sysconf(int name) {
         return info.number_of_processors > 0
             ? (long)info.number_of_processors : 1;
     }
-    /* Unsupported names behave like the linux sysconf: -1, errno
-     * untouched. */
+    /* Unsupported names fail with EINVAL, as design 3.1 states ("the
+     * rest - EINVAL"); the linux sysconf keeps its own -1-untouched
+     * convention, parity is intentionally not carried over here
+     * (review m8, fix round 1). */
+    errno = EINVAL;
     return -1;
 }
 

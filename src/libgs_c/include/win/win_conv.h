@@ -22,8 +22,12 @@ int gs_win_utf8_to_utf16(const char *src, int src_bytes, WCHAR *dst,
                          int dst_chars);
 
 /* UTF-16 -> UTF-8: src_chars units (a negative count means "up to the
- * NUL"), dst_bytes capacity, the result is NUL-terminated when the
- * input was. Returns the bytes written, 0 on failure. */
+ * NUL"), dst_bytes capacity. Returns the bytes written, 0 on failure.
+ * No terminator is written: an explicit-length input converts verbatim
+ * and the caller NUL-terminates what it owns - the same rule the
+ * implementation comments in conv.c (fix round 1: the comment used to
+ * promise a terminator "when the input carried one", which only the
+ * negative-count form could ever deliver). */
 int gs_win_utf16_to_utf8(const WCHAR *src, int src_chars, char *dst,
                          int dst_bytes);
 

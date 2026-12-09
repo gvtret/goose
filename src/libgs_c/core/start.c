@@ -74,8 +74,11 @@ void __gs_start_c(int argc, char **argv, char **envp,
 static ULONG_PTR gs_win_stack_lo;
 static ULONG_PTR gs_win_stack_hi;
 
-unsigned long __gs_main_stack_size(void) {
-    return (unsigned long)(gs_win_stack_hi - gs_win_stack_lo);
+/* unsigned long long, not unsigned long: on LLP64 a C unsigned long is
+ * 32 bits while the reserve difference is a 64-bit ULONG_PTR, so a
+ * reserve above 4 GiB would truncate (review m7, fix round 1). */
+unsigned long long __gs_main_stack_size(void) {
+    return (unsigned long long)(gs_win_stack_hi - gs_win_stack_lo);
 }
 
 void __gs_start_c(int argc, char **argv, char **envp,

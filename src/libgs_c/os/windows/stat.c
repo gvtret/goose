@@ -20,6 +20,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+/* The stack buffer one path conversion uses: 1024 UTF-16 units; a
+ * longer path fails EINVAL - the errno set has no ENAMETOOLONG
+ * (design 4.4 maps unknown names to the codes we have). */
 #define GS_WIN_PATH_CHARS 1024
 
 /* FILETIME counts 100ns units from 1601-01-01; Unix from 1970-01-01:
@@ -129,6 +132,13 @@ int fsync(int fd) {
         errno = EBADF;
         return -1;
     }
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        /* FlushFileBuffers on a pipe or console answers
+         * ERROR_INVALID_HANDLE; POSIX asks EINVAL for a descriptor
+         * whose buffers cannot be flushed (review m4, fix round 1). */
+        errno = EINVAL;
+        return -1;
+    }
     if (!FlushFileBuffers(h)) {
         errno = gs_win_error_to_errno(GetLastError());
         return -1;
@@ -171,11 +181,15 @@ int fcntl(int fd, int command, ...) {
         return flags;
     }
     case F_SETFL:
-        if (gs_win_fd_set_flags(fd, value)) {
-            errno = EBADF;
-            return -1;
-        }
-        return 0;
+        /* Honest refusal (review m3, fix round 1): the status word is
+         * consumed at open - O_APPEND moves the position to the end
+         * once, O_* map to the CreateFileW arguments - so a post-open
+         * flag change would silently not take effect. POSIX allows
+         * EINVAL for an unsupported F_SETFL; F_GETFL still reports the
+         * open-time word. */
+        (void)value;
+        errno = EINVAL;
+        return -1;
     default:
         errno = EINVAL;
         return -1;

@@ -83,7 +83,8 @@ int gs_win_fd_is_console(int fd);
 int gs_win_fd_put(int fd, HANDLE handle, int kind, int flags);
 int gs_win_fd_get_fdflags(int fd, int *out);
 int gs_win_fd_set_fdflags(int fd, int flags);
-int gs_win_fd_set_flags(int fd, int flags);
+/* The F_SETFL status word has no setter (fix round 1, review m3):
+ * F_GETFL rides gs_win_fd_get, the word is never rewritten. */
 
 /* The stack limits of the calling thread (Win8+). The Win32 signature is
  * two out-pointers, LowLimit and HighLimit; a stack size is their

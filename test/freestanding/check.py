@@ -588,22 +588,39 @@ def check_pe(path, spec):
     # the image's section symbols (U .text) are linker markers with no
     # definition anywhere: they resolve inside the link.
     archive_defined = set()
-    proc_def = run([nm_for(spec), "-g", "--defined-only",
+    proc_def = run([nm_for(spec), "--defined-only",
                     targets.libc_dir(spec["name"]) + "/libgs_c.a"])
     for line in proc_def.stdout.splitlines():
         fields = line.split()
         if len(fields) == 3:
             archive_defined.add(fields[2])
     markers = {"_pei386_runtime_relocator"}
+    # `nm -u` on a PE prints no address: the symbol is the LAST field of
+    # a two-field line ("U .text", "U _Exit"), unlike the ELF three-field
+    # records the archive pass above reads. Two fields is the minimum,
+    # so every undefined record is checked (fix round 1: the old
+    # len(fields) < 3 skip threw away all of them and gated nothing).
+    # The archive pass reads --defined-only WITHOUT -g: mingw keeps the
+    # cross-section references of -ffunction-sections objects visible as
+    # U records in the final image, including references to a static
+    # function (U gs_env_name_eq), so the must-define set has to carry
+    # local symbols too.
     for line in proc.stdout.splitlines():
         fields = line.split()
-        if len(fields) < 3:
+        if len(fields) < 2:
             continue
-        name = fields[2]
+        name = fields[-1]
         if name in markers or name in archive_defined:
             continue
-        if name.startswith("___") or name.startswith("__bss_") \
-                or name in ("__end__", ".text"):
+        # Section symbols and the image bounds markers resolve inside
+        # the link.
+        if name.startswith("__bss_") or name in (".text", "__end__"):
+            continue
+        # The weak-underscore CRT markers mingw ld emits beside its
+        # runtime machinery, enumerated one by one: a blanket "___"
+        # prefix rule would pass any missing ___* symbol (fix round 1).
+        if name.startswith(("___crt_", "___tls_", "___RUNTIME_",
+                            "___chkstk_ms")):
             continue
         require(False, "undefined symbols remain:\n" + proc.stdout)
     proc = run([dis, "-d", path])
@@ -633,9 +650,11 @@ def check_windows_archive(lib_dir, spec):
 def windows_check(spec):
     """The windows acceptance at the layer's current stage: the
     artifacts are in place, the archive carries the emutls provider,
-    and t_hello builds as a PE32+ console image with only the allowed
-    imports and runs under wine. The owning tasks grow it fixture by
-    fixture; the final regression runs it whole (Task 8)."""
+    and the fixture set builds as PE32+ console images with only the
+    allowed imports and runs under wine. Fix round 1 (review m11)
+    grows the stage to the five fixtures the S8 tasks have proven on
+    Wine and real Windows; the owning tasks grow it further, and the
+    final regression runs it whole (Task 8)."""
     lib_dir = targets.libc_dir(spec["name"])
     for name in ("libgs_c.a", "crt0.o", "libgs_c.sym"):
         require(os.path.isfile(os.path.join(lib_dir, name)),
@@ -644,14 +663,15 @@ def windows_check(spec):
                 "and build the library first")
     check_windows_archive(lib_dir, spec)
     with tempfile.TemporaryDirectory(prefix="gs-win-") as tmp:
-        exe = os.path.join(tmp, "t_hello.exe")
-        proc = run([sys.executable, RUN, "--fixture", "t_hello",
-                    "--target", spec["name"], "--exe", exe, "--check-elf"],
-                   timeout=300)
-        require(proc.returncode == 0,
-                "t_hello failed:\n%s%s" % (proc.stdout, proc.stderr))
-        print(proc.stdout, end="")
-        check_pe(exe, spec)
+        for name in ("t_hello", "t_stdio", "t_file", "t_dir", "t_setjmp"):
+            exe = os.path.join(tmp, name + ".exe")
+            proc = run([sys.executable, RUN, "--fixture", name,
+                        "--target", spec["name"], "--exe", exe,
+                        "--check-elf"], timeout=300)
+            require(proc.returncode == 0,
+                    "%s failed:\n%s%s" % (name, proc.stdout, proc.stderr))
+            print(proc.stdout, end="")
+            check_pe(exe, spec)
     print("PASS freestanding acceptance")
     return 0
 

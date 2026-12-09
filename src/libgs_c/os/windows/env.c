@@ -5,7 +5,9 @@
  * SetEnvironmentVariableW keeps the process environment itself in
  * sync. The array semantics - overwrite, EINVAL on a name carrying
  * '=', bounded leak of replaced strings - are ported from
- * os/linux/env.c, whose commentary this file follows.
+ * os/linux/env.c, whose commentary this file follows; the one
+ * deliberate departure is the case-insensitive name match (the
+ * gs_env_name_eq commentary).
  */
 #include <win/win_base.h>
 #include <win/win_conv.h>
@@ -44,6 +46,14 @@ void gs_win_env_init(void) {
     for (const WCHAR *p = block; *p; ) {
         int chars = 0;
         while (p[chars]) chars++;
+        /* The block hides the drive records ("=C:=C:\...") behind a
+         * leading '=': they are not environment variables (a POSIX
+         * name cannot carry '='), so they never reach the vector and
+         * getenv("") cannot answer them (review m1, fix round 1). */
+        if (p[0] == L'=') {
+            p += chars + 1;
+            continue;
+        }
         int need = WideCharToMultiByte(CP_UTF8, 0, p, chars, 0, 0, 0, 0);
         char *s = 0;
         if (need > 0) {
@@ -72,13 +82,40 @@ void gs_win_env_init(void) {
     env_array = vec;
 }
 
+/* Windows variable names are case-insensitive (within the ASCII
+ * range), unlike the byte-compared values: one matcher serves getenv,
+ * setenv and unsetenv, so a lookup of "PATH" finds the process's
+ * "Path" entry and a setenv replaces it instead of appending a second
+ * record (review I3, fix round 1). The vector keeps the spelling the
+ * process environment already had. */
+static int gs_env_name_eq(const char *entry, const char *name,
+                          size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        char a = entry[i];
+        char b = name[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (char)(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return 0;
+        }
+    }
+    return entry[len] == '=';
+}
+
 char *getenv(const char *name) {
-    if (!environ || !name) {
+    /* An empty name is NULL like on Linux/glibc and musl: the hidden
+     * '='-prefixed records of the Windows block are filtered at init
+     * (review m1, fix round 1). */
+    if (!environ || !name || !*name) {
         return 0;
     }
     size_t len = strlen(name);
     for (char **entry = environ; *entry; entry++) {
-        if (!strncmp(*entry, name, len) && (*entry)[len] == '=') {
+        if (gs_env_name_eq(*entry, name, len)) {
             return *entry + len + 1;
         }
     }
@@ -97,7 +134,7 @@ int setenv(const char *name, const char *value, int overwrite) {
     int found = -1;
     if (environ) {
         for (char **e = environ; *e; e++, count++) {
-            if (!strncmp(*e, name, nlen) && (*e)[nlen] == '=') {
+            if (gs_env_name_eq(*e, name, nlen)) {
                 found = (int)count;
                 break;
             }
@@ -177,8 +214,7 @@ int unsetenv(const char *name) {
      * NOT freed, matching os/linux/env.c and musl behaviour (bounded
      * leak by the number of modifications). */
     for (size_t read = 0; environ[read]; read++) {
-        if (!strncmp(environ[read], name, nlen) &&
-            environ[read][nlen] == '=') {
+        if (gs_env_name_eq(environ[read], name, nlen)) {
             continue;
         }
         environ[write++] = environ[read];

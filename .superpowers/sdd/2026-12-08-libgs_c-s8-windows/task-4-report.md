@@ -305,3 +305,152 @@ windows, не может попасть ни в POSIX_SYMBOLS (Linux-прого�
   гарантируется (вне S8).
 - rename между томами не поддерживается (MoveFileExW без COPY) - EINVAL/EIO.
 - Wine-флейки свежих префиксов - окружение, не дельта.
+
+## Fix round 1 (2026-12-10)
+
+Закрыты все находки ревью: I1-I3 и m1-m11 (без m9 - отклонение задокументировано,
+и m12 - осознанное ограничение). Один коммит
+`libc: fix the windows env lookup and readdir truncation`; план обновлён
+(Task 4: Files/шаг 7 - check_pe и long-name тест; Task 8: шаг 3 - windows-этап
+гоняет t_stdio/t_file/t_dir/t_setjmp).
+
+### I1: check_pe снова проверяет неопределённые символы
+
+Правка `test/freestanding/check.py`:
+
+- `nm -u` PE-образа печатает **два** поля (`U .text`), имя - последнее:
+  `if len(fields) < 2: continue; name = fields[-1]` (старый `len < 3` +
+  `fields[2]` отбрасывал все строки - гейт был слеп).
+- Префиксное `startswith("___")` заменено на явный список маркеров
+  (`___crt_`, `___tls_`, `___RUNTIME_`, `___chkstk_ms`), остальное -
+  `__bss_*`, `.text`, `__end__`, `_pei386_runtime_relocator` и символы архива.
+- Проход архива читает `nm --defined-only` **без `-g`**: mingw в
+  финальном образе оставляет видимыми перекрёстные ссылки
+  `-ffunction-sections`-объектов, включая ссылки на static-функции
+  (`U gs_env_name_eq` при статическом определении в env.c.o) - набор
+  «должен быть определён» обязан нести и локальные символы. Это
+  всплыло на гейте (см. ниже) и не совпадает с рекомендацией ревью
+  буквально - отклонение зафиксировано здесь.
+
+Мутационное доказательство (проба `m4probe.py`: `check.run` патчится только
+для `nm -u`, синтетический вывод подаётся в настоящий `check_pe` на реальном
+`t_hello.exe`):
+
+```
+pre-fix  (a0d4c1c5): ACCEPTED (with-bogus)   <- слепой гейт, RED
+                     ACCEPTED (clean)
+post-fix:            REJECTED (with-bogus): undefined symbols remain:
+                     ACCEPTED (clean)
+```
+
+Позитивный контроль: реальный `check_pe` на пяти свежих образах - в составе
+гейта `check.py --target x86_64-windows` (rc 0), каждый exe проверен.
+
+### I2: readdir публикует длинное имя усечённым по границе UTF-8
+
+- `dir.c`: старый guard `n < 0` был мёртв (конверсия отвечает 0 при
+  нехватке буфера) - запись выходила с пустым `d_name`. Новый
+  `fill_name`: конверсия всего имени; при 0 - бисекция по длине
+  источника (максимальный префикс, влезающий в 255 байт), отступ на
+  единицу назад, если префикс кончается старшим суррогатом. Одно
+  UTF-16-условие всегда влезает, запись не бывает пустой. Документировано
+  в комментарии.
+- `t_dir.c`: тест `long_name` - имя `t_dir-` + 128x U+0430 + `.tmp`
+  (266 байт UTF-8, 138 UTF-16-условий). На реальном Windows создаётся
+  (NTFS-лимит компонента 255 UTF-16-условий); readdir обязан вернуть
+  не пустую запись, префикс имени длиной >= 127, при усечении -
+  завершающийся трейл-байтом U+0430 (0xb0). На Wine файл создать нельзя
+  (хост ext4 ограничивает компонент 255 байтами) - тест молча проходит
+  мимо (документировано в комментарии), truncation-ветку гоняет только
+  interop-контроль.
+- m10: после rename фикстура дополнительно проверяет readdir нового
+  имени (`scan`-хелпер переиспользован).
+
+Interрop-проба `probe_long.exe` (реальный Windows 10, `C:\Users\trgv\s8t4fx`):
+
+```
+pre-fix  t_dir.exe : exit 52 (длинное имя создано, запись пустая)  RED
+post-fix t_dir.exe : exit 0
+post-fix probe_long: open rc=3, full_len=266, empty_records=0,
+                     match=1, match_len=254, ok long name probe
+```
+
+254 = 127 символов U+0430, конец на границе кодовой точки. Примечание:
+`boundary=0` в выводе - дефект формулы самой пробы (она проверяла, что
+СЛЕДУЮЩИЙ байт - continuation; после полного трейл-байта идёт лид);
+граничность гарантирует условие в матчере (`d_name[len-1] == 0xb0`),
+на котором построен match=1. Под Wine `probe_long`: `open rc=-1`,
+exit 1 (ожидаемый skip, задокументирован).
+
+### I3 + m1: env
+
+`env.c`: один матчер имени `gs_env_name_eq` (ASCII-fold) для
+getenv/setenv/unsetenv; значения сравниваются байт в байт; setenv
+заменяет регистронезависимый матч вместо добавления второй записи;
+`getenv("")` и `getenv(NULL)` -> NULL; записи блока с ведущим `=`
+(`=C:=...`) не попадают в `environ`. Решение задокументировано в
+комментарии файла и в заголовке (отступление от os/linux/env.c).
+
+Проба `probe_env.c` (16 проверок; собрана профилем фикстур):
+
+```
+pre-fix, Wine              : FAIL env probe (5)  <- регистрозависимые проверки
+pre-fix, реальный Windows  : FAIL env probe (10), exit 1:
+    FAIL: getenv PATH (initial, real case Path)   <- реестр хранит Path
+    FAIL: overwrite=1 replaced, not appended
+    FAIL: getenv empty name is NULL               <- отвечала "=C:=..."
+    FAIL: no '='-prefixed entries in environ
+post-fix, Wine             : ok env probe (16/16), exit 0
+post-fix, реальный Windows : ok env probe (16/16), exit 0
+```
+
+Первая pre-fix версия пробы (без guard-а NULL) падала page fault-ом на
+`strcmp(NULL, ...)` - подтверждает серьёзность I3; финальная версия
+пробы guard-ит NULL и на pre-fix даёт чистые FAIL-строки.
+
+### Minors
+
+- m2: комментарий `win_conv.h` для `gs_win_utf16_to_utf8` приведён к
+  поведению conv.c (явная длина - без терминатора, терминирует
+  вызывающий).
+- m3: `fcntl(fd, F_SETFL, ...)` -> -1/EINVAL с комментарием (флаг
+  читается при open: O_APPEND двигает позицию один раз; post-open
+  изменение молча не сработало бы). `gs_win_fd_set_flags` удалена из
+  fd.c и win_base.h (стала мёртвой), вместо неё - объясняющий комментарий.
+- m4: fsync не-дискового хэндла -> EINVAL (GetFileType != FILE_TYPE_DISK),
+  POSIX-код вместо EBADF от FlushFileBuffers.
+- m5: комментарии у open (каталог -> EACCES: нет FILE_FLAG_BACKUP_SEMANTICS)
+  и opendir (файл -> EACCES: ENOTDIR в наборе errno нет) в file.c/dir.c.
+- m6: лимит 1024 UTF-16-условий назван `GS_WIN_PATH_CHARS` с комментарием
+  в dir.c и stat.c (в file.c был).
+- m7: `__gs_main_stack_size` -> `unsigned long long` (start.c, internal.h);
+  комментарий про LLP64-усечение > 4 ГиБ.
+- m8: sysconf с неизвестным именем -> -1/EINVAL (дизайн 3.1); паритет с
+  linux снят явно в комментарии.
+- m11: `check.py --target x86_64-windows` строит, гоняет под Wine и
+  прогоняет check_pe для t_hello, t_stdio, t_file, t_dir, t_setjmp.
+- m9/m12: без изменений (отклонения задокументированы ревью).
+
+### Гейты (последовательно, все rc 0)
+
+| Команда | Результат |
+|---|---|
+| `cmake --build build -j8` | rc 0, без предупреждений |
+| `check.py --exe build/goose` | 135 PASS |
+| `check.py --target aarch64-linux` | 135 PASS |
+| `check.py --target aarch64-none` | 6 PASS |
+| `check.py --target x86_64-windows` | 7 PASS: архив, t_hello, t_stdio, t_file, t_dir, t_setjmp (+ check_pe на каждом), acceptance |
+| `targets_test.py` | 8 PASS (строк 8, а не 6 - предсуществующее расхождение, отмечено ревью) |
+| `gen_targets.py --check` | rc 0 |
+| `libc_discover_test.py` | 12 PASS |
+| `harness_target_test.py` | 6 PASS |
+| `git diff --check` | пусто |
+
+### Замечания
+
+- Пробы и мутационный скрипт лежат вне дерева: `/tmp/opencode/p4fx`
+  (`m4probe.py`, `probe_env.c`, `probe_long.c`, `build_probe.py` - сборка
+  тем же профилем, что у фикстур). В дерево не попадают.
+- Промежуточный сбой гейта windows (U `gs_env_name_eq` на свежесобранном
+  t_stdio) - не дефект слоя: гейт честно поймал то, что проход архива
+  с `-g` не видел локальных символов. Исправление вошло в правку I1.
