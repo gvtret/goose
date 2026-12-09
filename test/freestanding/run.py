@@ -159,6 +159,7 @@ WINDOWS_EXPECTED = {
     "t_mem": "ok mem\nok windows: fd churn\n",
     "t_dir": "ok windows: unicode path\nok dir\n",
     "t_setjmp": "ok setjmp\nok windows: setjmp\n",
+    "t_time": "ok time\nok windows: time\n",
 }
 
 GOOSE_EXPECTED = {

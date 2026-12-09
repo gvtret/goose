@@ -56,8 +56,29 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES attrs, size_t stack_size,
 DWORD WINAPI WaitForSingleObject(HANDLE handle, DWORD milliseconds);
 BOOL WINAPI CloseHandle(HANDLE handle);
 
+/* LARGE_INTEGER and FILETIME (moved up from the Task 4 block when the
+ * time prototypes needed them; same layout). */
+typedef unsigned short WORD;
+typedef size_t DWORD_PTR;
+typedef union {
+    struct {
+        DWORD low;
+        DWORD high;
+    } u;
+    long long quad;
+} LARGE_INTEGER;
+typedef struct {
+    DWORD low;
+    DWORD high;
+} FILETIME;
+
 /* Sleep: used by the stress test only. */
 void WINAPI Sleep(DWORD milliseconds);
+
+/* High-resolution monotonic clock and wall clock (Task 5). */
+BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER *counter);
+BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER *frequency);
+void WINAPI GetSystemTimePreciseAsFileTime(FILETIME *file_time);
 
 /* fd table API (os/windows/fd.c). The kinds are the public contract of
  * the table: a successful gs_win_fd_get names one of these. */
@@ -138,20 +159,8 @@ BOOL WINAPI TlsFree(DWORD index);
 
 /* ---- Task 4: files, dirs, stat, process, env ----
  * Everything below stays inside kernel32.dll (design S8 4.3). */
-
-typedef unsigned short WORD;
-typedef size_t DWORD_PTR;
-typedef union {
-    struct {
-        DWORD low;
-        DWORD high;
-    } u;
-    long long quad;
-} LARGE_INTEGER;
-typedef struct {
-    DWORD low;
-    DWORD high;
-} FILETIME;
+/* WORD, DWORD_PTR, LARGE_INTEGER and FILETIME are defined earlier
+ * (Task 5 moved them up; kept here as a no-op for compatibility). */
 
 /* File access, share and attribute bits (CreateFileW). */
 #define GENERIC_READ 0x80000000UL

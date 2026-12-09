@@ -19,6 +19,7 @@ int main(void) {
     if (getpid() <= 0) {
         return 4;
     }
+#if !defined(GS_TARGET_WINDOWS)
     if (!getenv("GS_TEST_ENV")) {
         return 5;
     }
@@ -39,6 +40,54 @@ int main(void) {
     if (getrlimit(RLIMIT_STACK, &rl)) {
         return 9;
     }
+#endif
     write(1, "ok time\n", 8);
+#if defined(GS_TARGET_WINDOWS)
+    /* Time layer checks (design S8 4.6, Task 5):
+     * - CLOCK_MONOTONIC: two reads are ordered (never go backwards).
+     * - CLOCK_REALTIME: two reads are consistent (second >= first).
+     * - nanosleep via Sleep: elapsed >= requested, and <= requested +
+     *   2 x granularity + 10 ms (Sleep granularity documented). */
+    struct timespec ma, mb;
+    struct timespec ra, rb;
+    struct timespec rs, re;
+    if (clock_gettime(CLOCK_MONOTONIC, &ma)) {
+        return 10;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &mb)) {
+        return 11;
+    }
+    if (mb.tv_sec < ma.tv_sec ||
+        (mb.tv_sec == ma.tv_sec && mb.tv_nsec < ma.tv_nsec)) {
+        return 12;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &ra)) {
+        return 13;
+    }
+    if (clock_gettime(CLOCK_REALTIME, &rb)) {
+        return 14;
+    }
+    if (rb.tv_sec < ra.tv_sec) {
+        return 15;
+    }
+    const long req_ms = 20;
+    struct timespec req = {0, req_ms * 1000000L};
+    clock_gettime(CLOCK_MONOTONIC, &rs);
+    if (nanosleep(&req, 0)) {
+        return 16;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &re);
+    long elapsed_ms = (re.tv_sec - rs.tv_sec) * 1000L +
+                      (re.tv_nsec - rs.tv_nsec) / 1000000L;
+    if (elapsed_ms < req_ms) {
+        return 17;
+    }
+    /* Sleep granularity: 1 ms nominal, plus one scheduler tick of
+     * tolerance and a 10 ms headroom (brief tolerance formula). */
+    if (elapsed_ms > req_ms + 2 * 1 + 10) {
+        return 18;
+    }
+    write(1, "ok windows: time\n", 17);
+#endif
     return 0;
 }
