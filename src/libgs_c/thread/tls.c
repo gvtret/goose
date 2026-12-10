@@ -253,6 +253,28 @@ void *__gs_tcb_self(void) {
 #endif
 }
 
+/* The monotonic id of the calling thread's record (the lock-owner key
+ * for stdio and anything else that must survive record reuse). Ids are
+ * handed out by this thread alone for its own record, so the load,
+ * the bump and the store need no lock; the counter itself is atomic
+ * because the first id of every thread races at startup. */
+static volatile unsigned long gs_tcb_next_id;
+
+unsigned long __gs_tcb_id(void) {
+    struct gs_tcb *self = __gs_tcb_self();
+    unsigned long id;
+
+    if (!self) {
+        return 0;
+    }
+    id = __atomic_load_n(&self->id, __ATOMIC_RELAXED);
+    if (!id) {
+        id = __atomic_add_fetch(&gs_tcb_next_id, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&self->id, id, __ATOMIC_RELAXED);
+    }
+    return id;
+}
+
 /* The image and gap bytes of the program's TLS block, 0 without TLS. */
 static unsigned long tls_block_bytes(void) {
     const struct gs_tls_image *image = __gs_tls_image();
@@ -327,18 +349,31 @@ void __gs_tls_tcb_free(struct gs_tcb *tcb) {
  * mechanics above do not exist on this target: mingw compiles every
  * __thread variable into __emutls_get_address calls (spike Task 1,
  * section 4 - native PE-TLS is unreachable in this toolchain), so no
- * %fs-based read can work. The main thread has no creator: the first
- * __gs_tcb_self call allocates its record, zero-filled, so the keys
- * start empty and the joinable-exit fields start neutral.
+ * %fs-based read can work. The main thread has no creator: its record
+ * is a static zero-filled object in BSS, so pthread_self() cannot fail
+ * on an allocation (POSIX: pthread_self does not fail) and the keys
+ * start empty, the joinable-exit fields neutral.
  */
 static __thread struct gs_tcb *gs_tcb_cur;
+static struct gs_tcb gs_tcb_main;
 
 void *__gs_tcb_self(void) {
     if (!gs_tcb_cur) {
-        gs_tcb_cur = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-                               sizeof(struct gs_tcb));
+        gs_tcb_cur = &gs_tcb_main;
     }
     return gs_tcb_cur;
+}
+
+static volatile unsigned long gs_tcb_next_id;
+
+unsigned long __gs_tcb_id(void) {
+    struct gs_tcb *self = __gs_tcb_self();
+    unsigned long id = __atomic_load_n(&self->id, __ATOMIC_RELAXED);
+    if (!id) {
+        id = __atomic_add_fetch(&gs_tcb_next_id, 1u, __ATOMIC_RELAXED);
+        __atomic_store_n(&self->id, id, __ATOMIC_RELAXED);
+    }
+    return id;
 }
 
 void __gs_tcb_install(struct gs_tcb *tcb) {

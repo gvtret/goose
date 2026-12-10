@@ -310,6 +310,10 @@ POSIX_SYMBOLS_WINDOWS_EXCLUDED = set([
     "ok termios: cfmakeraw",
     "ok termios: tcgets real",
     "ok sync2: sem cross process",
+    # The windows atexit form (argv[0] re-run mechanics) is deferred to
+    # Task 8 per design 3.3; until it lands the selftest prints this
+    # line only on POSIX.
+    "ok sync2: atexit",
     "ok net: select",
     "ok net: socketpair",
     "ok net: ppoll eintr",

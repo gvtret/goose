@@ -32,6 +32,14 @@ extern unsigned long *__gs_auxv;
 /* The current thread's TCB; valid after __gs_tls_init. */
 void *__gs_tcb_self(void);
 
+/*
+ * The calling thread's monotonic record id: the lock-owner key for
+ * stdio (stdio/file.c) and anything else that must survive record
+ * reuse. Returns 0 without a record (an unbootstrapped thread owns
+ * nothing); assigned ids start at 1, so 0 stays the "no owner" value.
+ */
+unsigned long __gs_tcb_id(void);
+
 /* OS hooks the core allocator uses; the Linux layer implements them. */
 void *gs_os_alloc(size_t size);
 void gs_os_free(void *ptr, size_t size);
@@ -44,9 +52,10 @@ unsigned long long __gs_main_stack_size(void);
 
 /* Relative millisecond count from the clock's now to the absolute
  * deadline (os/windows/pthread.c): 0 when it has passed, INFINITE when
- * the wait cannot time out. The cond timedwait passes CLOCK_MONOTONIC,
- * the unnamed sem timedwait CLOCK_REALTIME - the same clocks the S7
- * futex deadlines were built against. */
+ * the wait cannot time out. The nanosecond remainder rounds up, so a
+ * deadline closer than one millisecond still waits. Callers pass the
+ * clock their deadline was built on: the cond timedwait its cond
+ * clock (realtime by default), the unnamed sem timedwait realtime. */
 unsigned long gs_win_deadline_ms(int clockid,
                                  const struct timespec *deadline);
 #endif

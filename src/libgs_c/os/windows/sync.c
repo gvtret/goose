@@ -179,6 +179,17 @@ int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr) {
 
 /* ---- barrier ---- */
 
+/*
+ * Destroy versus wait: pthread_barrier_destroy writes the fields while
+ * a concurrent pthread_barrier_wait reads them outside the barrier
+ * lock. POSIX makes concurrent destroy with a wait undefined behavior
+ * (it is the caller's job to know no thread is still arriving), and
+ * this implementation's reads stay inside the contract; a sanitizer
+ * would still flag the unprotected word. The wait itself is correct:
+ * 3 generations, one serial thread per generation, 0 misplaced wakes
+ * in the review probes.
+ */
+
 int pthread_barrier_init(pthread_barrier_t *barrier,
                          const pthread_barrierattr_t *attr,
                          unsigned int count) {

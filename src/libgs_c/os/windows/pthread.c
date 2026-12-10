@@ -11,6 +11,11 @@
  * thread until the joiner (or the detached exit path) frees it - that
  * is how the return value and the key values are handed over.
  *
+ * The price of the heap record is that a detached thread frees it and
+ * the allocator can hand the same address out again; lock owners
+ * therefore key on a monotonic id per record (__gs_tcb_id in
+ * thread/tls.c), never on address equality (stdio/file.c).
+ *
  * Handle ownership: a worker's CreateThread HANDLE is closed exactly
  * once - by its creator (detached at create), by the detacher, or by
  * the joiner after the wait. pthread_join holds the join-in-progress
@@ -26,6 +31,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <win/win_base.h>
 
@@ -39,9 +45,8 @@
 #define GS_MIN_STACK_SIZE 16384ul
 #define GS_FALLBACK_STACK_SIZE (8ul * 1024ul * 1024ul)
 
-/* POSIX bounds the passes of a destructor that re-registers its value,
- * same bound as thread/sync.c (the destructor runner is there). */
-#define GS_DESTRUCTOR_PASSES 4
+/* POSIX bounds the passes of a destructor that re-registers its value;
+ * the bound and the destructor runner live in os/windows/sync.c. */
 
 /* Once states: the initializer has not run / has run. The windows once
  * control serializes the initializer on its SRW lock, so no third
@@ -50,6 +55,18 @@
 
 /* Serializes the exit decision with pthread_detach and pthread_join. */
 static SRWLOCK gs_exit_lock;
+
+/* The live-thread counter (design S8 4.7, POSIX exit semantics): one
+ * increment per created worker, one decrement per worker exit. The
+ * last thread out decides how the process ends - when the counter
+ * reaches zero, that exit is the process exit and must run the
+ * exit(0) semantics (atexit handlers, stdio flush, ExitProcess), not
+ * the bare ExitThread, which would skip both. The main thread does
+ * not count: it is the process's own start-up thread, so a plain
+ * return from main or exit() remains the primary exit path, and a
+ * pthread_exit in the main thread with live workers just ends that
+ * thread (the last worker then performs the exit(0) semantics). */
+static volatile LONG gs_threads_live = 1;
 
 /* The key table: one destructor and one used flag per key index. The
  * flags, not the pointers, tell a free slot from a key that was
@@ -137,6 +154,8 @@ static DWORD WINAPI gs_thread_trampoline(void *arg) {
     __gs_tcb_install(tcb);
     void *result = tcb->win_start(tcb->win_arg);
     gs_thread_finalize(result);
+    /* gs_thread_finalize never returns: it ends the thread itself,
+     * with the exit(0) semantics when this was the last thread. */
     ExitThread(0);
 }
 
@@ -167,15 +186,23 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     tcb->win_arg = arg;
     /* The detached mark must be set before CreateThread: the exit path
      * reads it, and a detached-at-create handle is closed here instead
-     * of being stored for a joiner that will never come. */
+     * of being stored for a joiner that will never come. The counter
+     * increments before the create for the same reason: a worker can
+     * run to its exit and decrement before this call gets scheduled
+     * again, and a decrement to zero must see the thread it counts. */
     tcb->detached = detachstate == PTHREAD_CREATE_DETACHED;
+    __sync_add_and_fetch(&gs_threads_live, 1);
     HANDLE handle = CreateThread(0, stack_size, gs_thread_trampoline,
                                  tcb, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
     if (!handle) {
+        __sync_sub_and_fetch(&gs_threads_live, 1);
         HeapFree(GetProcessHeap(), 0, tcb);
         return GS_EAGAIN;
     }
-    if (tcb->detached) {
+    /* detachstate, never tcb->detached: a detached worker can free its
+     * record before this line runs, and the field would be a read (or
+     * worse, a store through tcb->win_handle) of freed memory. */
+    if (detachstate == PTHREAD_CREATE_DETACHED) {
         CloseHandle(handle);
     } else {
         tcb->win_handle = handle;
@@ -213,13 +240,14 @@ int pthread_join(pthread_t thread, void **retval) {
      * detach into the same EINVAL a second join deserves. */
     tcb->detached = 1;
     ReleaseSRWLockExclusive(&gs_exit_lock);
-    if (!result) {
-        if (retval) {
-            *retval = value;
-        }
-        CloseHandle(handle);
-        HeapFree(GetProcessHeap(), 0, tcb);
+    /* The handle and the record belong to the (only) joiner on every
+     * path: hand them back even when the wait failed, or both would
+     * leak - nobody else may touch them after the spent mark above. */
+    if (!result && retval) {
+        *retval = value;
     }
+    CloseHandle(handle);
+    HeapFree(GetProcessHeap(), 0, tcb);
     return result;
 }
 
@@ -269,11 +297,22 @@ int pthread_equal(pthread_t thread1, pthread_t thread2) {
 
 /* The common tail of pthread_exit and the trampoline: store the return
  * value, run the key destructors while the thread can still call
- * pthread_getspecific, flush the allocator cache (design 4.7: the
- * windows pthread_exit flushes the tcache before ExitThread), then
- * make the exit decision under the exit lock. A detached thread frees
- * its own record; a joinable one leaves it - and the handle - to the
- * joiner or to a later pthread_detach. */
+ * pthread_getspecific, then make the exit decision under the exit lock.
+ * A detached thread frees its own record; a joinable one leaves it -
+ * and the handle - to the joiner or to a later pthread_detach.
+ *
+ * The allocator hook runs here for interface parity with the Linux
+ * layer: on windows it is a no-op, because the per-thread allocator
+ * cache is built only on __linux__ (core/malloc.c) - there is no
+ * thread cache to flush and nothing to leak on this target. The
+ * windows allocator always takes the global heap lock.
+ *
+ * Exit semantics (POSIX): when the last thread terminates, the process
+ * ends as if exit(0) had been called; when the main thread calls
+ * pthread_exit with workers alive, only that thread ends (ExitThread)
+ * and the workers carry on. The live-thread counter tells the two
+ * cases apart: a decrement to zero performs the exit(0) semantics -
+ * atexit handlers, stdio flush, ExitProcess (os/windows/syscalls.c). */
 static _Noreturn void gs_thread_finalize(void *retval) {
     struct gs_tcb *tcb = (struct gs_tcb *)__gs_tcb_self();
 
@@ -282,6 +321,7 @@ static _Noreturn void gs_thread_finalize(void *retval) {
     }
     __gs_key_run_destructors(tcb);
     __gs_malloc_thread_cleanup();
+    LONG left = __sync_sub_and_fetch(&gs_threads_live, 1);
     int self_release = 0;
     if (tcb) {
         AcquireSRWLockExclusive(&gs_exit_lock);
@@ -291,6 +331,12 @@ static _Noreturn void gs_thread_finalize(void *retval) {
     }
     if (self_release) {
         HeapFree(GetProcessHeap(), 0, tcb);
+    }
+    if (left == 0) {
+        /* Last thread: the process exit must run the exit(0)
+         * semantics, POSIX does not leave the atexit handlers and
+         * the buffered stdio behind. */
+        exit(0);
     }
     ExitThread(0);
 }
@@ -352,29 +398,32 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex) {
 /* ---- condition variables ---- */
 
 /*
- * The clock question: SleepConditionVariableSRW measures its timeout on
- * the monotonic clock in whole milliseconds, so the windows cond has
- * one clock - the monotonic one. pthread_condattr_setclock accepts
- * CLOCK_MONOTONIC and rejects everything else, including CLOCK_REALTIME
- * (a deadline built against the wall clock would expire at the wrong
- * moment). pthread_cond_timedwait converts the absolute monotonic
- * deadline into a relative millisecond count against QPC; the ms
- * granularity is the documented deviation from the S7 nanosecond
- * futex deadlines (design S8 4.7). A statically initialized cond
- * carries clockid 0; the wait functions only read the clock field for
- * timedwait and treat 0 like CLOCK_MONOTONIC, since the clock field
- * only ever records what the attr protocol put there.
+ * The clock question: SleepConditionVariableSRW takes a relative
+ * millisecond timeout, so the wait converts the caller's absolute
+ * deadline into "deadline minus now" against the cond's own clock -
+ * gs_win_deadline_ms handles any clock_gettime clock. The default and
+ * the condattr default are CLOCK_REALTIME, as POSIX requires (the
+ * portable pthread_cond_init(&c, 0) + clock_gettime(CLOCK_REALTIME)
+ * + pthread_cond_timedwait pattern must not expire early, which a
+ * monotonic reading of a realtime deadline would do);
+ * pthread_condattr_setclock accepts CLOCK_MONOTONIC and CLOCK_REALTIME.
+ * The millisecond granularity is the documented deviation from the S7
+ * nanosecond futex deadlines (design S8 4.7). A statically initialized
+ * cond carries clockid 0; the wait functions read the field only in
+ * timedwait and treat 0 like CLOCK_REALTIME, since the field only ever
+ * records what the attr protocol put there.
  */
 
 int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr) {
     if (!cond) {
         return EINVAL;
     }
-    if (attr && attr->clockid != CLOCK_MONOTONIC) {
+    int clockid = attr ? attr->clockid : CLOCK_REALTIME;
+    if (clockid != CLOCK_MONOTONIC && clockid != CLOCK_REALTIME) {
         return EINVAL;
     }
     InitializeConditionVariable((CONDITION_VARIABLE *)&cond->cv);
-    cond->clockid = CLOCK_MONOTONIC;
+    cond->clockid = clockid;
     return 0;
 }
 
@@ -395,26 +444,33 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
     }
     /* SleepConditionVariableSRW releases the mutex, sleeps and
      * re-acquires it before returning; the caller's predicate check
-     * stays the lost-wakeup guard, as with any CV. */
-    SleepConditionVariableSRW((CONDITION_VARIABLE *)&cond->cv,
-                              (SRWLOCK *)&mutex->srw, INFINITE, 0);
-    return 0;
+     * stays the lost-wakeup guard, as with any CV. A FALSE from an
+     * INFINITE wait is not a wake: the object is broken, report the
+     * error instead of pretending the predicate may have fired. */
+    BOOL woke = SleepConditionVariableSRW((CONDITION_VARIABLE *)&cond->cv,
+                                          (SRWLOCK *)&mutex->srw, INFINITE,
+                                          0);
+    return woke ? 0 : EINVAL;
 }
 
 /* A relative millisecond count from the clock's now to the absolute
  * deadline: 0 when it has already passed, bounded by INFINITE (the
- * wait calls take a DWORD). Shared with os/windows/sem.c. */
+ * wait calls take a DWORD). The remainder under one millisecond is
+ * kept - the nanoseconds round up - so a deadline closer than 1 ms
+ * still waits instead of expiring on the spot. Shared with
+ * os/windows/sem.c. */
 unsigned long gs_win_deadline_ms(int clockid,
                                  const struct timespec *deadline) {
     struct timespec now;
     if (clock_gettime(clockid, &now) != 0) {
         return INFINITE;
     }
-    long long ms = (long long)(deadline->tv_sec - now.tv_sec) * 1000LL +
-                   ((long long)deadline->tv_nsec - now.tv_nsec) / 1000000LL;
-    if (ms <= 0) {
+    long long ns = (long long)(deadline->tv_sec - now.tv_sec) * 1000000000LL +
+                   ((long long)deadline->tv_nsec - now.tv_nsec);
+    if (ns <= 0) {
         return 0;
     }
+    long long ms = (ns + 999999LL) / 1000000LL;
     return ms >= (long long)INFINITE ? INFINITE : (unsigned long)ms;
 }
 
@@ -427,7 +483,10 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
         abstime->tv_nsec >= 1000000000L) {
         return EINVAL;
     }
-    unsigned long ms = gs_win_deadline_ms(CLOCK_MONOTONIC, abstime);
+    /* The deadline is absolute on the cond's own clock; the default
+     * cond (and a statically initialized one) measures realtime. */
+    unsigned long ms = gs_win_deadline_ms(
+        cond->clockid ? cond->clockid : CLOCK_REALTIME, abstime);
     BOOL woke = SleepConditionVariableSRW((CONDITION_VARIABLE *)&cond->cv,
                                           (SRWLOCK *)&mutex->srw, ms, 0);
     /* A zero deadline skips the wait entirely, but the mutex must be
@@ -456,7 +515,8 @@ int pthread_condattr_init(pthread_condattr_t *attr) {
     if (!attr) {
         return EINVAL;
     }
-    attr->clockid = CLOCK_MONOTONIC;
+    /* POSIX default: the realtime clock. */
+    attr->clockid = CLOCK_REALTIME;
     return 0;
 }
 
@@ -464,7 +524,7 @@ int pthread_condattr_destroy(pthread_condattr_t *attr) {
     if (!attr) {
         return EINVAL;
     }
-    attr->clockid = CLOCK_MONOTONIC;
+    attr->clockid = CLOCK_REALTIME;
     return 0;
 }
 
@@ -472,8 +532,9 @@ int pthread_condattr_setclock(pthread_condattr_t *attr, int clockid) {
     if (!attr) {
         return EINVAL;
     }
-    /* The one clock a windows condition variable can wait on. */
-    if (clockid != CLOCK_MONOTONIC) {
+    /* The clocks a windows condition variable can wait on: the wait
+     * takes a relative timeout, so both clock_gettime clocks work. */
+    if (clockid != CLOCK_MONOTONIC && clockid != CLOCK_REALTIME) {
         return EINVAL;
     }
     attr->clockid = clockid;

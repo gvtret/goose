@@ -160,6 +160,7 @@ WINDOWS_EXPECTED = {
     "t_dir": "ok windows: unicode path\nok dir\n",
     "t_setjmp": "ok setjmp\nok windows: setjmp\n",
     "t_time": "ok time\nok windows: time\n",
+    "t_thread": "ok thread\nok windows: pthread exit\nok windows: exit-flush",
     "t_tls": "ok windows: tls\n",
 }
 

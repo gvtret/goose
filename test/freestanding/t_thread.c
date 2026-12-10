@@ -1,7 +1,10 @@
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -108,7 +111,41 @@ static void *detached_work(void *arg) {
     return 0;
 }
 
-/* A block allocated by the main thread, freed by a worker. */
+#ifdef GS_TARGET_WINDOWS
+static void *detached_work(void *arg);
+static volatile int stress_started;
+static void *stress_exit_work(void *arg) {
+    (void)arg;
+    __atomic_fetch_add(&stress_started, 1, __ATOMIC_SEQ_CST);
+    pthread_exit(0);
+    return 0;
+}
+static void *stress_creator_work(void *arg) {
+    (void)arg;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    for (int i = 0; i < 128; i++) {
+        pthread_t t;
+        if (pthread_create(&t, &attr,
+                           (i & 1) ? stress_exit_work : detached_work, 0)) {
+            pthread_attr_destroy(&attr);
+            return (void *)(long)1;
+        }
+    }
+    pthread_attr_destroy(&attr);
+    return 0;
+}
+static void exit_handler(void) {
+    write(1, "ok windows: pthread exit\n", 25);
+}
+static void *exit_sleeper(void *arg) {
+    (void)arg;
+    struct timespec d = {0, 300000000L};
+    nanosleep(&d, 0);
+    return 0;
+}
+#endif
 static void *free_from_main_work(void *arg) {
     void **p = arg;
 
@@ -231,5 +268,40 @@ int main(void) {
     }
 
     write(1, "ok thread\n", 10);
+#ifdef GS_TARGET_WINDOWS
+    /* The detached-record race: a detached worker whose start function
+       ends immediately frees its record while the creator may not have
+       run past CreateThread yet (pre-fix the parent read the freed
+       record to decide who closes the handle). Half the workers end
+       with pthread_exit, half with a plain return, so both exit paths
+       are exercised; the test just has to survive them all. */
+    pthread_t cr[4];
+    for (int i = 0; i < 4; i++) {
+        if (pthread_create(&cr[i], 0, stress_creator_work, 0)) return 11;
+    }
+    for (int i = 0; i < 4; i++) {
+        void *r = 0;
+        if (pthread_join(cr[i], &r) || r) return 12;
+    }
+    for (int spins = 0; stress_started < 256 && spins < 200000; spins++)
+        sched_yield();
+    if (stress_started < 256) return 13;
+    for (int spins = 0; done < 32 + 256 && spins < 200000; spins++)
+        sched_yield();
+    if (done < 32 + 256) return 14;
+
+    /* POSIX: the main thread's pthread_exit leaves the process alive
+       while a worker runs; when the last thread ends, the process exits
+       as if exit(0) had run - the atexit handler prints its line and
+       the buffered printf must be flushed. */
+    printf("ok windows: exit-flush");
+    atexit(exit_handler);
+    pthread_attr_t ea;
+    pthread_attr_init(&ea);
+    pthread_attr_setdetachstate(&ea, PTHREAD_CREATE_DETACHED);
+    pthread_t et;
+    if (pthread_create(&et, &ea, exit_sleeper, 0)) return 14;
+    pthread_exit(0);
+#endif
     return 0;
 }

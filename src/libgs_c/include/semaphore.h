@@ -11,10 +11,15 @@
  * The object must reference shared memory, never copy it.
  *
  * Windows layout (os/windows/sem.c): an unnamed semaphore keeps one
- * SRWLOCK, one condition-variable pointer and the value in the three
- * slots; a named one keeps the kernel HANDLE in slot 0 and marks slot 1
- * with the tag (a condition-variable pointer can never be 1). Slots are
- * pointer-sized on LLP64, so three fit both roles.
+ * SRWLOCK (sem[0]), one condition variable (sem[1]) and the counter
+ * word (sem[2]) - the value in the low 32 bits, the named tag in the
+ * high 32 bits. A named one keeps the kernel HANDLE in sem[0] and the
+ * tag 1 in the high half of sem[2]. The slot splits are deliberate:
+ * the kernel owns sem[0] and sem[1], and a wake on an unowned
+ * condition variable stores the pending-wakeup encoding (the low bit)
+ * into the cv slot itself, so no kernel-written slot can carry the
+ * tag; the high half of the counter word is never written by the
+ * kernel. Slots are pointer-sized on LLP64, so three fit both roles.
  */
 #if defined(_WIN32)
 typedef struct {

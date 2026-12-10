@@ -60,11 +60,13 @@ static struct gs_emutls_table *gs_thread_table(DWORD slot, size_t need)
     while (cap < need) cap *= 2;
     grown = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
                       sizeof(*grown) + cap * sizeof(void *));
-    if (!grown) return t; /* keep serving the old table on OOM */
+    if (!grown) return 0; /* no table: the caller must fail, serving
+                           * the old one would read past its end */
     if (t)
         for (i = 0; i < t->cap; i++) grown->items[i] = t->items[i];
     grown->cap = cap;
-    if (!TlsSetValue(slot, grown)) return t;
+    if (!TlsSetValue(slot, grown)) return 0; /* an unreachable table is
+                                              * as useless as none */
     return grown;
 }
 

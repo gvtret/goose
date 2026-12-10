@@ -30,7 +30,7 @@ struct gs_file {
     size_t len;
     size_t pos;
     gs_lock lock;
-    void *owner;
+    unsigned long owner;
     int lock_count;
     struct gs_file *next;
 };
@@ -47,7 +47,11 @@ FILE *stderr = &gs_stderr;
 static struct gs_file *gs_streams;
 
 static void file_lock(FILE *f) {
-    void *self = __gs_tcb_self();
+    /* The owner key is the record's monotonic id, not the record's
+     * address: a detached thread's freed record can be handed to the
+     * next pthread_create, and an address match would make a fresh
+     * thread believe it holds a lock a dead owner took. */
+    unsigned long self = __gs_tcb_id();
     if (f->owner == self) {
         f->lock_count++;
         return;

@@ -32,6 +32,16 @@ struct gs_tcb {
     size_t stack_lo, stack_hi;
     int ctid;
     void *result;
+    /*
+     * Monotonic per-record id (windows; linux uses it too for the
+     * same reason): lock owners such as the stdio FILE lock key on it,
+     * never on the record's address, because a detached thread's freed
+     * record can be handed to the next pthread_create. Assigned on the
+     * first __gs_tcb_id call by the owning thread alone; 0 means "not
+     * assigned yet" and ids start at 1, so 0 stays the "no owner"
+     * value.
+     */
+    unsigned long id;
     int detached;
     struct gs_tcb *deferred_next;   /* the deferred-free list link */
     /*
