@@ -97,7 +97,7 @@ set(GS_TARGET_X86_64_WINDOWS_PROGRAM_CFLAGS "-ffreestanding;-fno-builtin;-fno-st
 set(GS_TARGET_X86_64_WINDOWS_PROGRAM_LINK "-nostdlib;-Wl,-e,_start;-Wl,--subsystem,console;-Wl,--stack,0x2000000;-Wl,--gc-sections")
 set(GS_TARGET_X86_64_WINDOWS_CRT0 "-Wl,-e,_start")
 set(GS_TARGET_X86_64_WINDOWS_CRT0_SRC "arch/x86_64_windows/crt0.S")
-set(GS_TARGET_X86_64_WINDOWS_LIB_SOURCES "os/windows/fd.c;os/windows/mman.c;os/windows/syscalls.c;os/windows/errors.c;os/windows/conv.c;os/windows/file.c;os/windows/env.c;os/windows/dir.c;os/windows/stat.c;os/windows/time.c;os/windows/process.c;os/windows/pthread.c;os/windows/sync.c;os/windows/sem.c;arch/x86_64_windows/argv.c;arch/x86_64_windows/setjmp.S;os/windows/emutls.c;thread/tls.c;core/start.c;core/strings.c;core/malloc.c;core/qsort.c;core/errno.c;core/builtins.c;stdio/file.c;stdio/printf.c;math/core.c")
+set(GS_TARGET_X86_64_WINDOWS_LIB_SOURCES "os/windows/fd.c;os/windows/mman.c;os/windows/syscalls.c;os/windows/errors.c;os/windows/conv.c;os/windows/file.c;os/windows/env.c;os/windows/dir.c;os/windows/stat.c;os/windows/time.c;os/windows/process.c;os/windows/pthread.c;os/windows/sync.c;os/windows/sem.c;arch/x86_64_windows/argv.c;arch/x86_64_windows/setjmp.S;os/windows/emutls.c;os/windows/net.c;os/windows/inet.c;thread/tls.c;core/start.c;core/strings.c;core/malloc.c;core/qsort.c;core/errno.c;core/builtins.c;stdio/file.c;stdio/printf.c;math/core.c")
 set(GS_TARGET_X86_64_WINDOWS_QEMU "wine")
 set(GS_TARGET_X86_64_WINDOWS_MACHINE "PE32+")
 set(GS_TARGET_X86_64_WINDOWS_ELF_MACHINE "pe")

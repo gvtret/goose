@@ -23,6 +23,7 @@ int *__errno_location(void);
 #define EBADF 9
 #define EACCES 13
 #define EAGAIN 11
+#define EMFILE 24
 #define EBUSY 16
 #define EINVAL 22
 #define EEXIST 17
@@ -33,6 +34,26 @@ int *__errno_location(void);
 #define EAFNOSUPPORT 97
 #define EADDRNOTAVAIL 99
 #define ENETUNREACH 101
+#define ESHUTDOWN 108
+#define EPROTOTYPE 91
+#define EPROTONOSUPPORT 93
+#define EOVERFLOW 75
+#define ENOTSOCK 88
+#define ENOTCONN 107
+#define ENOPROTOOPT 92
+#define ENOBUFS 105
+#define ENETRESET 102
+#define ENETDOWN 100
+#define EISCONN 106
+#define EINPROGRESS 115
+#define EHOSTUNREACH 113
+#define EFAULT 14
+#define EDESTADDRREQ 89
+#define ECONNRESET 104
+#define ECONNREFUSED 111
+#define ECONNABORTED 103
+#define EALREADY 114
+#define EADDRINUSE 98
 #define ETIMEDOUT 110
 #define ENOTTY 25
 

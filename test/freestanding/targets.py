@@ -650,6 +650,8 @@ TARGETS = {
       "arch/x86_64_windows/argv.c",
       "arch/x86_64_windows/setjmp.S",
       "os/windows/emutls.c",
+      "os/windows/net.c",
+      "os/windows/inet.c",
       "thread/tls.c",
       "core/start.c",
       "core/strings.c",
