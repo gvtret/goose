@@ -8036,6 +8036,39 @@ static Xtensa ELF with `xtensa-esp32-elf-objdump` (6 PASS), and the
 board run is manual. TLS is not supported: `.tdata`/`.tbss` fail the
 link instead of orphaning into IROM.
 
+The S8 stage added the `x86_64-windows` PE target
+(`docs/design/freestanding_libgs_c_s8_windows.md`). It is cross-compiled
+with `x86_64-w64-mingw32-gcc` from Linux and linked with direct imports
+from `kernel32.dll` and `ws2_32.dll` only - no CRT, no libgcc, no
+msvcrt/ucrtbase. `arch/x86_64_windows/crt0.S` provides `_start` with the
+win64 shadow-space prologue, an argv parser over `GetCommandLineW` and a
+`___chkstk_ms` probe for large frames; the default stack reserve is 2 MiB
+(`-Wl,--stack,<n>` overrides it). TLS uses mingw's emutls model: the
+library supplies its own `__emutls_get_address` (per-thread malloc with a
+TlsAlloc-slot cache; the per-thread block leaks on thread exit, documented)
+and reads the TEB self pointer at `gs:[0x30]`. `os/windows/fd.c` keeps a
+locked `int fd -> {HANDLE, kind, flags}` table that unifies files and
+sockets; `os/windows/net.c` translates the POSIX socket surface to
+Winsock2 at the boundary (AF_INET6=23, SOL_SOCKET=0xffff, SO_*/MSG_*
+tables), runs `WSAPoll` on sockets only (file HANDLEs are not pollable on
+Windows, documented), and starts Winsock lazily once via `gs_net_init`.
+`os/windows/pthread.c`, `sync.c` and `sem.c` implement threads and
+synchronization on SRWLock/ConditionVariable/TlsAlloc; named semaphores
+use `CreateSemaphoreW` and report `sem_getvalue` as -1/EINVAL (unnamed
+ones return the real count). `os/windows/env.c`, `dir.c`, `stat.c`,
+`conv.c` and `time.c` cover environment, directories, stat, UTF-8/UTF-16
+path conversion and time (QPC monotonic, GetSystemTimePreciseAsFileTime
+realtime, Sleep-ms nanosleep); `nanosleep` has millisecond granularity,
+documented. Signals, `fork`/`exec`/`system`/`popen`, `getentropy`,
+`getppid`, `openat`, `readlink`, `lstat`, termios, `select`,
+`socketpair`, ppoll-with-sigmask and DNS-optional hosts lookup are
+excluded from the windows ok-line set (`POSIX_SYMBOLS_WINDOWS_EXCLUDED`
+in `test/freestanding/check.py`); `raise` returns EINVAL and `sigaction`
+returns ENOSYS. The primary acceptance gate runs the fixtures under Wine
+10.0 (`WINEPREFIX` in tmp, `WINEDEBUG=-all`); the same exes are copied
+to `/mnt/c` and run through `cmd.exe /c` as an interop control on real
+Windows (cmd.exe rejects UNC paths).
+
 The transcendental math is a vendored subset of musl 1.2.5:
 `src/libgs_c/math/musl` holds 71 musl `.c` files and 8 data headers
 (the 40 functions the runtime calls, their kernels and data tables,
