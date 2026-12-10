@@ -315,7 +315,6 @@ POSIX_SYMBOLS_WINDOWS_EXCLUDED = set([
     # line only on POSIX.
     "ok sync2: atexit",
     "ok net: select",
-    "ok net: socketpair",
     "ok net: ppoll eintr",
     "ok net: ppoll sigmask",
     "ok net: dns optional",

@@ -13,6 +13,7 @@
 
 #include <win/win_base.h>
 #include <win/win_conv.h>
+#include <win/win_sock.h>
 
 #include "errors.h"
 
@@ -165,7 +166,8 @@ ssize_t write(int fd, const void *buf, size_t count) {
 
 int close(int fd) {
     HANDLE h;
-    if (gs_win_fd_get(fd, &h, 0, 0)) {
+    int kind;
+    if (gs_win_fd_get(fd, &h, &kind, 0)) {
         errno = EBADF;
         return -1;
     }
@@ -175,7 +177,12 @@ int close(int fd) {
         errno = EBADF;
         return -1;
     }
-    if (!CloseHandle(h)) {
+    if (kind == GS_WIN_FD_SOCKET) {
+        if (wsa_closesocket((SOCKET)h) != 0) {
+            errno = wsa_to_errno(WSAGetLastError());
+            return -1;
+        }
+    } else if (!CloseHandle(h)) {
         /* The descriptor is gone either way; POSIX close cannot be
          * retried on EBADF, and the kernel error is the honest one. */
         errno = gs_win_error_to_errno(GetLastError());

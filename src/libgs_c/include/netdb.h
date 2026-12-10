@@ -60,4 +60,18 @@ int getnameinfo(const struct sockaddr *addr, socklen_t addrlen,
                 char *host, socklen_t hostlen,
                 char *serv, socklen_t servlen, int flags);
 
+/* Pinned numerics (design 4.10): guard against accidental renumbering. */
+_Static_assert(AI_PASSIVE == 0x0001, "AI_PASSIVE");
+_Static_assert(AI_CANONNAME == 0x0002, "AI_CANONNAME");
+_Static_assert(AI_NUMERICHOST == 0x0004, "AI_NUMERICHOST");
+_Static_assert(AI_V4MAPPED == 0x0008, "AI_V4MAPPED");
+_Static_assert(AI_ALL == 0x0010, "AI_ALL");
+_Static_assert(AI_ADDRCONFIG == 0x0020, "AI_ADDRCONFIG");
+_Static_assert(AI_NUMERICSERV == 0x0400, "AI_NUMERICSERV");
+_Static_assert(NI_NUMERICHOST == 1, "NI_NUMERICHOST");
+_Static_assert(NI_NUMERICSERV == 2, "NI_NUMERICSERV");
+_Static_assert(NI_NOFQDN == 4, "NI_NOFQDN");
+_Static_assert(NI_NAMEREQD == 8, "NI_NAMEREQD");
+_Static_assert(NI_DGRAM == 16, "NI_DGRAM");
+
 #endif

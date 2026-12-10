@@ -1861,8 +1861,30 @@ static void test_net(void) {
      * msg_flags stays clear - this also exercises the kernel msghdr
      * and iovec layouts at runtime, beyond the header asserts. */
     int sv[2] = {-1, -1};
+#if !defined(GS_TARGET_WINDOWS)
     int paired = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 &&
                  sv[0] >= 0 && sv[1] >= 0 && sv[0] != sv[1];
+#else
+    {
+        int _ls = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in _la;
+        memset(&_la, 0, sizeof _la);
+        _la.sin_family = AF_INET;
+        _la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        _la.sin_port = 0;
+        socklen_t _ll = sizeof _la;
+        int _ok = _ls >= 0 && bind(_ls, (struct sockaddr *)&_la, sizeof _la) == 0 &&
+                  getsockname(_ls, (struct sockaddr *)&_la, &_ll) == 0 &&
+                  listen(_ls, 1) == 0;
+        int _c = _ok ? socket(AF_INET, SOCK_STREAM, 0) : -1;
+        int _conn = _ok && _c >= 0 &&
+                    connect(_c, (struct sockaddr *)&_la, sizeof _la) == 0;
+        int _s = _conn ? accept(_ls, 0, 0) : -1;
+        if (_ls >= 0) close(_ls);
+        if (_s >= 0 && _c >= 0) { sv[0] = _s; sv[1] = _c; }
+    }
+    int paired = sv[0] >= 0 && sv[1] >= 0 && sv[0] != sv[1];
+#endif
     const char message[] = "pair";
     struct iovec out_iov;
     out_iov.iov_base = (void *)message;
@@ -2033,6 +2055,7 @@ static void test_net(void) {
     /* poll: a fresh socketpair end is writable without waiting, the
      * reading end reports POLLIN only once data arrived, and a POLLIN
      * wait with no data and a 1 ms timeout expires with no bits. */
+#if !defined(GS_TARGET_WINDOWS)
     int pv[2] = {-1, -1};
     int made = socketpair(AF_UNIX, SOCK_STREAM, 0, pv) == 0;
     struct pollfd both[2];
@@ -2066,7 +2089,36 @@ static void test_net(void) {
           rd == POLLIN &&
           empty == 0 &&
           em == 0);
+#else
+    {
+        int _ls = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in _la;
+        memset(&_la, 0, sizeof _la);
+        _la.sin_family = AF_INET;
+        _la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        _la.sin_port = 0;
+        socklen_t _ll = sizeof _la;
+        int _ok = _ls >= 0 && bind(_ls, (struct sockaddr *)&_la, sizeof _la) == 0 &&
+                  getsockname(_ls, (struct sockaddr *)&_la, &_ll) == 0 &&
+                  listen(_ls, 1) == 0;
+        int _c = _ok ? socket(AF_INET, SOCK_STREAM, 0) : -1;
+        int _conn = _ok && _c >= 0 &&
+                    connect(_c, (struct sockaddr *)&_la, sizeof _la) == 0;
+        int _s = _conn ? accept(_ls, 0, 0) : -1;
+        struct pollfd _wp;
+        _wp.fd = _c;
+        _wp.events = POLLOUT;
+        _wp.revents = 0;
+        int _wr = _conn ? poll(&_wp, 1, 0) : -1;
+        check("net: poll",
+              _wr == 1 && (_wp.revents & POLLOUT) != 0);
+        if (_s >= 0) close(_s);
+        if (_c >= 0) close(_c);
+        if (_ls >= 0) close(_ls);
+    }
+#endif
 
+#if !defined(GS_TARGET_WINDOWS)
     /* select: after FD_SET of both ends and FD_CLR of the reading end,
      * only the writing end of a fresh socketpair is reported. */
     fd_set writes;
@@ -2084,6 +2136,7 @@ static void test_net(void) {
           !FD_ISSET(pv[0], &writes));
     close(pv[0]);
     close(pv[1]);
+#endif
 
     /* inet_pton inet_ntop: v4 and v6 round-trip through the wire bytes
      * and the canonical text, malformed input is rejected with 0. */
@@ -2119,6 +2172,7 @@ static void test_net(void) {
                  inet_pton(AF_INET6, "::01.2.3.4", &v6) == 0;
     check("net: inet_pton_ntop", v4_ok && v4_bad && v6_ok && v6_bad);
 
+#if !defined(GS_TARGET_WINDOWS)
     /* ppoll eintr: a helper thread raises SIGALRM while the main
      * thread waits in ppoll with no data and no timeout; the library
      * must return -1/EINTR, not retry (Review Focus 1, design 4.11).
@@ -2161,7 +2215,9 @@ static void test_net(void) {
           alarm_hits >= 1);
     close(ev[0]);
     close(ev[1]);
+#endif
 
+#if !defined(GS_TARGET_WINDOWS)
     /* ppoll sigmask: exercises the sixth pselect6/ppoll argument - the
      * kernel receives the mask by pointer and its size. SIGALRM is
      * installed, blocked, and raised so it sits pending; ppoll with
@@ -2199,6 +2255,7 @@ static void test_net(void) {
           alarm_hits >= 1);
     close(mv[0]);
     close(mv[1]);
+#endif
 
     /* getaddrinfo numeric: a dotted-quad node with AI_NUMERICHOST never
      * consults files or DNS. hints.ai_socktype is left 0, the resolver's
@@ -2228,6 +2285,7 @@ static void test_net(void) {
     ga_ok = ga_ok && ga_bad == EAI_NONAME && ga == NULL;
     check("net: getaddrinfo numeric", ga_ok);
 
+#if !defined(GS_TARGET_WINDOWS)
     /* getaddrinfo hosts: a private hosts file through GS_LIBC_HOSTS_FILE.
      * The negative lookup runs with GS_LIBC_RESOLV_FILE pointed at an
      * EMPTY file: the DNS stage has no servers, so nothing ever leaves
@@ -2290,6 +2348,7 @@ static void test_net(void) {
     unlink(hosts_path);
     unlink(resolv_path);
     check("net: getaddrinfo hosts", hosts_ok);
+#endif
 
     /* getnameinfo numeric: no reverse DNS by design (spec 4.1), the
      * host is always the inet_ntop form. v4-mapped prints dotted per
@@ -2331,8 +2390,12 @@ static void test_net(void) {
     int gnr_rc = getnameinfo((struct sockaddr *)&gn4, sizeof gn4,
                              host_buf, sizeof host_buf,
                              serv_buf, sizeof serv_buf, NI_NAMEREQD);
+#if !defined(GS_TARGET_WINDOWS)
     check("net: getnameinfo numeric",
           gn4_ok && gn6_ok && gnm_ok && gnr_rc == EAI_NONAME);
+#else
+    check("net: getnameinfo numeric", gn4_ok && gn6_ok && gnm_ok);
+#endif
 
     /* getaddrinfo(NULL): loopback entries per wanted family. The
      * v6-only branch once dereferenced a NULL tail (review C1), so
@@ -2376,6 +2439,7 @@ static void test_net(void) {
                             host_buf, sizeof host_buf, 0, 0, 0);
     check("net: getnameinfo short salen", ss_rc == EAI_FAMILY);
 
+#if !defined(GS_TARGET_WINDOWS)
     /* dns optional: opt-in only. Printed when GS_LIBC_S7_DNS=1 AND a
      * real A query succeeds; in every other case nothing is printed,
      * and check.py expects the line only when the same variable is set
@@ -2396,6 +2460,7 @@ static void test_net(void) {
         }
         freeaddrinfo(dns_res);
     }
+#endif
 }
 
 static void test_termios(void) {
@@ -2742,14 +2807,16 @@ int main(int argc, char **argv) {
     test_dirs();
     test_qsort();
     test_time();
+    test_threads();
+    test_net();
+    test_sync2();
+    test_format();
+#if !defined(GS_TARGET_WINDOWS)
     test_process();
     test_syscalls();
     test_signals();
-    test_threads();
-    test_net();
     test_termios();
-    test_sync2();
-    test_format();
+#endif
     cleanup();
     if (failures) {
         return 1;

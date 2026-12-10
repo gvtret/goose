@@ -16,12 +16,14 @@
 #include <netdb.h>
 #include <poll.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 
 /* Lazy WSAStartup once. */
+int wsa_to_errno(int code);
 typedef unsigned char BYTE;
 #define MAKEWORD(a, b) ((WORD)(((BYTE)(a)) | ((WORD)((BYTE)(b))) << 8))
 static volatile int gs_wsa_started;
@@ -36,16 +38,16 @@ static void gs_net_init_once(void) {
     if (rc == 0) {
         __atomic_store_n(&gs_wsa_started, 1, __ATOMIC_RELEASE);
     } else {
-        /* Record failure as started so we do not retry forever; errno
-         * surfaces on the next call. */
-        __atomic_store_n(&gs_wsa_started, 1, __ATOMIC_RELEASE);
+        /* Leave started unset so the next call retries; surface the
+         * error through errno. */
+        errno = wsa_to_errno(rc);
     }
 }
 
 
 /* Map WSA code -> errno through the DOS table plus the WSA-specific
  * entries the table does not name. */
-static int wsa_to_errno(int code) {
+int wsa_to_errno(int code) {
     switch (code) {
     case WSAEWOULDBLOCK:
         return EAGAIN;
@@ -82,6 +84,14 @@ static int wsa_to_errno(int code) {
         return ECONNREFUSED;
     case WSAECONNRESET:
         return ECONNRESET;
+    case WSAESHUTDOWN:
+        return ESHUTDOWN;
+    case WSAENETRESET:
+        return ENETRESET;
+    case WSAECONNABORTED:
+        return ECONNABORTED;
+    case WSAEHOSTUNREACH:
+        return EHOSTUNREACH;
     case WSAETIMEDOUT:
         return ETIMEDOUT;
     case WSAEAFNOSUPPORT:
@@ -118,8 +128,8 @@ static int level_to_win(int level) {
 }
 static int optname_to_win(int level, int opt) {
     if (level == SOL_SOCKET && opt == SO_REUSEADDR) return SO_REUSEADDR_W;
-    if (level == SOL_SOCKET && opt == SO_TYPE) return 3; /* SO_TYPE */
-    if (level == SOL_SOCKET && opt == SO_ERROR) return 4;
+    if (level == SOL_SOCKET && opt == SO_TYPE) return 0x1008;
+    if (level == SOL_SOCKET && opt == SO_ERROR) return 0x1007;
     return opt;
 }
 
@@ -182,13 +192,15 @@ int accept(int fd, struct sockaddr *addr, socklen_t *addrlen) {
     HANDLE h; int kind;
     if (gs_win_fd_get(fd, &h, &kind, 0) || kind != GS_WIN_FD_SOCKET) { errno = EBADF; return -1; }
     int len = addrlen ? (int)*addrlen : 0;
-    struct sockaddr tmp;
+    char tmp[28];
     int *plen = addrlen ? &len : 0;
-    SOCKET s = wsa_accept((SOCKET)h, addr ? &tmp : 0, plen);
+    SOCKET s = wsa_accept((SOCKET)h, addr ? (struct sockaddr *)tmp : 0, plen);
     if (s == INVALID_SOCKET) { errno = wsa_to_errno(WSAGetLastError()); return -1; }
     /* translate family back */
     if (addr && addrlen) {
-        memcpy(addr, &tmp, len < *addrlen ? len : *addrlen);
+        size_t n = len < (int)*addrlen ? (size_t)len : (size_t)*addrlen;
+        if (n > sizeof tmp) n = sizeof tmp;
+        memcpy(addr, tmp, n);
         if (addr->sa_family == AF_INET_W) addr->sa_family = AF_INET;
         else if (addr->sa_family == AF_INET6_W) addr->sa_family = AF_INET6;
         *addrlen = (socklen_t)len;
@@ -226,11 +238,13 @@ int getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen) {
     HANDLE h; int kind;
     if (gs_win_fd_get(fd, &h, &kind, 0) || kind != GS_WIN_FD_SOCKET) { errno = EBADF; return -1; }
     int len = addrlen ? (int)*addrlen : 0;
-    struct sockaddr tmp;
-    int rc = wsa_getsockname((SOCKET)h, &tmp, &len);
+    char tmp[28];
+    int rc = wsa_getsockname((SOCKET)h, (struct sockaddr *)tmp, &len);
     if (rc != 0) { errno = wsa_to_errno(WSAGetLastError()); return -1; }
     if (addr) {
-        memcpy(addr, &tmp, len < (int)*addrlen ? len : (int)*addrlen);
+        size_t n = len < (int)*addrlen ? (size_t)len : (size_t)*addrlen;
+        if (n > sizeof tmp) n = sizeof tmp;
+        memcpy(addr, tmp, n);
         if (addr->sa_family == AF_INET_W) addr->sa_family = AF_INET;
         else if (addr->sa_family == AF_INET6_W) addr->sa_family = AF_INET6;
     }
@@ -243,11 +257,13 @@ int getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen) {
     HANDLE h; int kind;
     if (gs_win_fd_get(fd, &h, &kind, 0) || kind != GS_WIN_FD_SOCKET) { errno = EBADF; return -1; }
     int len = addrlen ? (int)*addrlen : 0;
-    struct sockaddr tmp;
-    int rc = wsa_getpeername((SOCKET)h, &tmp, &len);
+    char tmp[28];
+    int rc = wsa_getpeername((SOCKET)h, (struct sockaddr *)tmp, &len);
     if (rc != 0) { errno = wsa_to_errno(WSAGetLastError()); return -1; }
     if (addr) {
-        memcpy(addr, &tmp, len < (int)*addrlen ? len : (int)*addrlen);
+        size_t n = len < (int)*addrlen ? (size_t)len : (size_t)*addrlen;
+        if (n > sizeof tmp) n = sizeof tmp;
+        memcpy(addr, tmp, n);
         if (addr->sa_family == AF_INET_W) addr->sa_family = AF_INET;
         else if (addr->sa_family == AF_INET6_W) addr->sa_family = AF_INET6;
     }
@@ -323,13 +339,15 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
     HANDLE h; int kind;
     if (gs_win_fd_get(fd, &h, &kind, 0) || kind != GS_WIN_FD_SOCKET) { errno = EBADF; return -1; }
     int alen = addrlen ? (int)*addrlen : 0;
-    struct sockaddr tmp;
-    struct sockaddr *ap = addr ? &tmp : 0;
+    char tmp[28];
+    struct sockaddr *ap = addr ? (struct sockaddr *)tmp : 0;
     int *plen = addr ? &alen : 0;
     int rc = wsa_recvfrom((SOCKET)h, buf, (int)len, flags, ap, plen);
     if (rc < 0) { errno = wsa_to_errno(WSAGetLastError()); return -1; }
     if (addr && addrlen) {
-        memcpy(addr, &tmp, alen < (int)*addrlen ? alen : (int)*addrlen);
+        size_t n = alen < (int)*addrlen ? (size_t)alen : (size_t)*addrlen;
+        if (n > sizeof tmp) n = sizeof tmp;
+        memcpy(addr, tmp, n);
         if (addr->sa_family == AF_INET_W) addr->sa_family = AF_INET;
         else if (addr->sa_family == AF_INET6_W) addr->sa_family = AF_INET6;
         *addrlen = (socklen_t)alen;
@@ -372,58 +390,135 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout) {
             errno = EINVAL; return -1; /* files not pollable on windows */
         }
         wsa[i].fd = (SOCKET)h;
-        wsa[i].events = fds[i].events;
+        /* translate Linux poll constants to Windows WSAPoll constants */
+        wsa[i].events = 0;
+        if (fds[i].events & POLLIN) wsa[i].events |= 0x0300;
+        if (fds[i].events & POLLOUT) wsa[i].events |= 0x0010;
+        if (fds[i].events & POLLERR) wsa[i].events |= 0x0001;
+        if (fds[i].events & POLLHUP) wsa[i].events |= 0x0002;
+        if (fds[i].events & POLLNVAL) wsa[i].events |= 0x0004;
         wsa[i].revents = 0;
     }
     int rc = wsa_poll(wsa, (unsigned long)nfds, timeout);
     if (rc < 0) { errno = wsa_to_errno(WSAGetLastError()); return -1; }
     for (nfds_t i = 0; i < nfds; i++) {
-        fds[i].revents = wsa[i].revents;
+        short rv = 0;
+        if (wsa[i].revents & 0x0300) rv |= POLLIN;
+        if (wsa[i].revents & 0x0010) rv |= POLLOUT;
+        if (wsa[i].revents & 0x0001) rv |= POLLERR;
+        if (wsa[i].revents & 0x0002) rv |= POLLHUP;
+        if (wsa[i].revents & 0x0004) rv |= POLLNVAL;
+        fds[i].revents = rv;
     }
     return rc;
 }
 
 /* getaddrinfo/getnameinfo/freeaddrinfo via ws2_32. */
+static int ai_flags_to_win(int flags) {
+    int w = flags & (AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST);
+    if (flags & AI_V4MAPPED) w |= 0x0800;
+    if (flags & AI_ALL) w |= 0x0100;
+    if (flags & AI_ADDRCONFIG) w |= 0x0400;
+    if (flags & AI_NUMERICSERV) w |= 0x0008;
+    return w;
+}
+static int ai_family_to_win(int f) {
+    if (f == AF_INET) return AF_INET_W;
+    if (f == AF_INET6) return AF_INET6_W;
+    return f;
+}
+static int ai_family_from_win(int f) {
+    if (f == AF_INET_W) return AF_INET;
+    if (f == AF_INET6_W) return AF_INET6;
+    return f;
+}
+
 int getaddrinfo(const char *node, const char *service,
                 const struct addrinfo *hints, struct addrinfo **res) {
     gs_net_init_once();
-    /* Winsock's getaddrinfo uses Windows addrinfo (same layout enough).
-     * Call directly; family translation happens in the returned list. */
-    struct addrinfo *r = NULL;
-    int rc = wsa_getaddrinfo(node, service, hints, &r);
+    WS2_ADDRINFO whints;
+    memset(&whints, 0, sizeof whints);
+    if (hints) {
+        whints.ai_flags = ai_flags_to_win(hints->ai_flags);
+        whints.ai_family = ai_family_to_win(hints->ai_family);
+        whints.ai_socktype = hints->ai_socktype;
+        whints.ai_protocol = hints->ai_protocol;
+    }
+    WS2_ADDRINFO *wr = NULL;
+    int rc = wsa_getaddrinfo(node, service, hints ? &whints : 0, &wr);
     if (rc != 0) {
-        /* rc is a WSA EAI code; map to our EAI by negating? Winsock
-         * returns positive WSA codes; our codes are negative. Winsock's
-         * getaddrinfo returns 0 on success and a (positive) WSA error
-         * on failure, whereas ours returns negative EAI. Translate the
-         * common ones. */
-        errno = 0;
-        /* Map via a small table. */
         int eai = EAI_FAIL;
         switch (rc) {
-        case 11001: eai = EAI_NONAME; break; /* WSAHOST_NOT_FOUND */
-        case 11002: eai = EAI_AGAIN; break;  /* WSATRY_AGAIN */
-        case 11003: eai = EAI_FAIL; break;   /* WSANO_RECOVERY */
-        case 11004: eai = EAI_NONAME; break; /* WSANO_DATA */
+        case 11001: eai = EAI_NONAME; break;
+        case 11002: eai = EAI_AGAIN; break;
+        case 11003: eai = EAI_FAIL; break;
+        case 11004: eai = EAI_NONAME; break;
+        case 10108: eai = EAI_SERVICE; break;
+        case 10109: eai = EAI_SERVICE; break;
         default: eai = EAI_FAIL; break;
         }
         return eai;
     }
-    /* Translate family fields in the result list. */
-    for (struct addrinfo *p = r; p; p = p->ai_next) {
-        if (p->ai_family == AF_INET_W) p->ai_family = AF_INET;
-        else if (p->ai_family == AF_INET6_W) p->ai_family = AF_INET6;
-        if (p->ai_addr) {
-            if (p->ai_addr->sa_family == AF_INET_W) p->ai_addr->sa_family = AF_INET;
-            else if (p->ai_addr->sa_family == AF_INET6_W) p->ai_addr->sa_family = AF_INET6;
+    struct addrinfo *head = NULL, **tail = &head;
+    for (WS2_ADDRINFO *p = wr; p; p = p->ai_next) {
+        struct addrinfo *n = malloc(sizeof *n);
+        if (!n) {
+            for (struct addrinfo *q = head; q;) {
+                struct addrinfo *nx = q->ai_next;
+                free(q->ai_addr);
+                free(q->ai_canonname);
+                free(q);
+                q = nx;
+            }
+            wsa_freeaddrinfo(wr);
+            return EAI_MEMORY;
         }
+        memset(n, 0, sizeof *n);
+        n->ai_flags = p->ai_flags;
+        n->ai_family = ai_family_from_win(p->ai_family);
+        n->ai_socktype = p->ai_socktype;
+        n->ai_protocol = p->ai_protocol;
+        n->ai_addrlen = (socklen_t)p->ai_addrlen;
+        if (p->ai_addrlen > 0) {
+            n->ai_addr = malloc(p->ai_addrlen);
+            if (n->ai_addr) {
+                memcpy(n->ai_addr, p->ai_addr, p->ai_addrlen);
+                if (n->ai_addr->sa_family == AF_INET_W) n->ai_addr->sa_family = AF_INET;
+                else if (n->ai_addr->sa_family == AF_INET6_W) n->ai_addr->sa_family = AF_INET6;
+            }
+        }
+        if (p->ai_canonname) {
+            size_t l = strlen(p->ai_canonname) + 1;
+            n->ai_canonname = malloc(l);
+            if (n->ai_canonname) memcpy(n->ai_canonname, p->ai_canonname, l);
+        }
+        n->ai_next = NULL;
+        *tail = n;
+        tail = &n->ai_next;
     }
-    if (res) *res = r;
+    wsa_freeaddrinfo(wr);
+    if (res) *res = head;
     return 0;
 }
 
 void freeaddrinfo(struct addrinfo *res) {
-    wsa_freeaddrinfo(res);
+    while (res) {
+        struct addrinfo *nx = res->ai_next;
+        free(res->ai_addr);
+        free(res->ai_canonname);
+        free(res);
+        res = nx;
+    }
+}
+
+static int ni_flags_to_win(int flags) {
+    int w = 0;
+    if (flags & NI_NUMERICHOST) w |= 0x0002;
+    if (flags & NI_NUMERICSERV) w |= 0x0008;
+    if (flags & NI_NOFQDN) w |= 0x0001;
+    if (flags & NI_NAMEREQD) w |= 0x0004;
+    if (flags & NI_DGRAM) w |= 0x0010;
+    return w;
 }
 
 int getnameinfo(const struct sockaddr *addr, socklen_t addrlen,
@@ -441,10 +536,17 @@ int getnameinfo(const struct sockaddr *addr, socklen_t addrlen,
     DWORD hl = host ? (DWORD)hostlen : 0;
     DWORD sl = serv ? (DWORD)servlen : 0;
     int rc = wsa_getnameinfo((const struct sockaddr *)buf, (int)addrlen,
-                             host, hl, serv, sl, flags);
+                              host, hl, serv, sl, ni_flags_to_win(flags));
     if (rc != 0) {
-        /* map WSA error -> EAI */
-        return EAI_FAIL;
+        int eai = EAI_FAIL;
+        switch (rc) {
+        case 11001: eai = EAI_NONAME; break;
+        case 11002: eai = EAI_AGAIN; break;
+        case 11003: eai = EAI_FAIL; break;
+        case 11004: eai = EAI_NONAME; break;
+        default: eai = EAI_FAIL; break;
+        }
+        return eai;
     }
     return 0;
 }
