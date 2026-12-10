@@ -1,7 +1,7 @@
 # libgs_c S8: Windows-слой (x86_64-windows)
 
-Дата: 2026-12-08.
-Статус: черновик, требуется подтверждение.
+Дата: 2026-12-08, выполнено 2026-12-10.
+Статус: выполнен.
 Связанные документы: `docs/design/freestanding_libgs_c.md`,
 `docs/design/freestanding_libgs_c_s7_posix.md`.
 

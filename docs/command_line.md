@@ -167,8 +167,8 @@ beyond those in [§5](#5-options-for-run-build-and-check):
 | `-g`, `--debug-info` | `--debug`, and the C built for stepping the Goose source in a debugger: `#line` directives, so a debugger shows, steps and stops on the Goose source, one breakpoint location to a line; a `<stem>.debug.json` beside the C, which gives a debugger's Goose support the Goose names, types and scopes of functions and locals and the fields and variants of their types; and, unless an `-O` says otherwise, no inlining (`-O0`), so every function keeps a frame of its own. [Debugging](debugger.md) has how to use it. |
 | `--cc name\|path` | The C compiler, as above. |
 | `--standalone` | Compile the runtime into the program, rather than linking the runtime object built once per C compiler. |
-| `--freestanding` | Build a static non-PIE Linux executable against `libgs_c`, without the system C library, CRT or libgcc, for a target of the target table (`x86_64-linux` by default on this host). Requires gcc or clang; it uses its own `_start` and refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native package parts. |
-| `--target name` | With `--freestanding`: build for this target of the table (`x86_64-linux` or `aarch64-linux`). The target's profile names the compiler to use when neither `--cc` nor `GOOSE_CC` does, the compiler's `-dumpmachine` must match the target, and the refusal of a name the table does not carry lists the ones it does. Bare-metal targets are the library's own, not programs' targets. |
+| `--freestanding` | Build a static non-PIE executable against `libgs_c`, without the system C library, CRT or libgcc, for a target of the target table (`x86_64-linux` by default on this host). For Linux targets requires gcc or clang; for `x86_64-windows` requires `x86_64-w64-mingw32-gcc` and produces a PE32+ console image linked against `kernel32.dll` and `ws2_32.dll` only. Uses its own `_start` and refuses `--shared`, `--standalone`, `--jit`, dynamic externs and native package parts. |
+| `--target name` | With `--freestanding`: build for this target of the table (`x86_64-linux`, `aarch64-linux` or `x86_64-windows`). The target's profile names the compiler to use when neither `--cc` nor `GOOSE_CC` does, the compiler's `-dumpmachine` must match the target, and the refusal of a name the table does not carry lists the ones it does. Bare-metal targets are the library's own, not programs' targets. |
 | `--shared` | Build a self-contained shared library (`lib<stem>.so`, `lib<stem>.dylib` or `<stem>.dll`) instead of an executable. The library has no C `main`; `goose_init`, `goose_exit` and the program's `export fn` symbols are its host API ([reference §24](reference.md#24-calling-c-and-being-called-from-c)). This implies `--standalone`; `--header out.h` ([§8](#8-writing-the-c-yourself)) writes the host's header too. |
 | `-v` | Print each command the build runs, and what it prints. |
 | `--dry-run` | Print the commands the build would run, with their paths, and run none of them. A Makefile or CMake project can take them from here. |
@@ -277,6 +277,28 @@ The profile's limits are deliberate:
   `goose build --freestanding` refuses it; `esp32-none` is the ESP32
   Xtensa LX6 bare core, built and inspected statically, flashed by hand
   (no emulator), and refused by `goose build --freestanding` as well.
+  `x86_64-windows` is the PE target: cross-compiled with
+  `x86_64-w64-mingw32-gcc` (mingw-w64), linked with direct imports
+  from `kernel32.dll` and `ws2_32.dll` only, no CRT, no libgcc, no
+  msvcrt/ucrtbase. Accepted under Wine 10.0 as the primary gate
+  (`WINEPREFIX` in tmp, `WINEDEBUG=-all`) and controlled on real
+  Windows through WSL2 interop: the `t_*.exe` and `posix_selftest.exe`
+  are copied to `/mnt/c` (cmd.exe rejects UNC paths) and run via
+  `cmd.exe /c`. The windows gate builds and runs 10 fixtures
+  (`t_hello`, `t_stdio`, `t_file`, `t_dir`, `t_setjmp`, `t_time`,
+  `t_thread`, `t_sync`, `t_tls` plus the archive/emutls checks) under
+  Wine. Excluded ok-lines (~35): signals, `getentropy`, `getppid`,
+  fork/exec group, `system`/`popen`, all termios, `openat`, `readlink`,
+  `lstat`, sem cross-process, `ppoll` with EINTR/sigmask, net `select`,
+  `socketpair`, DNS optional, `getrlimit`, `syscall`, and t_tls-dependent
+  lines. Deviations from POSIX: named semaphores report
+  `sem_getvalue` as -1/EINVAL (unnamed report the real value); `nanosleep`
+  has millisecond granularity via `Sleep`; no signals (`raise` returns
+  EINVAL, `sigaction` returns ENOSYS); no `fork`/`exec`/`system`/`popen`;
+  `poll` is sockets-only (Windows `WSAPoll`, no file HANDLEs). Unicode
+  paths round-trip through CP_UTF8. Default stack reserve is 2 MiB
+  (`-Wl,--stack`), overridable via `--stack`; `chkstk` is provided in
+  crt0.
 - What the freestanding surface still leaves out after S7: `locale`,
   a real `dlopen` (the stub returns an error), `aio`, and wide-character
   interfaces. Sockets with `getaddrinfo`, `fork`/`exec`/`wait`, `pipe`,
